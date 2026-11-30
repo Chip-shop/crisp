@@ -7,9 +7,15 @@ import re
 import sys
 
 
-TRIGGERED = '前件已见触发'
-NEVER_TRIGGERED = '已证永不触发'
-UNCHECKED = '未查'
+TRIGGERED = 'Antecedent triggered'
+NEVER_TRIGGERED = 'Proved never to trigger'
+UNCHECKED = 'Unchecked'
+# Preserve the original spellings in retained ledgers and approved outcomes.
+LEGACY_VACUITY = {
+    '\u524d\u4ef6\u5df2\u89c1\u89e6\u53d1': TRIGGERED,
+    '\u5df2\u8bc1\u6c38\u4e0d\u89e6\u53d1': NEVER_TRIGGERED,
+    '\u672a\u67e5': UNCHECKED,
+}
 NUMBER = r'(0|[1-9][0-9]*)'
 PROGRESS_FIELDS = ['stage', 'property', 'instance', 'status', 'detail', 'vacuity']
 SETTLED = {'proved', 'refuted'}
@@ -21,12 +27,20 @@ MANUAL_FIELDS = {
 ESCAPES = {'\\': '\\', 't': '\t', 'r': '\r', 'n': '\n'}
 
 
+def normalize_ledger_vacuity(value):
+    if value in LEGACY_VACUITY:
+        return LEGACY_VACUITY[value]
+    match = re.fullmatch(NUMBER + ' \u62cd\u5185\u672a\u89e6\u53d1', value)
+    return f'Not triggered within {match[1]} cycles' if match else value
+
+
 def bounded_vacuity_depth(value):
-    match = re.fullmatch(NUMBER + ' 拍内未触发', value)
+    match = re.fullmatch(r'Not triggered within ' + NUMBER + r' cycles', value)
     return int(match[1]) if match else None
 
 
 def validate_vacuity(value, context):
+    value = normalize_ledger_vacuity(value)
     if value not in (TRIGGERED, NEVER_TRIGGERED, UNCHECKED) and bounded_vacuity_depth(value) is None:
         raise ValueError(f'{context}: invalid ledger vacuous value {value!r}')
 
@@ -37,11 +51,13 @@ def decode_vacuity(value, context):
         return native[value]
     match = re.fullmatch('not triggered within ' + NUMBER, value)
     if match:
-        return f'{match[1]} 拍内未触发'
+        return f'Not triggered within {match[1]} cycles'
     raise ValueError(f'{context}: invalid Crisp vacuity value {value!r}')
 
 
 def merge_vacuity(previous, candidate, context):
+    previous = normalize_ledger_vacuity(previous)
+    candidate = normalize_ledger_vacuity(candidate)
     if {previous, candidate} == {TRIGGERED, NEVER_TRIGGERED}:
         raise ValueError(f'{context}: conflicting vacuity evidence')
     if candidate == UNCHECKED or previous in (TRIGGERED, NEVER_TRIGGERED):
@@ -136,7 +152,7 @@ def run_metadata(directory, root, journal):
     timing = require_file(directory / 'time.txt', root)
     wall, peak, _ = read_one_match(timing, r'wall_s=([0-9]+(?:\.[0-9]+)?) peak_RSS_KiB=([0-9]+) rc=([0-9]+)')
     return mode, dict(engine=f'Crisp / EBMC {mode} ({level})', wall_s=wall, peak_kib=peak,
-                      resource_scope='运行 GNU time 峰值 RSS（KiB）', crisp_sha=crisp, ebmc_sha=ebmc)
+                      resource_scope='GNU time peak RSS for the run (KiB)', crisp_sha=crisp, ebmc_sha=ebmc)
 
 
 def outcome_fields(final, mode, directory, journal, root):

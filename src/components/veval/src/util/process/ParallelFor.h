@@ -6,7 +6,7 @@
 namespace veval::util {
 // Normalize compatibility options at the CLI boundary, before spawning stages.
 inline std::size_t effectiveGenerationThreads(std::size_t requested) {
-    if (requested > 1) std::cerr << "veval 当前单线程运行\n";
+    if (requested > 1) std::cerr << "veval is currently running in single-threaded mode\n";
     return 1;
 }
 

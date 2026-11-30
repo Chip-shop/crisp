@@ -40,7 +40,7 @@ def main():
     parser.add_argument('--scratch', required=True, type=Path, help='parent of the isolated replay directory')
     parser.add_argument('--legacy-source', type=Path, help='optional snapshot of the pre-migration generator')
     args = parser.parse_args()
-    stamp, = re.findall(r'^更新于 ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC)',
+    stamp, = re.findall(r'^(?:Updated |\u66f4\u65b0\u4e8e )([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC)',
                         args.report.read_text(encoding='utf-8'), re.MULTILINE)
     root = args.root.resolve()
     with TemporaryDirectory(prefix='ledger-replay-', dir=args.scratch) as directory:
