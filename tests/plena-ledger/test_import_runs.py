@@ -24,7 +24,7 @@ class RunImportTest(unittest.TestCase):
         self.journal = self.run / 'crisp-out/bmc/progress-example.tsv'
         self.journal.parent.mkdir(parents=True)
         self.row = {
-            'verdict': 'passed', 'depth': '40', 'vacuous': '40 拍内未触发',
+            'verdict': 'passed', 'depth': '40', 'vacuous': 'Not triggered within 40 cycles',
             'detail': 'original bounded result', 'evidence': 'earlier.tsv',
             'other_evidence': 'review.txt', 'alternative_evidence': 'fallback.txt',
         }
@@ -53,7 +53,7 @@ class RunImportTest(unittest.TestCase):
 
     def test_exact_native_vacuity_values(self):
         for native, canonical in (
-            ('triggered', TRIGGERED), ('not triggered within 56', '56 拍内未触发'),
+            ('triggered', TRIGGERED), ('not triggered within 56', 'Not triggered within 56 cycles'),
             ('never triggered', NEVER_TRIGGERED), ('unchecked', UNCHECKED),
         ):
             with self.subTest(native=native):
@@ -69,7 +69,10 @@ class RunImportTest(unittest.TestCase):
                 self.progress(('final', PROPERTY, '', 'proved', '', value))
                 with self.assertRaisesRegex(ValueError, 'invalid Crisp vacuity'):
                     list(read_progress(self.journal))
-        for value in ('never triggered', '前件已触发', '56拍内未触发', 'N 拍内未触发', ' 未查'):
+        for value in (
+            'never triggered', 'Antecedent has triggered', 'Not triggered within 56cycles',
+            'Not triggered within N cycles', ' Unchecked',
+        ):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'invalid ledger vacuous'):
                 validate_vacuity(value, 'ledger')
 
@@ -78,7 +81,14 @@ class RunImportTest(unittest.TestCase):
         self.metadata()
         self.import_run()
         self.assertEqual((self.row['verdict'], self.row['depth'], self.row['vacuous']),
-                         ('passed', '56', '40 拍内未触发'))
+                         ('passed', '56', 'Not triggered within 40 cycles'))
+
+    def test_retained_ledger_vacuity_is_normalized(self):
+        self.row['vacuous'] = '40 \u62cd\u5185\u672a\u89e6\u53d1'
+        self.progress(('final', PROPERTY, '', 'passed', 'bmc depth 56'), legacy=True)
+        self.metadata()
+        self.import_run()
+        self.assertEqual(self.row['vacuous'], 'Not triggered within 40 cycles')
 
     def test_vacuous_is_not_a_verdict(self):
         self.progress(('final', PROPERTY, '', 'vacuous', 'antecedent proved unreachable', 'never triggered'))
@@ -93,7 +103,7 @@ class RunImportTest(unittest.TestCase):
         self.metadata()
         self.import_run()
         self.assertEqual((self.row['verdict'], self.row['depth'], self.row['vacuous']),
-                         ('passed', '56', '56 拍内未触发'))
+                         ('passed', '56', 'Not triggered within 56 cycles'))
         self.assertEqual(self.row['evidence'], str(self.journal.relative_to(self.root)))
         self.assertEqual(self.row['peak_kib'], '11545928')
         self.assertEqual(self.row['other_evidence'], 'review.txt')

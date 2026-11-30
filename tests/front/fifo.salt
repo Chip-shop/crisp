@@ -1,5 +1,5 @@
 # fifo.salt
-# 运行：crisp fifo.salt [prove | bmc | baseline]
+# Run: crisp fifo.salt [prove | bmc | baseline]
 
 [tasks]
 task1
