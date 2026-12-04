@@ -1,9 +1,14 @@
 [submodule "src/components/hw-cbmc"]
 	path = src/components/hw-cbmc
-	url = https://github.com/lichye/ebmc.git
+	url = https://github.com/Chip-shop/ebmc.git
 	ignore = untracked
 	branch = crisp
 [submodule "src/components/slang"]
 	path = src/components/slang
 	url = https://github.com/MikePopoloski/slang.git
+	ignore = untracked
+[submodule "src/components/smartVerilog"]
+	path = src/components/smartVerilog
+	url = https://github.com/Chip-shop/malt.git
+	branch = master
 	ignore = untracked

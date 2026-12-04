@@ -5,12 +5,14 @@ Crisp checks SystemVerilog assertions with the EBMC engine linked into the execu
 ## Quick start from source
 
 Install GNU Make, a C and C++ toolchain with C++20 support, Flex, Bison, CMake 3.20
-or later, Python 3, Git, curl, tar, and patch. The build fetches pinned sources
+or later, Python 3, Git, curl, tar, unzip, and patch. The build fetches pinned sources
 and dependencies.
 
-From the Crisp checkout, run the included token proof.
+Clone Crisp with its pinned submodules, then run the included token proof.
 
 ```sh
+git clone --recursive https://github.com/Chip-shop/crisp.git
+cd crisp
 make crisp
 make slang
 ./build/crisp tests/cases/token.salt prove
@@ -73,9 +75,9 @@ goto-vv executable.
 
 ### SMART
 
-Run `make smart` to build SMART against Crisp's hw-cbmc submodule and install the
-pinned cvc5 package. Put Verilator on `PATH` or run `make deps` to install the
-external simulator suite. Run
+Run `make smart` to build SMART from the pinned MALT submodule against
+Crisp's hw-cbmc submodule and install the pinned cvc5 package. Put Verilator on
+`PATH` or run `make deps` to install the external simulator suite. Run
 `src/components/smartVerilog/build/smart --check-env` to see which tools it uses.
 
 Set `smart on` under `[options]` to mine assertions before verifying the original

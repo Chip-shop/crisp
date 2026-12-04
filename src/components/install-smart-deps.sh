@@ -4,9 +4,10 @@
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-root=$(cd -- "$here/../../.." && pwd -P)
-deps_dir="${SMART_DEPS_ROOT:-$here/.deps}"
-cvc5_default="$root/src/components/cvc5/packages/1.4.2"
+root=$(cd -- "$here/../.." && pwd -P)
+smart="$here/smartVerilog"
+deps_dir="${SMART_DEPS_ROOT:-$smart/.deps}"
+cvc5_default="$here/cvc5/packages/1.4.2"
 cvc5_dir="${CVC5_ROOT:-$cvc5_default}"
 suite_date="${OSS_CAD_SUITE_DATE:-2026-09-01}"
 suite_bin="${OSS_CAD_BIN:-$deps_dir/oss-cad-suite/bin}"
@@ -43,7 +44,7 @@ if [[ ! -f "$json_header" ]]; then
 fi
 
 if [[ "$cvc5_dir" == "$cvc5_default" ]]; then
-    "$here/../cvc5/install.sh"
+    "$here/cvc5/install.sh"
 elif [[ ! -x "$cvc5_dir/bin/cvc5" ]]; then
     echo "cvc5 executable missing under $cvc5_dir" >&2
     exit 2
@@ -83,4 +84,4 @@ if [[ "$mode" == --deps-only ]]; then
 fi
 
 make -C "$root" smart JOBS="$jobs" SMART_DEPS_ROOT="$deps_dir" CVC5_ROOT="$cvc5_dir"
-PATH="$PATH:$suite_bin" "$here/build/smart" --check-env
+PATH="$PATH:$suite_bin" "$smart/build/smart" --check-env

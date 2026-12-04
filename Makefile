@@ -2,6 +2,7 @@ JOBS ?= 4
 CMAKE ?= cmake
 SMART := src/components/smartVerilog
 SMART_DEPS_ROOT ?= $(SMART)/.deps
+SMART_DEPS_INSTALL := src/components/install-smart-deps.sh
 CVC5_ROOT ?= src/components/cvc5/packages/1.4.2
 VEVAL := src/components/veval
 HWCBMC := src/components/hw-cbmc
@@ -66,21 +67,25 @@ slang: $(SLANG)/CMakeLists.txt
 
 -include $(APP_OBJECTS:.o=.d) build/tests/front.d
 
-deps: ebmc smart-deps
-	SMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" CVC5_ROOT="$(abspath $(CVC5_ROOT))" "$(SMART)/install.sh" --deps-only
+$(SMART)/CMakeLists.txt:
+	git submodule update --init -- $(SMART)
 
-smart-deps:
+deps: ebmc smart-deps
+	SMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" CVC5_ROOT="$(abspath $(CVC5_ROOT))" "$(SMART_DEPS_INSTALL)" --deps-only
+
+smart-deps: $(SMART)/CMakeLists.txt
 	@if test -L "$(SMART_DEPS_ROOT)"; then unlink "$(SMART_DEPS_ROOT)"; fi
-	SMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" CVC5_ROOT="$(abspath $(CVC5_ROOT))" "$(SMART)/install.sh" --build-deps
+	SMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" CVC5_ROOT="$(abspath $(CVC5_ROOT))" "$(SMART_DEPS_INSTALL)" --build-deps
 
 .PHONY: $(SMART)/build $(VEVAL)/build
+$(SMART)/build: | $(SMART)/CMakeLists.txt
 $(SMART)/build $(VEVAL)/build:
 	@if test -L "$@"; then unlink "$@"; fi; mkdir -p "$@"
 
 smart: ebmc smart-deps | $(SMART)/build
 	$(CMAKE) -S "$(SMART)" -B "$(SMART)/build" -DCMAKE_BUILD_TYPE=Release \
-		-DHWCBMC_DIR="$(abspath $(HWCBMC))" -DSMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" \
-		-DCVC5_ROOT="$(abspath $(CVC5_ROOT))"
+		-DSMART_EXTERNAL_HWCBMC=ON -DSMART_HWCBMC_DIR="$(abspath $(HWCBMC))" \
+		-DSMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" -DCVC5_ROOT="$(abspath $(CVC5_ROOT))"
 	$(CMAKE) --build "$(SMART)/build" --target smart --parallel "$(JOBS)"
 
 test-smart: smart crisp
