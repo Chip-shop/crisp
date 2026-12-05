@@ -108,22 +108,20 @@ using front::Mode;
 using front::Undriven;
 using Property = ebmc_propertiest::propertyt;
 
-// EBMC's witness certification states why it gives up a refutation only in
-// status messages, which Crisp does not print. Note the latest such reason
-// per property; every message still reaches the console handler unchanged.
+// When EBMC's witness certification makes a property INCONCLUSIVE, it prints
+// one status line "<property>: witness-certification: inconclusive
+// reason=<tag>" (docs/ref/ebmc-witness-certification-reasons.md), which
+// Crisp does not print. Note the latest tag per property; every message
+// still reaches the console handler unchanged.
 class CertificationNotes : public ui_message_handlert {
 public:
     using ui_message_handlert::ui_message_handlert;
 
-    // Why the latest certification of PROPERTY gave up, if it said so.
+    // The tag of PROPERTY's latest certification INCONCLUSIVE, if any.
     std::optional<std::string> reason(const irep_idt& property) const {
-        const auto found = reasons_.find(id2string(property));
-        if (found == reasons_.end() || !found->second) return {};
-        auto why = *found->second;
-        // Without lowered assumptions, certification has no monitor to check.
-        if (why == "witness loop requires invariant monitor predicates" && !lowering_.empty())
-            why += " (" + lowering_ + ")";
-        return why;
+        const auto found = tags_.find(id2string(property));
+        if (found == tags_.end()) return {};
+        return found->second;
     }
 
 protected:
@@ -138,42 +136,16 @@ protected:
 
 private:
     void note(unsigned level, const std::string& message) {
-        if (level == messaget::M_ERROR) {
-            // A solver states its own failure, e.g. the SMT2 query ran out of memory.
-            solver_error_ = message;
-            return;
-        }
-        if (level == messaget::M_WARNING) {
-            // Certification reports a failed assumption lowering as a warning.
-            for (const auto* failure : {"failed to run ltl2tgba", "unsupported Buechi assumption", "expected HOA",
-                                        "expected one deterministic HOA", "failed to find atom", "duplicate Buechi"})
-                if (message.rfind(failure, 0) == 0) lowering_ = message;
-            return;
-        }
+        static constexpr std::string_view marker = ": witness-certification: inconclusive reason=";
         if (level != messaget::M_STATUS) return;
-        const auto colon = message.find(": ");
-        if (colon == std::string::npos) return;
-        const auto text = message.substr(colon + 2);
-        const auto starts = [&](std::string_view prefix) { return text.rfind(prefix, 0) == 0; };
-        // Progress lines of a certification reset its reason.
-        const bool progress = starts("certifying witness loop within ") || starts("finite bad frame ") ||
-                              starts("exact BDD verdict ") || (starts("witness loop ") && text.find(" -> ") != text.npos);
-        const bool gave_up = starts("original BMC horizon ") || starts("no witness loop within ") ||
-                             starts("witness lasso ") || text == "witness loop requires invariant monitor predicates";
-        if (!progress && !gave_up) return;
-        auto& reason = reasons_[message.substr(0, colon)];
-        if (progress) {
-            reason.reset();
-            if (starts("certifying witness loop within ")) solver_error_.clear();
-        } else if (starts("witness lasso solver did not complete") && !solver_error_.empty()) {
-            reason = text + " (" + solver_error_ + ")";
-        } else {
-            reason = text;
-        }
+        const auto at = message.find(marker);
+        if (at == std::string::npos || at == 0) return;
+        const auto tag = message.substr(at + marker.size());
+        if (tag.empty() || tag.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") != std::string::npos) return;
+        tags_[message.substr(0, at)] = tag;
     }
 
-    std::map<std::string, std::optional<std::string>> reasons_;
-    std::string lowering_, solver_error_;
+    std::map<std::string, std::string> tags_;
 };
 
 // EBMC lowers this assumption through Spot's ltl2tgba (instrument_buechi):

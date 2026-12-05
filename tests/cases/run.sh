@@ -379,11 +379,11 @@ run 3 terminal-obligation one_locked_word_bmc
 has 'tail.unreachable  unknown'
 has 'tail.match_trip  passed'
 journal=$(progress_file)
-# The unknown detail says why certification gave up.
-grep -Fxq $'final\ttail.unreachable\t\tunknown\tEBMC: INCONCLUSIVE: no witness loop within 58 transitions\tunchecked' "$journal"
+# The unknown detail carries EBMC's certification reason tag.
+grep -Fxq $'final\ttail.unreachable\t\tunknown\tEBMC: INCONCLUSIVE: no-witness-loop\tunchecked' "$journal"
 grep -Fxq $'final\ttail.match_trip\t\tpassed\tbmc depth 10\ttriggered' "$journal"
 [[ ! -e crisp-out/terminal-obligation_one_locked_word_bmc/tail.unreachable.vcd ]]
-# A Spot that fails leaves the temporal assumption unlowered; the detail names it.
+# A Spot that fails leaves the temporal assumption unlowered.
 mkdir -p failing-spot
 printf '#!/bin/sh\nexit 1\n' > failing-spot/ltl2tgba
 chmod +x failing-spot/ltl2tgba
@@ -392,8 +392,23 @@ PATH="$work/failing-spot:$PATH" timeout 11 "$root/build/crisp" "$root/tests/case
     one_locked_word_bmc >out 2>err || status=$?
 [[ $status == 3 ]]
 has 'tail.unreachable  unknown'
-has 'EBMC: INCONCLUSIVE: witness loop requires invariant monitor predicates (failed to run ltl2tgba)'
+has 'EBMC: INCONCLUSIVE: assumption-lowering-failed'
 has 'tail.match_trip  passed'
+# A solver error in the lasso query (the r4 case, there out of memory).
+mkdir -p lasso-error
+printf '#!/bin/sh\nif grep -q "ebmc::witness_loop::" "$1"; then exit 1; fi\nexec %q "$@"\n' "$(command -v yices-smt2)" > lasso-error/yices-smt2
+chmod +x lasso-error/yices-smt2
+status=0
+PATH="$work/lasso-error:$PATH" timeout 11 "$root/build/crisp" "$root/tests/cases/terminal-obligation.salt" \
+    one_locked_word_bmc >out 2>err || status=$?
+[[ $status == 3 ]]
+has 'EBMC: INCONCLUSIVE: lasso-solver-error'
+has 'tail.match_trip  passed'
+# PDR refutes at frame 60, beyond the 48 transitions certification searches.
+run 3 certification-tags deep_pdr
+has 'tags.deep  unknown'
+has 'EBMC: INCONCLUSIVE: no-full-model-prefix'
+[[ ! -e crisp-out/certification-tags_deep_pdr/tags.deep.vcd ]]
 run 1 terminal-obligation one_allowed_word_bmc
 has 'tail.unreachable  refuted'
 has 'tail.match_trip  passed'
