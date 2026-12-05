@@ -1,0 +1,19 @@
+# EBMC witness certification reason tags (docs/ref/ebmc-witness-certification-reasons.md).
+[tasks]
+deep_pdr
+
+[files]
+certification-tags.sv
+
+[design]
+top tags
+clock clk
+
+[options]
+mode pdr
+properties tags.deep
+
+[resource]
+timeout 30
+thread 1
+ram 2G
