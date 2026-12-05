@@ -9,6 +9,7 @@
 #include <ebmc/property_checker.h>
 #include <ebmc/witness_lasso.h>
 #include <langapi/mode.h>
+#include <temporal-logic/temporal_logic.h>
 #include <util/arith_tools.h>
 #include <util/config.h>
 #include <util/exception_utils.h>
@@ -21,6 +22,8 @@
 #include <verilog/verilog_types.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -28,6 +31,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 namespace crisp::check {
 
@@ -75,11 +80,109 @@ bool pattern_matches(std::string_view pattern, std::string_view name) {
     return rest[0];
 }
 
+bool on_path(const std::string& program) {
+    const char* path = std::getenv("PATH");
+    std::string_view list = path ? path : "";
+    while (true) {
+        const auto end = list.find(':');
+        const auto dir = list.substr(0, end);
+        const auto file = (dir.empty() ? std::filesystem::path(".") : std::filesystem::path(dir)) / program;
+        if (::access(file.c_str(), X_OK) == 0 && std::filesystem::is_regular_file(file)) return true;
+        if (end == list.npos) return false;
+        list.remove_prefix(end + 1);
+    }
+}
+
+std::string missing_spot_detail(const front::Task& task, const std::string& assumption) {
+    std::string where;
+    if (const auto& source = task.mode.source)
+        where = source->file.string() + ":" + std::to_string(source->line) + ": ";
+    return where + "[options] mode " + std::string(front::spelling(task.mode.value)) +
+           ": ltl2tgba not found in PATH; the temporal assumption " + assumption +
+           " needs it; install Spot (https://spot.lre.epita.fr/install.html) or add its bin directory to PATH";
+}
+
 namespace {
 namespace fs = std::filesystem;
 using front::Mode;
 using front::Undriven;
 using Property = ebmc_propertiest::propertyt;
+
+// EBMC's witness certification states why it gives up a refutation only in
+// status messages, which Crisp does not print. Note the latest such reason
+// per property; every message still reaches the console handler unchanged.
+class CertificationNotes : public ui_message_handlert {
+public:
+    using ui_message_handlert::ui_message_handlert;
+
+    // Why the latest certification of PROPERTY gave up, if it said so.
+    std::optional<std::string> reason(const irep_idt& property) const {
+        const auto found = reasons_.find(id2string(property));
+        if (found == reasons_.end() || !found->second) return {};
+        auto why = *found->second;
+        // Without lowered assumptions, certification has no monitor to check.
+        if (why == "witness loop requires invariant monitor predicates" && !lowering_.empty())
+            why += " (" + lowering_ + ")";
+        return why;
+    }
+
+protected:
+    void print(unsigned level, const std::string& message) override {
+        note(level, message);
+        ui_message_handlert::print(level, message);
+    }
+    void print(unsigned level, const std::string& message, const source_locationt& location) override {
+        note(level, message);
+        ui_message_handlert::print(level, message, location);
+    }
+
+private:
+    void note(unsigned level, const std::string& message) {
+        if (level == messaget::M_ERROR) {
+            // A solver states its own failure, e.g. the SMT2 query ran out of memory.
+            solver_error_ = message;
+            return;
+        }
+        if (level == messaget::M_WARNING) {
+            // Certification reports a failed assumption lowering as a warning.
+            for (const auto* failure : {"failed to run ltl2tgba", "unsupported Buechi assumption", "expected HOA",
+                                        "expected one deterministic HOA", "failed to find atom", "duplicate Buechi"})
+                if (message.rfind(failure, 0) == 0) lowering_ = message;
+            return;
+        }
+        if (level != messaget::M_STATUS) return;
+        const auto colon = message.find(": ");
+        if (colon == std::string::npos) return;
+        const auto text = message.substr(colon + 2);
+        const auto starts = [&](std::string_view prefix) { return text.rfind(prefix, 0) == 0; };
+        // Progress lines of a certification reset its reason.
+        const bool progress = starts("certifying witness loop within ") || starts("finite bad frame ") ||
+                              starts("exact BDD verdict ") || (starts("witness loop ") && text.find(" -> ") != text.npos);
+        const bool gave_up = starts("original BMC horizon ") || starts("no witness loop within ") ||
+                             starts("witness lasso ") || text == "witness loop requires invariant monitor predicates";
+        if (!progress && !gave_up) return;
+        auto& reason = reasons_[message.substr(0, colon)];
+        if (progress) {
+            reason.reset();
+            if (starts("certifying witness loop within ")) solver_error_.clear();
+        } else if (starts("witness lasso solver did not complete") && !solver_error_.empty()) {
+            reason = text + " (" + solver_error_ + ")";
+        } else {
+            reason = text;
+        }
+    }
+
+    std::map<std::string, std::optional<std::string>> reasons_;
+    std::string lowering_, solver_error_;
+};
+
+// EBMC lowers this assumption through Spot's ltl2tgba (instrument_buechi):
+// anything but an always over a property without temporal operators.
+bool needs_buechi(const exprt& assumption) {
+    const auto id = assumption.id();
+    return !((id == ID_sva_always || id == ID_G || id == ID_AG) &&
+             !has_temporal_operator(to_unary_expr(assumption).op()));
+}
 
 std::string reset_expression(const front::Reset& reset, const std::string& top) {
     return (reset.polarity == front::Polarity::low ? "!" : "") + top + "." + reset.signal;
@@ -271,7 +374,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     auto cmd = command_line(task);
     register_language(new_verilog_language);
     format_hooks();
-    ui_message_handlert messages(cmd, "Crisp");
+    CertificationNotes messages(cmd, "Crisp");
     messages.set_verbosity(messaget::M_WARNING);
     Verilog language(cmd, messages);
     const auto report_undriven = [&](const auto& undriven) {
@@ -291,6 +394,14 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (!task.properties.empty()) select_properties(task, properties);
     for (auto& p : properties.properties)
         if (!p.is_assumption() && skip.count(id2string(p.name))) p.disable();
+    // Certification and the vacuity check lower temporal assumptions through
+    // Spot in every mode. check_options already requires it for kind and pdr.
+    if (task.mode.value != Mode::kind && task.mode.value != Mode::pdr && !on_path("ltl2tgba"))
+        for (const auto& p : properties.properties)
+            if (p.is_assumption() && !p.is_disabled() && needs_buechi(p.normalized_expr)) {
+                reporter.send(0, "configuration", missing_spot_detail(task, id2string(p.name)));
+                return;
+            }
 
     std::map<irep_idt, std::size_t> ids;
     for (const auto& p : properties.properties) {
@@ -373,7 +484,12 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             if (p.is_proved_with_bound()) reason = "no counterexample through depth " + std::to_string(p.bound);
             else if (task.mode.value == Mode::kind && p.is_inconclusive())
                 reason = "k-induction inconclusive at depth " + std::to_string(task.depth->value);
-            else reason = "EBMC: " + p.status_as_string();
+            else {
+                reason = "EBMC: " + p.status_as_string();
+                // A refutation whose witness EBMC could not certify.
+                if (p.is_inconclusive())
+                    if (const auto why = messages.reason(p.name)) reason += ": " + *why;
+            }
             reporter.send(index, "unknown", reason);
         }
     };

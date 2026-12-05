@@ -35,6 +35,13 @@ void run_shallow_bmc(Deadline, const std::function<void(const Witness&)>& search
 // The wildcards of properties PATTERN (spec 20).
 bool pattern_matches(std::string_view pattern, std::string_view name);
 
+// The directories of PATH, searched as by execvp.
+bool on_path(const std::string& program);
+
+// The detail of a task the engine stopped before any check because the
+// environment lacks a tool the task needs. Formatted like check_options.
+std::string missing_spot_detail(const front::Task&, const std::string& assumption);
+
 // veval's lowering: announces the selected assertions, reports assumptions an
 // instance is checked without ("missing"), and writes one product per landing
 // instance into scratch/veval (lower.cpp).
