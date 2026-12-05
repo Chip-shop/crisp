@@ -186,20 +186,6 @@ veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scrat
     return wait;
 }
 
-// The directories of PATH, searched as by execvp.
-bool on_path(const std::string& program) {
-    const char* path = std::getenv("PATH");
-    std::string_view list = path ? path : "";
-    while (true) {
-        const auto end = list.find(':');
-        const auto dir = list.substr(0, end);
-        const auto file = (dir.empty() ? fs::path(".") : fs::path(dir)) / program;
-        if (::access(file.c_str(), X_OK) == 0 && fs::is_regular_file(file)) return true;
-        if (end == list.npos) return false;
-        list.remove_prefix(end + 1);
-    }
-}
-
 void check_options(const front::Task& task) {
     if (!task.params.empty()) {
         const auto& param = task.params.front();
@@ -247,6 +233,7 @@ struct TaskEvents {
     std::vector<std::string> resets;  // veval: "instance\tport on the net of [design] reset"
     std::vector<std::string> undriven;
     std::map<std::size_t, std::string> witness_unavailable;
+    std::string configuration; // the engine stopped before any check (missing tool)
     bool primary_complete = false;
 };
 
@@ -268,6 +255,8 @@ TaskEvents read_events(const std::string& events) {
             result.witness_unavailable.insert_or_assign(index, detail);
         else if (status == "primary-complete")
             result.primary_complete = true;
+        else if (status == "configuration")
+            result.configuration = detail;
         else if (status == "pending" && index == properties.size())
             properties.push_back({detail, status, {}});
         else if (status == "vacuity")
@@ -1084,6 +1073,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
                           compiled ? compiled->path() : fs::path{});
     }();
     auto reports = read_events(events);
+    // Like check_options, but known only once the design is elaborated.
+    if (!reports.configuration.empty()) throw std::runtime_error(reports.configuration);
     const bool reject_undriven = task.undriven.value == front::Undriven::error;
     const bool rejected = reject_undriven && !reports.undriven.empty();
     const bool failed = rejected || (!wait.timedOut && (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0));

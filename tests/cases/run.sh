@@ -379,9 +379,21 @@ run 3 terminal-obligation one_locked_word_bmc
 has 'tail.unreachable  unknown'
 has 'tail.match_trip  passed'
 journal=$(progress_file)
-grep -Fxq $'final\ttail.unreachable\t\tunknown\tEBMC: INCONCLUSIVE\tunchecked' "$journal"
+# The unknown detail says why certification gave up.
+grep -Fxq $'final\ttail.unreachable\t\tunknown\tEBMC: INCONCLUSIVE: no witness loop within 58 transitions\tunchecked' "$journal"
 grep -Fxq $'final\ttail.match_trip\t\tpassed\tbmc depth 10\ttriggered' "$journal"
 [[ ! -e crisp-out/terminal-obligation_one_locked_word_bmc/tail.unreachable.vcd ]]
+# A Spot that fails leaves the temporal assumption unlowered; the detail names it.
+mkdir -p failing-spot
+printf '#!/bin/sh\nexit 1\n' > failing-spot/ltl2tgba
+chmod +x failing-spot/ltl2tgba
+status=0
+PATH="$work/failing-spot:$PATH" timeout 11 "$root/build/crisp" "$root/tests/cases/terminal-obligation.salt" \
+    one_locked_word_bmc >out 2>err || status=$?
+[[ $status == 3 ]]
+has 'tail.unreachable  unknown'
+has 'EBMC: INCONCLUSIVE: witness loop requires invariant monitor predicates (failed to run ltl2tgba)'
+has 'tail.match_trip  passed'
 run 1 terminal-obligation one_allowed_word_bmc
 has 'tail.unreachable  refuted'
 has 'tail.match_trip  passed'
@@ -999,6 +1011,19 @@ status=0
 timeout 11 env PATH="$work/no-spot" "$root/build/crisp" "$root/tests/cases/buechi.salt" pdr >out 2>err || status=$?
 [[ $status == 2 ]]
 has '[options] mode pdr: ltl2tgba not found in PATH' err
+# A bmc task with a temporal assumption needs Spot for certification and
+# vacuity as well. It stops before any check instead of an unknown verdict.
+mkdir -p yices-only
+printf '#!/bin/sh\nPATH=%q exec %q "$@"\n' "$PATH" "$(command -v yices-smt2)" > yices-only/yices-smt2
+chmod +x yices-only/yices-smt2
+status=0
+timeout 11 env PATH="$work/yices-only" "$root/build/crisp" "$root/tests/cases/terminal-obligation.salt" \
+    one_locked_word_bmc >out 2>err || status=$?
+[[ $status == 2 ]]
+bmc_line=$(grep -nx 'one_locked_word_bmc: mode bmc' "$root/tests/cases/terminal-obligation.salt" | cut -d: -f1)
+has "crisp: $root/tests/cases/terminal-obligation.salt:$bmc_line: [options] mode bmc: ltl2tgba not found in PATH; the temporal assumption tail.future needs it; install Spot (https://spot.lre.epita.fr/install.html) or add its bin directory to PATH" err
+[[ $(wc -l < err) == 1 ]]
+has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 # Without a veval line the task runs as before.
 run 0 token prove
 if grep -Fq 'not connected' out; then
