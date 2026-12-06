@@ -1121,6 +1121,30 @@ compose_rows obligation compose_for.u1.p_cell cells/compose_for.u1 proved
 has '  compose_for.p_top  proved (composed)  '
 has '- (a) without `cells`: proved — lemma not needed' crisp-out/compose-for/compose-report.md
 has '  - used lemmas: `compose_for.u0.p_cell`, `compose_for.u1.p_cell`' crisp-out/compose-for/compose-report.md
+# Every compose obligation and control runs with EBMC --coi, shown in the
+# report's EBMC options. Parity: each compose fixture gives the same verdict
+# rows with and without --coi (CRISP_COMPOSE_NO_COI is a test-only switch).
+run 0 compose
+has ' --coi ' crisp-out/compose_proved/compose-report.md
+compose_verdicts() {
+    cut -f1-4,6 "$(progress_file)"
+}
+for fixture in compose:0 compose-bmc:3 compose-other:3 compose-cut:3 compose-dup:0 compose-for:0; do
+    run "${fixture#*:}" "${fixture%:*}"
+    compose_verdicts > verdicts-coi
+    CRISP_COMPOSE_NO_COI=1 run "${fixture#*:}" "${fixture%:*}"
+    compose_verdicts > verdicts-full
+    if ! cmp -s verdicts-coi verdicts-full; then
+        diff verdicts-coi verdicts-full >&2
+        echo "${fixture%:*}: verdicts differ with and without --coi" >&2
+        exit 1
+    fi
+done
+CRISP_COMPOSE_NO_COI=1 run 0 compose
+if grep -Fq -- ' --coi ' crisp-out/compose_proved/compose-report.md; then
+    echo 'CRISP_COMPOSE_NO_COI still passed --coi' >&2
+    exit 1
+fi
 
 python3 "$root/tests/cases/progress.py" "$root"
 echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, and 47).'

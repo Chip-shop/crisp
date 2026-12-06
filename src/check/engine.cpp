@@ -149,6 +149,11 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
         if (task.level.value == front::Level::word) args.push_back("--yices");
         break;
     }
+    // Spec 47: an obligation checks one property of the whole design, often with
+    // cut nets; EBMC reduces the model to the cone of that property and of every
+    // assumption, which includes the injected lemmas (ebmc/k_induction.cpp).
+    // CRISP_COMPOSE_NO_COI is a hidden switch for the make-test parity case only.
+    if (!task.obligations.empty() && !std::getenv("CRISP_COMPOSE_NO_COI")) args.push_back("--coi");
     for (const auto& file : task.files) args.push_back(file.value.string());
     if (shown)
         for (std::size_t i = 1; i < args.size(); ++i) *shown += (i > 1 ? " " : "") + args[i];
@@ -157,7 +162,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     cmdlinet cmd;
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(undriven):(finite-prefix)"
-                  "(allow-constant-oob-read)") ||
+                  "(allow-constant-oob-read)(coi)") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
     // In this fork --aig takes precedence over --k-induction and dispatches
