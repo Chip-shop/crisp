@@ -1,0 +1,26 @@
+# Spec 47: a composed proof. close assumes the proved lemma same (rule 4).
+[tasks]
+proved
+
+[options]
+mode compose
+goal compose.p_goal
+
+[obligation same]
+mode kind
+depth 1
+property compose.p_same
+
+[obligation close]
+mode kind
+depth 1
+use same
+property compose.p_goal
+
+[files]
+compose.sv
+
+[design]
+top compose
+clock clk
+reset rst high

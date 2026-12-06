@@ -22,7 +22,7 @@ struct Setting {
     std::optional<SourceLocation> source;
 };
 
-enum class Mode { automatic, bdd, bmc, kind, pdr };
+enum class Mode { automatic, bdd, bmc, kind, pdr, compose };
 enum class Level { automatic, word, bit };
 enum class ToolUse { on, off, only };
 enum class Undriven { seq, constant, error };
@@ -54,6 +54,18 @@ struct Parameter {
     std::string value;
 };
 
+// One [obligation NAME] section of a composed proof (spec 47). Every
+// obligation runs on its task's design; it cannot override top, param,
+// define or reset (rule 1).
+struct Obligation {
+    Setting<std::string> name; // source: the section header
+    std::optional<Setting<Mode>> mode;
+    std::optional<Setting<std::uint64_t>> depth;
+    std::optional<Setting<std::string>> property;
+    std::vector<Setting<std::string>> cuts, uses;
+    std::optional<Setting<std::string>> for_each;
+};
+
 struct Task {
     std::optional<Setting<std::string>> name;
     std::filesystem::path salt_file;
@@ -77,7 +89,14 @@ struct Task {
     std::vector<Setting<std::string>> properties;
     Setting<std::uint64_t> thread{0, {}}, timeout_seconds{60, {}};
     std::optional<Setting<std::uint64_t>> ram_mib;
+    // mode compose (spec 47): the goal property and the file's obligations, in file order.
+    std::optional<Setting<std::string>> goal;
+    std::vector<Obligation> obligations;
 };
+
+// The wildcards of properties PATTERN (spec 20): '*' matches any characters
+// except '.', '**' any characters, '?' one character except '.'.
+bool pattern_matches(std::string_view pattern, std::string_view name);
 
 struct FrontError {
     std::filesystem::path file;

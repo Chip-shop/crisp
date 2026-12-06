@@ -208,7 +208,34 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
     check_fifo(dir / "fifo-crlf.salt", cpus, block);
 }
 
+// Spec 47: obligations are file-level and run in file order on every compose task.
+void compose_cases(const fs::path& dir) {
+    const auto input = dir / "compose.salt";
+    write(input, "[tasks]\nplain\njoined\n[files]\nrtl/fifo.sv\n[design]\ntop fifo\nreset rst_n low\n[options]\n"
+          "plain: mode kind\njoined: mode compose\njoined: goal fifo.p_goal\n"
+          "[obligation inv]\nmode kind\ndepth 4\nproperty fifo.p_inv\n"
+          "[obligation lanes]\nmode pdr\nfor u_lane[*]\ncut x y\ncut z\nproperty p_lane\n"
+          "[obligation close]\nmode bmc\nuse inv\nuse lanes\nproperty fifo.p_goal\n");
+    const auto tasks = ready(input);
+    require(tasks.size() == 2 && tasks[0].obligations.empty() && !tasks[0].goal, "a plain task ignores obligations");
+    const auto& joined = tasks[1];
+    require(joined.mode.value == Mode::compose && joined.goal && joined.goal->value == "fifo.p_goal", "compose goal");
+    const auto& o = joined.obligations;
+    require(o.size() == 3 && o[0].name.value == "inv" && o[1].name.value == "lanes" && o[2].name.value == "close",
+            "obligations keep file order");
+    require(o[0].mode->value == Mode::kind && o[0].depth->value == 4 && o[0].property->value == "fifo.p_inv",
+            "obligation inv");
+    require(o[1].mode->value == Mode::pdr && !o[1].depth && o[1].for_each->value == "u_lane[*]" &&
+            o[1].cuts.size() == 3 && o[1].cuts[2].value == "z", "obligation lanes");
+    require(o[2].mode->value == Mode::bmc && o[2].depth->value == 20 && o[2].uses.size() == 2 &&
+            o[2].uses[1].value == "lanes", "obligation close takes the default depth");
+    const auto salt = fs::absolute(input).lexically_normal();
+    origin(o[1].name, salt, 17);
+    origin(o[1].cuts[2], salt, 21);
+}
+
 // Each 9.9 input is a separate file shared by the API and CLI tests.
+#define COMPOSE "[files]\nrtl/fifo.sv\n[design]\ntop fifo\nclock clk\nreset rst_n low\n[options]\nmode compose\ngoal fifo.p\n"
 struct InvalidCase {
     const char* filename;
     const char* input;
@@ -249,8 +276,52 @@ const InvalidCase invalid[] = {
      "mode auto conflicts with level word"},
     {"29-rtl-mode-value", "[options]\nrtl-mode loose\n", 2, "strict, relaxed"},
     {"30-rtl-mode-missing", "[options]\nrtl-mode\n", 2, "rtl-mode"},
-    {"31-rtl-mode-duplicate", "[options]\nrtl-mode strict\nrtl-mode relaxed\n", 3, "duplicate setting"}
+    {"31-rtl-mode-duplicate", "[options]\nrtl-mode strict\nrtl-mode relaxed\n", 3, "duplicate setting"},
+    // Spec 47: mode compose and [obligation NAME]. COMPOSE ends on line 9.
+    {"32-compose-cycle", COMPOSE "[obligation a]\nmode kind\nuse b\nproperty fifo.p\n"
+     "[obligation b]\nmode kind\nuse a\nproperty fifo.q\n", 16, "use cycle: a -> b -> a"},
+    {"33-compose-self-use", COMPOSE "[obligation a]\nmode kind\nuse a\nproperty fifo.p\n", 12, "use cycle: a -> a"},
+    {"34-compose-unknown-use", COMPOSE "[obligation a]\nmode kind\nuse z\nproperty fifo.p\n", 12,
+     "unknown obligation 'z'"},
+    {"35-compose-forward-use", COMPOSE "[obligation a]\nmode kind\nuse b\nproperty fifo.p\n"
+     "[obligation b]\nmode kind\nproperty fifo.q\n", 12, "use: obligation 'b' is declared later"},
+    {"36-compose-override-top", COMPOSE "[obligation a]\ntop other\n", 11, "cannot override top"},
+    {"37-compose-override-param", COMPOSE "[obligation a]\nparam W 4\n", 11, "cannot override param"},
+    {"38-compose-override-define", COMPOSE "[obligation a]\ndefine X\n", 11, "cannot override define"},
+    {"39-compose-override-reset", COMPOSE "[obligation a]\nreset rst high\n", 11, "cannot override reset"},
+    {"40-compose-duplicate", COMPOSE "[obligation a]\nmode kind\nproperty fifo.p\n[obligation a]\n", 13,
+     "duplicate obligation 'a'"},
+    {"41-compose-no-property", COMPOSE "[obligation a]\nmode kind\n", 10, "expected property NAME"},
+    {"42-compose-no-goal", "[files]\nrtl/fifo.sv\n[options]\nmode compose\n[obligation a]\nmode kind\nproperty fifo.p\n",
+     4, "mode compose requires goal NAME"},
+    {"43-goal-without-compose", "[files]\nrtl/fifo.sv\n[options]\nmode kind\ngoal fifo.p\n", 5,
+     "goal requires mode compose"},
+    {"44-obligation-without-compose", "[files]\nrtl/fifo.sv\n[obligation a]\nmode kind\nproperty fifo.p\n", 3,
+     "obligations require a task with mode compose"},
+    {"45-compose-cut-reset", COMPOSE "[obligation a]\nmode kind\ncut u_x.y rst_n\nproperty fifo.p\n", 12,
+     "cut 'rst_n' frees the task's reset rst_n"},
+    {"46-compose-cut-clock", COMPOSE "[obligation a]\nmode kind\ncut cl*\nproperty fifo.p\n", 12,
+     "cut 'cl*' frees the task's clock clk"},
+    {"47-compose-for-twice", COMPOSE "[obligation a]\nfor u*\nfor v*\n", 12, "duplicate setting"},
+    {"48-compose-selector", "[tasks]\nt\n[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p\n"
+     "[obligation a]\nt: mode kind\n", 9, "task selectors are not allowed"},
+    {"49-compose-obligation-mode", COMPOSE "[obligation a]\nmode auto\n", 11, "expected bmc, kind, pdr"},
+    {"50-compose-same-property", COMPOSE "[obligation a]\nmode kind\nproperty fifo.p\n"
+     "[obligation b]\nmode kind\nuse a\nproperty fifo.p\n", 15, "proves the same property fifo.p"},
+    {"51-compose-pdr-depth", COMPOSE "[obligation a]\nmode pdr\ndepth 3\nproperty fifo.p\n", 12,
+     "depth requires mode bmc or kind"},
+    {"52-compose-no-obligation", COMPOSE, 8, "requires at least one [obligation NAME] section"},
+    {"53-obligation-header", "[obligation]\n", 1, "expected [obligation NAME]"},
+    {"54-compose-task-depth", COMPOSE "depth 4\n[obligation a]\nmode kind\nproperty fifo.p\n", 10,
+     "mode compose takes depth per obligation"},
+    {"55-compose-unknown-key", COMPOSE "[obligation a]\nlevel word\n", 11,
+     "unknown key; expected mode, depth, property, cut, use, for"},
+    {"56-compose-goal-wildcard", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p_go?\n"
+     "[obligation a]\nmode kind\nproperty fifo.p_goal\n", 5, "goal fifo.p_go?: expected an exact property name"},
+    {"57-compose-property-wildcard", COMPOSE "[obligation a]\nmode kind\nproperty fifo.*\n", 12,
+     "property fifo.*: expected an exact property name"}
 };
+#undef COMPOSE
 
 } // namespace
 
@@ -260,6 +331,7 @@ int main(int argc, char** argv) {
         const fs::path dir = argv[1];
         const std::uint64_t cpus = *argv[3] ? std::stoull(argv[3]) : std::max(1u, std::thread::hardware_concurrency());
         positive_cases(dir, cpus);
+        compose_cases(dir);
         std::ofstream expectations(argv[2]);
         for (const auto& test : invalid) {
             const auto file = dir / (std::string(test.filename) + ".salt");

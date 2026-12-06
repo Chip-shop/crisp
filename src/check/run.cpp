@@ -7,6 +7,7 @@
 #include <util/process/ProcessGroup.h>
 #include <check/run/AncestorRecheck.h>
 #include <check/run/SelectDeepestBranches.h>
+#include <util/files/Sha256.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -133,7 +134,8 @@ void set_memory_limit(std::uint64_t mib) {
 }
 
 [[noreturn]] void worker(const front::Task& task, const fs::path& scratch, const fs::path& tmp, Reporter reporter,
-                         EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled) {
+                         EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled,
+                         const ObligationInputs& obligation) {
     int status = 2;
     try {
 #ifndef __APPLE__
@@ -145,7 +147,7 @@ void set_memory_limit(std::uint64_t mib) {
         const struct rlimit no_core{0, 0};
         if (::setrlimit(RLIMIT_CORE, &no_core) < 0) throw os_error("disable task core dumps");
         if (task.ram_mib) set_memory_limit(task.ram_mib->value);
-        if (run_engine(task, scratch, reporter, operation, deadline, skip, compiled)) status = 0;
+        if (run_engine(task, scratch, reporter, operation, deadline, skip, compiled, obligation)) status = 0;
     } catch (const std::bad_alloc&) {
         std::fputs("EBMC exhausted available memory\n", stderr);
     } catch (const std::exception& error) {
@@ -161,7 +163,8 @@ void set_memory_limit(std::uint64_t mib) {
 
 veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scratch,
                                  Clock::time_point deadline, std::string& events, EngineRun operation,
-                                 const std::set<std::string>& skip = {}, const fs::path& compiled = {}) {
+                                 const std::set<std::string>& skip = {}, const fs::path& compiled = {},
+                                 const ObligationInputs& obligation = {}) {
     // The supervising process removes TMPDIR and any relative solver dumps
     // after reaping the group, even when the worker cannot run its destructors.
     Scratch tmp(scratch, "tmp.XXXXXX");
@@ -176,7 +179,7 @@ veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scrat
     if (pid < 0) throw os_error("start EBMC");
     if (pid == 0) {
         pipe.close_end(0);
-        worker(task, scratch, tmp.path, {pipe.fd[1]}, operation, deadline, skip, compiled);
+        worker(task, scratch, tmp.path, {pipe.fd[1]}, operation, deadline, skip, compiled, obligation);
     }
     pipe.close_end(1);
     const auto wait = veval::util::waitForProofContext(pid, deadline, std::chrono::milliseconds(5),
@@ -201,7 +204,10 @@ void check_options(const front::Task& task) {
     }
     // veval lowering and the kind/PDR Büchi conversion both use Spot.
     const bool veval = task.veval.value != front::ToolUse::off;
-    const bool buechi = task.mode.value == front::Mode::kind || task.mode.value == front::Mode::pdr;
+    const auto unbounded = [](front::Mode mode) { return mode == front::Mode::kind || mode == front::Mode::pdr; };
+    const bool buechi = unbounded(task.mode.value) ||
+        std::any_of(task.obligations.begin(), task.obligations.end(),
+                    [&](const front::Obligation& o) { return unbounded(o.mode->value); });
     if ((veval || buechi) && !on_path("ltl2tgba")) {
         const auto& source = (veval ? task.veval.source : task.mode.source).value();
         const auto option = veval ? "veval " + std::string(front::spelling(task.veval.value)) :
@@ -235,6 +241,11 @@ struct TaskEvents {
     std::map<std::size_t, std::string> witness_unavailable;
     std::string configuration; // the engine stopped before any check (missing tool)
     bool primary_complete = false;
+    // Composed proofs (spec 47).
+    std::string ebmc;                    // "EBMC <version>: <options>"
+    std::string unsupported;             // the obligation could not be checked in this build
+    std::vector<std::string> instances;  // EngineRun::instances
+    std::map<std::size_t, std::string> locations;
 };
 
 TaskEvents read_events(const std::string& events) {
@@ -257,6 +268,14 @@ TaskEvents read_events(const std::string& events) {
             result.primary_complete = true;
         else if (status == "configuration")
             result.configuration = detail;
+        else if (status == "ebmc")
+            result.ebmc = detail;
+        else if (status == "unsupported")
+            result.unsupported = detail;
+        else if (status == "instance")
+            result.instances.push_back(detail);
+        else if (status == "location")
+            result.locations.insert_or_assign(index, detail);
         else if (status == "pending" && index == properties.size())
             properties.push_back({detail, status, {}});
         else if (status == "vacuity")
@@ -919,7 +938,7 @@ void finish_local_vacuity(VevalResult& result, Deadline deadline, TaskProgress& 
     }
 }
 
-void print_line(const Property& p, Summary& summary, Clock::time_point start) {
+void print_line(const Property& p, Summary& summary, Clock::time_point start, std::string_view shown = {}) {
     if (p.status == "proved") ++summary.proved;
     else if (p.status == "passed") ++summary.passed;
     else if (p.status == "refuted") ++summary.refuted;
@@ -930,11 +949,434 @@ void print_line(const Property& p, Summary& summary, Clock::time_point start) {
     else if (vacuity.rfind("not triggered within ", 0) == 0) ++summary.not_triggered;
     else ++summary.unchecked;
     const std::chrono::duration<double> elapsed = Clock::now() - start;
-    std::cout << "  " << p.name << "  " << p.status << "  " << std::fixed << std::setprecision(3) << elapsed.count()
+    std::cout << "  " << p.name << "  " << (shown.empty() ? std::string_view(p.status) : shown) << "  " << std::fixed
+              << std::setprecision(3) << elapsed.count()
               << " s";
     if (!p.detail.empty()) std::cout << "  " << p.detail;
     std::cout << "  " << vacuity << '\n';
 }
+
+// ---- composed proofs (spec 47) ----
+
+// One engine run of an obligation: the obligation itself, one of its for
+// instances, or a control.
+struct ObligationRun {
+    std::string instance, property, status = "unknown", detail, ebmc, location;
+    std::vector<std::string> cuts;
+    double seconds = 0;
+};
+
+struct ObligationOutcome {
+    const front::Obligation* obligation = nullptr;
+    std::vector<ObligationRun> runs;
+    std::vector<std::string> properties; // the properties it proves, assumed wherever it is used
+    std::vector<std::string> lemmas;     // the properties it assumed
+    std::string status = "unknown", detail;
+    bool error = false;
+    bool proved() const { return status == "proved"; }
+};
+
+std::string mode_text(const front::Obligation& o) {
+    std::string text(front::spelling(o.mode->value));
+    if (o.depth) text += " depth " + std::to_string(o.depth->value);
+    return text;
+}
+
+front::Task obligation_task(const front::Task& task, const front::Obligation& o, const std::string& property) {
+    auto local = task;
+    local.mode = *o.mode;
+    local.depth = o.depth;
+    local.properties = {{property, o.property->source}};
+    return local;
+}
+
+std::string seconds_text(double seconds) {
+    std::ostringstream text;
+    text << std::fixed << std::setprecision(3) << seconds;
+    return text.str();
+}
+
+class Composer {
+public:
+    Composer(const front::Task& task, const fs::path& scratch, Clock::time_point deadline, std::string timeout,
+             TaskProgress& progress)
+        : task_(task), scratch_(scratch), deadline_(deadline), timeout_(std::move(timeout)), progress_(progress) {}
+
+    void run(Summary& summary, Clock::time_point start) {
+        for (const auto& o : task_.obligations) {
+            outcomes_.push_back(check(o));
+            const auto& outcome = outcomes_.back();
+            if (outcome.error) summary.error = true;
+            std::cout << "  obligation " << o.name.value << "  " << outcome.status << "  " << mode_text(o);
+            if (!outcome.detail.empty()) std::cout << "  " << outcome.detail;
+            std::cout << '\n';
+        }
+        Property goal{task_.goal->value, "unknown", {}};
+        const auto proof = verdict(goal.detail);
+        if (proof) {
+            goal.status = "proved";
+            controls(*proof, goal);
+        }
+        const auto report = task_output_dir(task_) / "compose-report.md";
+        write_report(report, goal, proof);
+        goal.detail = (proof ? "composed from obligation " + outcomes_[*proof].obligation->name.value : goal.detail) +
+                      "; report " + report.string();
+        progress_.record("final", goal);
+        print_line(goal, summary, start, proof ? "proved (composed)" : "");
+    }
+
+private:
+    const front::Task& task_;
+    fs::path scratch_;
+    Clock::time_point deadline_;
+    std::string timeout_;
+    TaskProgress& progress_;
+    std::vector<ObligationOutcome> outcomes_;
+    std::vector<std::pair<std::string, ObligationRun>> controls_; // (dropped lemma, rerun)
+    std::string vacuity_ = "unchecked";
+    std::size_t runs_ = 0;
+
+    // Rule 3: a used obligation is always an earlier one, so it has an outcome.
+    const ObligationOutcome& outcome_of(const std::string& name) const {
+        return *std::find_if(outcomes_.begin(), outcomes_.end(),
+                             [&](const ObligationOutcome& o) { return o.obligation->name.value == name; });
+    }
+
+    // The elaborated instances under the top that the for PATTERN selects.
+    std::optional<std::vector<std::string>> instances(const front::Obligation& o, std::string& why) {
+        const auto dir = scratch_ / ("obligation" + std::to_string(runs_++));
+        fs::create_directories(dir);
+        std::string events;
+        ObligationInputs inputs;
+        inputs.for_each = o.for_each->value;
+        const auto wait = run_worker(obligation_task(task_, o, o.property->value), dir, deadline_, events,
+                                     EngineRun::instances, {}, {}, inputs);
+        auto listed = read_events(events);
+        if (wait.timedOut) {
+            why = timeout_ + " listing instances";
+            return std::nullopt;
+        }
+        if (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0) {
+            why = "EBMC failed: " + last_diagnostic(dir / "diagnostics.log");
+            return std::nullopt;
+        }
+        return listed.instances;
+    }
+
+    ObligationRun run_one(const front::Obligation& o, const std::string& instance,
+                          const std::vector<std::string>& lemmas, const std::string& label) {
+        ObligationRun result;
+        result.instance = instance;
+        // Under for, property and cut names are relative to each instance (spec 47 rule 7).
+        result.property = instance.empty() ? o.property->value : instance + "." + o.property->value;
+        const auto relative = instance.empty() ? std::string() : instance.substr(instance.find('.') + 1) + ".";
+        for (const auto& cut : o.cuts) result.cuts.push_back(relative + cut.value);
+        if (Clock::now() >= deadline_) {
+            result.detail = timeout_;
+            return result;
+        }
+        const auto dir = scratch_ / ("obligation" + std::to_string(runs_++));
+        fs::create_directories(dir);
+        ObligationInputs inputs{lemmas, result.cuts, {}};
+        std::string events;
+        const auto began = Clock::now();
+        const auto wait = run_worker(obligation_task(task_, o, result.property), dir, deadline_, events,
+                                     EngineRun::solve_primary, {}, {}, inputs);
+        result.seconds = std::chrono::duration<double>(Clock::now() - began).count();
+        const auto checked = read_events(events);
+        result.ebmc = checked.ebmc;
+        if (const auto found = checked.locations.find(0); found != checked.locations.end()) result.location = found->second;
+        const bool done = checked.properties.size() == 1 && checked.properties.front().status != "pending";
+        if (!checked.unsupported.empty()) {
+            result.detail = checked.unsupported;
+        } else if (done && checked.properties.front().name != result.property) {
+            // Rule 5: a verdict counts only for the exact property the obligation names.
+            result.status = "error";
+            result.detail = "EBMC checked " + checked.properties.front().name + ", not the exact property " +
+                            result.property;
+        } else if (done) {
+            result.status = checked.properties.front().status;
+            result.detail = checked.properties.front().detail;
+        } else if (wait.timedOut) {
+            result.detail = timeout_;
+        } else {
+            result.status = "error";
+            result.detail = "EBMC failed: " + last_diagnostic(dir / "diagnostics.log");
+        }
+        if (result.status == "refuted") {
+            // An obligation's counterexample is its own evidence; it never refutes the goal (rule 5).
+            auto name = file_name(label);
+            if (!instance.empty()) name += "." + file_name(instance);
+            const auto wave = task_output_dir(task_) / "obligations" / (name + ".vcd");
+            if (result.detail.empty() && publish_file(dir / "0.vcd", wave, deadline_)) result.detail = wave.string();
+        }
+        return result;
+    }
+
+    ObligationOutcome check(const front::Obligation& o) {
+        ObligationOutcome outcome;
+        outcome.obligation = &o;
+        const auto& name = o.name.value;
+        for (const auto& use : o.uses) {
+            const auto& used = outcome_of(use.value);
+            if (!used.proved()) {
+                outcome.detail = "skipped: uses " + use.value + ", which is not proved";
+                progress_.record("obligation", {o.property->value, outcome.status, outcome.detail}, name);
+                return outcome;
+            }
+            // Two used obligations may prove the same property; it is assumed once.
+            for (const auto& lemma : used.properties)
+                if (std::find(outcome.lemmas.begin(), outcome.lemmas.end(), lemma) == outcome.lemmas.end())
+                    outcome.lemmas.push_back(lemma);
+        }
+        std::vector<std::string> instances{std::string()};
+        if (o.for_each) {
+            std::string why;
+            const auto listed = this->instances(o, why);
+            if (!listed || listed->empty()) {
+                // A pattern that selects nothing, or an engine failure, is an error; a timeout is unknown.
+                outcome.error = listed || why.rfind("EBMC failed", 0) == 0;
+                outcome.status = outcome.error ? "error" : "unknown";
+                outcome.detail = listed ? "for " + o.for_each->value + " matches no instance" : why;
+                progress_.record("obligation", {o.property->value, outcome.status, outcome.detail}, name);
+                return outcome;
+            }
+            instances = *listed;
+        }
+        for (const auto& instance : instances) {
+            auto run = run_one(o, instance, outcome.lemmas, name);
+            progress_.record("obligation", {run.property, run.status, run.detail},
+                             instance.empty() ? name : name + "/" + instance);
+            if (run.status == "error") outcome.error = true;
+            outcome.properties.push_back(run.property);
+            outcome.runs.push_back(std::move(run));
+        }
+        const auto failed = std::find_if(outcome.runs.begin(), outcome.runs.end(),
+                                         [](const ObligationRun& r) { return r.status != "proved"; });
+        if (failed == outcome.runs.end()) {
+            outcome.status = "proved";
+            outcome.detail = o.for_each ? std::to_string(outcome.runs.size()) + " instances" : "";
+        } else {
+            outcome.status = failed->status == "error" ? "error" : failed->status;
+            outcome.detail = (failed->instance.empty() ? "" : failed->instance + ": ") + failed->detail;
+        }
+        return outcome;
+    }
+
+    // The obligation and everything it uses, transitively, in file order.
+    std::vector<std::size_t> ancestry(std::size_t index) const {
+        std::set<std::size_t> found{index};
+        for (std::size_t i = index + 1; i-- > 0;) {
+            if (!found.count(i)) continue;
+            for (const auto& use : outcomes_[i].obligation->uses)
+                for (std::size_t j = 0; j < i; ++j)
+                    if (outcomes_[j].obligation->name.value == use.value) found.insert(j);
+        }
+        return {found.begin(), found.end()};
+    }
+
+    // Rules 2 and 5: proved only from a kind or pdr proof of exactly the goal
+    // and of all its use ancestors. Never refuted.
+    std::optional<std::size_t> verdict(std::string& why) const {
+        const auto& goal = task_.goal->value;
+        std::optional<std::size_t> first;
+        for (std::size_t i = 0; i < outcomes_.size(); ++i) {
+            const auto& o = *outcomes_[i].obligation;
+            const auto& props = outcomes_[i].properties;
+            const bool proves_goal = o.for_each ? std::find(props.begin(), props.end(), goal) != props.end()
+                                                : o.property->value == goal;
+            if (!proves_goal) continue;
+            if (!first) first = i;
+            const auto chain = ancestry(i);
+            if (std::all_of(chain.begin(), chain.end(), [&](std::size_t j) {
+                    const auto mode = outcomes_[j].obligation->mode->value;
+                    return outcomes_[j].proved() && (mode == front::Mode::kind || mode == front::Mode::pdr);
+                }))
+                return i;
+        }
+        if (!first) {
+            why = "no obligation proves the goal " + goal;
+            return std::nullopt;
+        }
+        for (const auto j : ancestry(*first)) {
+            const auto& failing = outcomes_[j];
+            if (failing.proved()) continue;
+            why = "obligation " + failing.obligation->name.value + " is " + failing.status;
+            if (failing.status == "passed")
+                why += " (mode bmc does not count; spec 47 rule 2)";
+            if (!failing.detail.empty()) why += ": " + failing.detail;
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    // Spec 47 section 4, item 9: reported, never gating.
+    void controls(std::size_t proof, Property& goal) {
+        const auto& outcome = outcomes_[proof];
+        const auto& o = *outcome.obligation;
+        // (a) Rerun the goal obligation once without each obligation it uses
+        // directly. A lemma that another used obligation also proves stays.
+        for (const auto& use : o.uses) {
+            std::vector<std::string> kept;
+            for (const auto& other : o.uses) {
+                if (other.value == use.value) continue;
+                for (const auto& lemma : outcome_of(other.value).properties)
+                    if (std::find(kept.begin(), kept.end(), lemma) == kept.end()) kept.push_back(lemma);
+            }
+            ObligationRun rerun;
+            for (const auto& previous : outcome.runs) {
+                rerun = run_one(o, previous.instance, kept, o.name.value + ".without-" + use.value);
+                if (rerun.status != "proved") break;
+            }
+            const auto summary = rerun.status == "proved" ? std::string("lemma not needed")
+                                                          : "lemma needed (" + rerun.status + ")";
+            progress_.record("control", {goal.name, rerun.status, "without " + use.value + ": " + summary},
+                             o.name.value);
+            rerun.detail = summary + (rerun.detail.empty() ? "" : "; " + rerun.detail);
+            controls_.emplace_back(use.value, std::move(rerun));
+        }
+        // (b) Spec 21 vacuity of the goal on the uncut chip, with the goal obligation's proved lemmas.
+        if (Clock::now() < deadline_) {
+            const auto dir = scratch_ / ("obligation" + std::to_string(runs_++));
+            fs::create_directories(dir);
+            std::string events;
+            ObligationInputs inputs{outcome.lemmas, {}, {}};
+            try {
+                run_worker(obligation_task(task_, o, goal.name), dir, deadline_, events, EngineRun::vacuity, {}, {},
+                           inputs);
+            } catch (const std::exception& error) {
+                std::cerr << "crisp: warning: vacuity query failed for " << goal.name << ": " << error.what() << '\n';
+            }
+            const auto checked = read_events(events);
+            if (checked.properties.size() == 1) vacuity_ = checked.properties.front().vacuity;
+        }
+        goal.vacuity = vacuity_;
+        progress_.record("control", {goal.name, goal.status, "goal vacuity on the uncut chip", vacuity_}, o.name.value);
+    }
+
+    static std::string cell(std::string text) {
+        for (auto& c : text) if (c == '|' || c == '\n') c = c == '|' ? '/' : ' ';
+        return text;
+    }
+
+    void write_report(const fs::path& path, const Property& goal, std::optional<std::size_t> proof) const {
+        fs::create_directories(path.parent_path());
+        std::ofstream out(path);
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        const auto task_name = task_.name ? task_.name->value : std::string("(default task)");
+        std::string ebmc;
+        for (const auto& outcome : outcomes_)
+            for (const auto& run : outcome.runs)
+                if (ebmc.empty() && !run.ebmc.empty()) ebmc = run.ebmc.substr(0, run.ebmc.find(':'));
+        out << "# Composed proof: " << task_.salt_file.filename().string() << ", task " << task_name << "\n\n";
+        out << "- Goal: `" << goal.name << "`\n";
+        out << "- Verdict: **" << (proof ? "proved (composed)" : "unknown") << "**";
+        if (!proof) out << ": " << goal.detail;
+        out << "\n- Crisp " << CRISP_VERSION << ", " << (ebmc.empty() ? "EBMC (no obligation ran)" : ebmc)
+            << "; each obligation worker elaborates the same unchanged inputs\n";
+        out << "- Task file: `" << task_.salt_file.string() << "`\n";
+        out << "- Top `" << (task_.top ? task_.top->value : "(EBMC default)") << "`, clock `"
+            << (task_.clock ? task_.clock->value : "(none)") << "`, reset `";
+        if (task_.reset)
+            out << task_.reset->value.signal << (task_.reset->value.polarity == front::Polarity::low ? " low" : " high");
+        else out << "(none)";
+        out << "`, level " << front::spelling(task_.level.value) << ", timeout " << task_.timeout_seconds.value
+            << " s for the whole composition, ram "
+            << (task_.ram_mib ? std::to_string(task_.ram_mib->value) + " MiB per obligation" : "unlimited") << "\n\n";
+
+        out << "## Obligations\n\n";
+        out << "| Obligation | Instance | Property | Mode | Verdict | Time (s) | Uses | Cuts |\n";
+        out << "|---|---|---|---|---|---:|---|---|\n";
+        for (const auto& outcome : outcomes_) {
+            const auto& o = *outcome.obligation;
+            std::string uses, cuts;
+            for (const auto& use : o.uses) uses += (uses.empty() ? "" : ", ") + use.value;
+            for (const auto& cut : o.cuts) cuts += (cuts.empty() ? "`" : ", `") + cut.value + "`";
+            if (outcome.runs.empty()) {
+                out << "| " << o.name.value << " | | `" << cell(o.property->value) << "` | " << mode_text(o) << " | "
+                    << outcome.status << ": " << cell(outcome.detail) << " | | " << cell(uses) << " | " << cell(cuts)
+                    << " |\n";
+            }
+            for (const auto& run : outcome.runs)
+                out << "| " << o.name.value << " | " << cell(run.instance) << " | `" << cell(run.property) << "` | "
+                    << mode_text(o) << " | " << run.status << (run.detail.empty() ? "" : ": " + cell(run.detail))
+                    << " | " << seconds_text(run.seconds) << " | " << cell(uses) << " | " << cell(cuts) << " |\n";
+        }
+        out << "\nPer run:\n\n";
+        for (const auto& outcome : outcomes_)
+            for (const auto& run : outcome.runs) {
+                out << "- `" << outcome.obligation->name.value << (run.instance.empty() ? "" : "/" + run.instance)
+                    << "`\n";
+                if (!run.location.empty()) out << "  - property source: " << run.location << '\n';
+                out << "  - used lemmas: ";
+                if (outcome.lemmas.empty()) out << "(none)";
+                for (std::size_t i = 0; i < outcome.lemmas.size(); ++i)
+                    out << (i ? ", " : "") << '`' << outcome.lemmas[i] << '`';
+                out << '\n';
+                if (!run.cuts.empty()) {
+                    out << "  - cut patterns: ";
+                    for (std::size_t i = 0; i < run.cuts.size(); ++i) out << (i ? ", " : "") << '`' << run.cuts[i] << '`';
+                    out << "\n  - resolved cuts (canonical:width kind): pending EBMC E47\n";
+                }
+                out << "  - EBMC options: `" << (run.ebmc.empty() ? "(not run)" : run.ebmc.substr(run.ebmc.find(':') + 2))
+                    << "`\n";
+            }
+
+        out << "\n## Use graph\n\n";
+        bool edges = false;
+        for (const auto& outcome : outcomes_)
+            for (const auto& use : outcome.obligation->uses) {
+                out << "- " << outcome.obligation->name.value << " uses " << use.value << '\n';
+                edges = true;
+            }
+        if (!edges) out << "- (no use edges)\n";
+        out << "\nThe graph is acyclic and every use names an earlier obligation (checked when the task was read).\n";
+
+        out << "\n## Controls (reported, not gating)\n\n";
+        if (!proof) {
+            out << "Not run: the goal is not proved.\n";
+        } else {
+            if (controls_.empty()) out << "- (a) drop-lemma: the goal obligation uses no lemma\n";
+            for (const auto& [lemma, run] : controls_)
+                out << "- (a) without `" << lemma << "`: " << run.status << " — " << run.detail << '\n';
+            out << "- (b) goal vacuity on the uncut chip (Spec 21): " << vacuity_ << '\n';
+        }
+
+        out << "\n## Review sheet (Spec 47 section 4)\n\n| Item | In this run |\n|---|---|\n";
+        std::set<std::string> all_cuts;
+        for (const auto& outcome : outcomes_)
+            for (const auto& run : outcome.runs) all_cuts.insert(run.cuts.begin(), run.cuts.end());
+        std::string cut_list;
+        for (const auto& cut : all_cuts) cut_list += (cut_list.empty() ? "`" : ", `") + cut + "`";
+        out << "| ① same-version rerun | Mechanical: one Crisp build ran every obligation with "
+            << (ebmc.empty() ? "EBMC" : ebmc) << "; input hashes below. |\n";
+        out << "| ② projection, ③ wiring, ⑦ rebinding/width, ⑧ parameters | By construction: each worker elaborates top `"
+            << (task_.top ? task_.top->value : "(default)") << "` from the same unchanged files, includes and defines (hashes below). "
+            << (all_cuts.empty() ? "No obligation cuts a net."
+                                 : "Only these cut patterns differ: " + cut_list +
+                                       "; their canonical names and widths come from EBMC E47 (pending).")
+            << " |\n";
+        out << "| ④ sampling, ⑥ reset | Mechanical: every property is read unchanged from the `[files]` sources below; "
+               "the `.salt` reset applies to every obligation (rule 6). |\n";
+        out << "| ⑤ lifting | ";
+        if (proof) {
+            const auto& o = *outcomes_[*proof].obligation;
+            out << "Mechanical: obligation `" << o.name.value << "` proves exactly the goal `" << goal.name
+                << "`; it and every obligation it uses, transitively, are proved by kind or pdr (rules 2, 3, 5). "
+                   "**Reviewer:** confirm that this property is the intended goal. |\n";
+        } else {
+            out << "Not proved: " << cell(goal.detail) << " |\n";
+        }
+        out << "| ⑨ controls | Reported, not gating: see Controls. |\n";
+        out << "\n### Inputs\n\n| File | SHA-256 |\n|---|---|\n";
+        for (const auto& file : task_.files) {
+            std::ifstream in(file.value, std::ios::binary);
+            std::ostringstream text;
+            text << in.rdbuf();
+            out << "| `" << file.value.string() << "` | " << veval::sha256(text.str()) << " |\n";
+        }
+    }
+};
 } // namespace
 
 void run_shallow_bmc(Deadline deadline,
@@ -1035,6 +1477,11 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         return;
     }
     const auto timeout = "timeout after " + std::to_string(seconds) + " s";
+    // mode compose (spec 47): the obligations, one engine run at a time, then the composed verdict.
+    if (task.mode.value == front::Mode::compose) {
+        Composer(task, scratch.path, deadline, timeout, progress).run(summary, start);
+        return;
+    }
     // veval on / only (spec 25).
     VevalResult local;
     if (task.veval.value != front::ToolUse::off) {

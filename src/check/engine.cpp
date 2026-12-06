@@ -5,6 +5,7 @@
 
 #include <ebmc/bmc.h>
 #include <ebmc/ebmc_error.h>
+#include <ebmc/ebmc_version.h>
 #include <ebmc/format_hooks.h>
 #include <ebmc/property_checker.h>
 #include <ebmc/witness_lasso.h>
@@ -15,6 +16,7 @@
 #include <util/exception_utils.h>
 #include <util/ui_message.h>
 #include <verilog/clock_gate_contract.h>
+#include <verilog/sva_expr.h>
 #include <verilog/verilog_bits.h>
 #include <verilog/verilog_ebmc_language.h>
 #include <verilog/verilog_language.h>
@@ -28,6 +30,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -35,50 +38,6 @@
 #include <unistd.h>
 
 namespace crisp::check {
-
-// The wildcards of properties PATTERN (spec 20): '*' matches any characters
-// except '.', '**' any characters, '?' one character except '.'. All other
-// characters, including '[' and ']', match literally.
-bool pattern_matches(std::string_view pattern, std::string_view name) {
-    const auto wildcard = pattern.find_first_of("*?");
-    if (wildcard == pattern.npos) return pattern == name;
-    if (pattern[wildcard] == '*' && pattern.find_first_not_of('*', wildcard) == pattern.npos) {
-        if (name.substr(0, wildcard) != pattern.substr(0, wildcard)) return false;
-        return wildcard + 1 < pattern.size() || name.find('.', wildcard) == name.npos;
-    }
-
-    enum class Kind { literal, one, star, stars };
-    std::vector<std::pair<Kind, char>> tokens;
-    for (std::size_t i = 0; i < pattern.size();) {
-        if (pattern[i] == '*') {
-            const auto run = pattern.find_first_not_of('*', i);
-            const auto end = run == pattern.npos ? pattern.size() : run;
-            tokens.emplace_back(end - i == 1 ? Kind::star : Kind::stars, '*');
-            i = end;
-        } else {
-            tokens.emplace_back(pattern[i] == '?' ? Kind::one : Kind::literal, pattern[i]);
-            ++i;
-        }
-    }
-    // rest[j]: the tokens after the current one match name[j..].
-    const auto size = name.size();
-    std::vector<char> rest(size + 1, 0), here(size + 1);
-    rest[size] = 1;
-    for (auto token = tokens.rbegin(); token != tokens.rend(); ++token) {
-        const auto [kind, c] = *token;
-        for (std::size_t j = size + 1; j-- > 0;) {
-            const bool more = j < size;
-            switch (kind) {
-            case Kind::literal: here[j] = more && name[j] == c && rest[j + 1]; break;
-            case Kind::one: here[j] = more && name[j] != '.' && rest[j + 1]; break;
-            case Kind::star: here[j] = rest[j] || (more && name[j] != '.' && here[j + 1]); break;
-            case Kind::stars: here[j] = rest[j] || (more && here[j + 1]); break;
-            }
-        }
-        std::swap(rest, here);
-    }
-    return rest[0];
-}
 
 bool on_path(const std::string& program) {
     const char* path = std::getenv("PATH");
@@ -160,7 +119,7 @@ std::string reset_expression(const front::Reset& reset, const std::string& top) 
     return (reset.polarity == front::Polarity::low ? "!" : "") + top + "." + reset.signal;
 }
 
-cmdlinet command_line(const front::Task& task) {
+cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     std::vector<std::string> args{"crisp", "--systemverilog", "--undriven",
                                   task.undriven.value == Undriven::constant ? "const" : "seq"};
     for (const auto& dir : task.includes) args.insert(args.end(), {"-I", dir.value.string()});
@@ -177,6 +136,7 @@ cmdlinet command_line(const front::Task& task) {
     case Mode::automatic:
     case Mode::bdd: args.push_back("--bdd"); break;
     case Mode::pdr: args.push_back("--new-ic3"); break;
+    case Mode::compose: throw std::logic_error("mode compose runs each obligation in its own engine run");
     case Mode::kind:
     case Mode::bmc:
         if (task.depth->value > std::numeric_limits<unsigned>::max())
@@ -189,6 +149,8 @@ cmdlinet command_line(const front::Task& task) {
         break;
     }
     for (const auto& file : task.files) args.push_back(file.value.string());
+    if (shown)
+        for (std::size_t i = 1; i < args.size(); ++i) *shown += (i > 1 ? " " : "") + args[i];
     std::vector<const char*> argv;
     for (const auto& arg : args) argv.push_back(arg.c_str());
     cmdlinet cmd;
@@ -300,6 +262,49 @@ public:
 
 struct UndrivenError {};
 
+// Spec 47 rule 4: a proved lemma holds on every chip trace, so the using
+// obligation assumes it. EBMC keeps an assertion's condition as its value and
+// an assumption's as sva_assume(condition), with the same normalized form.
+// Returns the lemma names that are not assertions of the elaborated design.
+std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::vector<std::string>& lemmas) {
+    std::vector<std::string> missing;
+    std::set<std::string> injected;
+    for (const auto& name : lemmas) {
+        if (!injected.insert(name).second) continue; // a repeated lemma is assumed once
+        const auto found = std::find_if(properties.properties.begin(), properties.properties.end(), [&](const Property& p) {
+            return !p.is_assumption() && id2string(p.name) == name;
+        });
+        if (found == properties.properties.end()) {
+            missing.push_back(name);
+            continue;
+        }
+        found->original_expr = sva_assume_exprt{found->original_expr};
+        found->assumed();
+    }
+    return missing;
+}
+
+// Spec 47 section 3 / EBMC E47: free each cut net as a fresh input of its
+// width in every cycle, after elaboration and before the reset logic. This is
+// the only place Crisp binds to E47; the library signature is agreed with the
+// EBMC team before it is filled in. Returns the reason the cuts could not be
+// applied, or nothing.
+std::optional<std::string> apply_cuts(transition_systemt&, const std::vector<std::string>& patterns, Reporter) {
+    if (patterns.empty()) return {};
+    return std::string("cutpoints need EBMC E47; this build has none");
+}
+
+// Instance names as EBMC prints them, for example top.u_dut.lane[3].alu.
+std::vector<std::string> module_instances(const transition_systemt& system) {
+    std::vector<std::string> names;
+    for (const auto& entry : system.symbol_table.symbols) {
+        const auto& symbol = entry.second;
+        if (symbol.type.id() == ID_verilog_module_instance) names.push_back(id2string(symbol.display_name()));
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 ebmc_propertiest single_target(const ebmc_propertiest& batch, const Property& target) {
     ebmc_propertiest query;
     for (const auto& p : batch.properties)
@@ -342,8 +347,13 @@ static std::optional<trans_tracet> reconstruct_counterexample(
 
 namespace {
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
-           const std::set<std::string>& skip, const fs::path& compiled) {
-    auto cmd = command_line(task);
+           const std::set<std::string>& skip, const fs::path& compiled, const ObligationInputs& obligation) {
+    std::string shown;
+    auto cmd = command_line(task, &shown);
+    if (task.obligations.empty() && !obligation.cuts.empty())
+        throw std::logic_error("cutpoints outside a composed proof");
+    for (const auto& cut : obligation.cuts) shown += " --cutpoint " + cut;
+    reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
     register_language(new_verilog_language);
     format_hooks();
     CertificationNotes messages(cmd, "Crisp");
@@ -359,10 +369,26 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         ? language.transition_system(report_undriven)
         : std::optional{language.load_compiled(compiled, task, report_undriven)};
     if (!system) throw std::runtime_error("EBMC produced no transition system");
+    if (operation == EngineRun::instances) {
+        for (const auto& name : module_instances(*system)) {
+            const auto dot = name.find('.');
+            if (dot != std::string::npos && pattern_matches(obligation.for_each, name.substr(dot + 1)))
+                reporter.send(0, "instance", name);
+        }
+        return;
+    }
+    if (const auto unsupported = apply_cuts(*system, obligation.cuts, reporter)) {
+        reporter.send(0, "unsupported", *unsupported);
+        return;
+    }
     if (task.reset) language.apply_reset(task, *system);
     if (operation == EngineRun::validate_reset) return;
     auto properties = ebmc_propertiest::from_command_line(cmd, *system, messages);
     properties.properties.remove_if([](const auto& p) { return p.is_exists_path(); });
+    for (const auto& name : assume_lemmas(properties, obligation.assume)) {
+        reporter.send(0, "unsupported", "lemma " + name + " is not an assertion of the elaborated design");
+        return;
+    }
     if (!task.properties.empty()) select_properties(task, properties);
     for (auto& p : properties.properties)
         if (!p.is_assumption() && skip.count(id2string(p.name))) p.disable();
@@ -381,6 +407,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         const auto index = ids.size();
         ids.emplace(p.identifier, index);
         reporter.send(index, "pending", id2string(p.name));
+        // A composed proof's review sheet names where each target is written (spec 47 rule 6).
+        if (!task.obligations.empty()) reporter.send(index, "location", p.location.as_string());
     }
     if (ids.empty()) return;
 
@@ -487,10 +515,11 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
 } // namespace
 
 bool run_engine(const front::Task& task, const std::filesystem::path& scratch, Reporter reporter,
-                EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled) {
+                EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled,
+                const ObligationInputs& obligation) {
     try {
         if (operation == EngineRun::lower) lower_for_veval(task, scratch, reporter);
-        else solve(task, scratch, reporter, operation, deadline, skip, compiled);
+        else solve(task, scratch, reporter, operation, deadline, skip, compiled, obligation);
         return true;
     } catch (const UndrivenError&) {
         return false;

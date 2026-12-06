@@ -191,6 +191,38 @@ class RunImportTest(unittest.TestCase):
         self.import_run()
         self.assertEqual(self.row, first)
 
+    def test_composed_proof_imports_with_engine_compose_and_report(self):
+        self.progress(
+            ('obligation', 'mvi.ginv', 'inv', 'proved', '', 'unchecked'),
+            ('obligation', 'mon.fwd', 'fwd', 'refuted', 'crisp-out/bmc/obligations/fwd.vcd', 'unchecked'),
+            ('control', PROPERTY, 'close', 'unknown', 'without inv: lemma needed (unknown)', 'unchecked'),
+            ('final', PROPERTY, '', 'proved', 'composed from obligation close', 'triggered'),
+        )
+        self.metadata(mode='compose')
+        with self.assertRaisesRegex(ValueError, 'compose-report.md: expected an evidence file'):
+            self.import_run()
+        report = self.journal.parent / 'compose-report.md'
+        report.touch()
+        self.import_run()
+        self.assertEqual(self.row['verdict'], 'proved')
+        self.assertEqual(self.row['engine'], 'compose')
+        self.assertEqual(self.row['evidence'], str(report.relative_to(self.root)))
+        self.assertEqual(self.row['vacuous'], TRIGGERED)
+
+    def test_composed_result_is_never_a_refutation_or_bounded_pass(self):
+        (self.journal.parent / 'compose-report.md').touch()
+        self.metadata(mode='compose')
+        for status, detail, vacuity in (('refuted', 'x.vcd', 'triggered'), ('passed', 'bmc depth 6', 'unchecked')):
+            with self.subTest(status=status):
+                self.progress(('final', PROPERTY, '', status, detail, vacuity))
+                with self.assertRaisesRegex(ValueError, 'a composed result is proved or unknown'):
+                    self.import_run()
+        first = self.row.copy()
+        self.progress(('final', PROPERTY, '', 'unknown', 'obligation fwd is unknown', 'unchecked'))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.import_run()
+        self.assertEqual(self.row, first)
+
     def test_annotations_allow_notes_paths_and_canonical_vacuity(self):
         (self.root / 'audit.md').touch()
         annotations = self.root / 'annotations.tsv'

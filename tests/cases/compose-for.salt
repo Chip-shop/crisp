@@ -1,0 +1,24 @@
+# Spec 47 rule 7 and control (a): cells repeats over u0 and u1; close does not
+# need the lemma, which control (a) reports as "lemma not needed".
+[options]
+mode compose
+goal compose_for.p_top
+
+[obligation cells]
+mode pdr
+for u?
+property p_cell
+
+[obligation close]
+mode kind
+depth 1
+use cells
+property compose_for.p_top
+
+[files]
+compose-for.sv
+
+[design]
+top compose_for
+clock clk
+reset rst high

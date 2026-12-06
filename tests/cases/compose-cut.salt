@@ -1,0 +1,22 @@
+# Spec 47 section 6: a cut that frees a net the goal reads directly gives
+# unknown, never proved or refuted. close cuts b, the net the goal's consequent
+# reads, and uses no lemma that pins it: on the cut model b is free while
+# a == 3, so the base case of 6-induction has a counterexample once EBMC E47
+# cuts. That counterexample is obligation evidence only (rule 5).
+[options]
+mode compose
+goal compose.p_goal
+
+[obligation close]
+mode kind
+depth 6
+cut b
+property compose.p_goal
+
+[files]
+compose.sv
+
+[design]
+top compose
+clock clk
+reset rst high

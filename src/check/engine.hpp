@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace crisp::check {
 
@@ -19,13 +20,22 @@ struct Reporter {
 
 using Deadline = std::chrono::steady_clock::time_point;
 
-// lower runs veval's lowering (spec 25) instead of the engine.
-enum class EngineRun { validate_reset, solve, solve_with_lasso, solve_primary, vacuity, lower };
+// lower runs veval's lowering (spec 25) instead of the engine. instances
+// lists the elaborated instances an obligation's for PATTERN selects (spec 47).
+enum class EngineRun { validate_reset, solve, solve_with_lasso, solve_primary, vacuity, lower, instances };
+
+// The extra inputs of one obligation of a composed proof (spec 47).
+struct ObligationInputs {
+    std::vector<std::string> assume; // proved lemmas: these assertions become assumptions (rule 4)
+    std::vector<std::string> cuts;   // nets to free, passed verbatim to EBMC's cutpoints (E47)
+    std::string for_each;            // EngineRun::instances: the instance PATTERN, relative to the top
+};
 
 // Returns false when the task's undriven policy rejects the design. A solve
 // run leaves out the assertions named in skip (veval decided them).
 bool run_engine(const front::Task&, const std::filesystem::path& scratch, Reporter, EngineRun, Deadline,
-                const std::set<std::string>& skip = {}, const std::filesystem::path& compiled = {});
+                const std::set<std::string>& skip = {}, const std::filesystem::path& compiled = {},
+                const ObligationInputs& obligation = {});
 
 // Run a witness search in an interruptible process group. Each
 // reported property number is a confirmed witness in a SAT model.
@@ -33,7 +43,7 @@ using Witness = std::function<void(std::size_t)>;
 void run_shallow_bmc(Deadline, const std::function<void(const Witness&)>& search, const Witness& observed);
 
 // The wildcards of properties PATTERN (spec 20).
-bool pattern_matches(std::string_view pattern, std::string_view name);
+using front::pattern_matches;
 
 // The directories of PATH, searched as by execvp.
 bool on_path(const std::string& program);

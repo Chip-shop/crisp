@@ -5,6 +5,8 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <functional>
+#include <map>
 #include <set>
 #include <thread>
 
@@ -89,6 +91,7 @@ void merge(Task& task, const Task& common) {
     inherit(task.thread, common.thread);
     inherit(task.timeout_seconds, common.timeout_seconds);
     inherit(task.ram_mib, common.ram_mib);
+    inherit(task.goal, common.goal);
     merge_list(task.files, common.files);
     merge_list(task.includes, common.includes);
     merge_list(task.defines, common.defines);
@@ -141,6 +144,108 @@ void check_options(Task& task) {
     if (task.depth && !has_depth)
         conflict(task.depth->source, task.mode.source, "depth requires mode bmc or kind");
     if (!task.depth && has_depth) task.depth = Setting<std::uint64_t>{20, {}};
+}
+
+[[noreturn]] void obligation_error(const Setting<std::string>& at, const std::string& obligation,
+                                   const std::string& message) {
+    throw Diagnostic{at.source ? std::optional<std::size_t>(at.source->line) : std::nullopt,
+                     "[obligation " + obligation + "] " + message};
+}
+
+// Spec 47 rule 3: the use graph is acyclic and refers only to earlier
+// obligations, so file order is a topological order.
+void check_uses(const std::vector<Obligation>& obligations) {
+    std::map<std::string, std::size_t> index;
+    for (std::size_t i = 0; i < obligations.size(); ++i) index.emplace(obligations[i].name.value, i);
+    // Report a cycle with its path before a forward reference.
+    std::vector<int> state(obligations.size(), 0); // 0 unvisited, 1 on the path, 2 done
+    std::vector<std::size_t> path;
+    std::function<void(std::size_t)> visit = [&](std::size_t node) {
+        state[node] = 1;
+        path.push_back(node);
+        for (const auto& use : obligations[node].uses) {
+            const auto next = index.find(use.value);
+            if (next == index.end()) continue;
+            if (state[next->second] == 1) {
+                std::string cycle;
+                const auto start = std::find(path.begin(), path.end(), next->second);
+                for (auto it = start; it != path.end(); ++it) cycle += obligations[*it].name.value + " -> ";
+                obligation_error(use, obligations[node].name.value, "use cycle: " + cycle + use.value +
+                                 "; circular assume-guarantee is not supported (spec 47 rule 3)");
+            }
+            if (state[next->second] == 0) visit(next->second);
+        }
+        path.pop_back();
+        state[node] = 2;
+    };
+    for (std::size_t i = 0; i < obligations.size(); ++i)
+        if (state[i] == 0) visit(i);
+    for (std::size_t i = 0; i < obligations.size(); ++i) {
+        const auto& obligation = obligations[i];
+        for (const auto& use : obligation.uses) {
+            const auto found = index.find(use.value);
+            if (found == index.end())
+                obligation_error(use, obligation.name.value, "use: unknown obligation '" + use.value + "'");
+            if (found->second > i)
+                obligation_error(use, obligation.name.value, "use: obligation '" + use.value +
+                                 "' is declared later; use refers only to earlier obligations (spec 47 rule 3)");
+            const auto& used = obligations[found->second];
+            if (!obligation.for_each && !used.for_each && obligation.property && used.property &&
+                obligation.property->value == used.property->value)
+                obligation_error(use, obligation.name.value, "use: obligation '" + use.value +
+                                 "' proves the same property " + used.property->value +
+                                 ", which would assume the target");
+        }
+    }
+}
+
+// Spec 47 section 3: a compose task runs its file's obligations.
+void check_compose(Task& task) {
+    const auto& mode = task.mode.source;
+    if (!task.goal) conflict(mode, {}, "mode compose requires goal NAME");
+    if (task.smart.value != ToolUse::off)
+        conflict(mode, task.smart.source, "mode compose requires smart off");
+    if (task.veval.value != ToolUse::off)
+        conflict(mode, task.veval.source, "mode compose requires veval off");
+    if (task.frontend.value != Frontend::native)
+        conflict(mode, task.frontend.source, "mode compose requires frontend native");
+    if (task.depth)
+        conflict(mode, task.depth->source, "mode compose takes depth per obligation, not per task");
+    if (!task.properties.empty())
+        conflict(mode, task.properties.front().source, "mode compose takes property per obligation, not properties");
+    if (task.obligations.empty()) conflict(mode, {}, "mode compose requires at least one [obligation NAME] section");
+    // Rule 5: goal and property are exact full names; a wildcard would let a
+    // different assertion stand in for the goal.
+    const auto exact = [](const std::string& name) { return name.find_first_of("*?") == std::string::npos; };
+    if (!exact(task.goal->value))
+        throw Diagnostic{task.goal->source->line, "[options] goal " + task.goal->value +
+                         ": expected an exact property name; wildcards are not allowed (spec 47 rule 5)"};
+    for (auto& obligation : task.obligations) {
+        const auto& name = obligation.name.value;
+        if (!obligation.mode) obligation_error(obligation.name, name, "expected mode bmc, kind or pdr");
+        if (!obligation.property) obligation_error(obligation.name, name, "expected property NAME");
+        if (!exact(obligation.property->value))
+            obligation_error(*obligation.property, name, "property " + obligation.property->value +
+                             ": expected an exact property name; wildcards are not allowed (spec 47 rule 5)");
+        const auto value = obligation.mode->value;
+        if (value == Mode::pdr && obligation.depth)
+            throw Diagnostic{obligation.depth->source->line, "[obligation " + name + "] depth requires mode bmc or kind"};
+        if (value != Mode::pdr && !obligation.depth) obligation.depth = Setting<std::uint64_t>{20, {}};
+        if (value == Mode::pdr && task.level.value == Level::word)
+            throw Diagnostic{obligation.mode->source->line, "[obligation " + name +
+                             "] mode pdr conflicts with the task's level word; expected mode bmc or kind"};
+        // Rule 1: the clock and reset stay the chip's. Cut names are relative
+        // to the top, or to each instance under for.
+        if (!obligation.for_each)
+            for (const auto& cut : obligation.cuts)
+                for (const auto* signal : {task.reset ? &task.reset->value.signal : nullptr,
+                                           task.clock ? &task.clock->value : nullptr})
+                    if (signal && pattern_matches(cut.value, *signal))
+                        obligation_error(cut, name, "cut '" + cut.value + "' frees the task's " +
+                                         (task.reset && signal == &task.reset->value.signal ? "reset" : "clock") +
+                                         " " + *signal + " (spec 47 rule 1)");
+    }
+    check_uses(task.obligations);
 }
 
 // After merging, the same PATTERN may not appear twice (5.1.3).
@@ -218,12 +323,27 @@ Result prepare_tasks(const fs::path& salt_path, const std::vector<std::string>& 
         const std::set<std::string> selected(requested_names.begin(), requested_names.end());
         if (document.named.empty()) document.named.emplace_back();
 
+        // Obligations belong to the file and need a compose task (spec 47).
+        if (!document.obligations.empty() &&
+            std::none_of(document.named.begin(), document.named.end(), [&](const Task& task) {
+                return (task.mode.source ? task.mode.value : document.common.mode.value) == Mode::compose;
+            }))
+            throw Diagnostic{document.obligations.front().name.source->line,
+                             "[obligation " + document.obligations.front().name.value +
+                             "] obligations require a task with mode compose"};
+
         std::optional<std::uint64_t> default_threads;
         std::vector<Task> tasks;
         for (auto& task : document.named) {
             if (!selected.empty() && !selected.count(task.name->value)) continue;
             task.salt_file = absolute;
             merge(task, document.common);
+            if (task.mode.value == Mode::compose) {
+                task.obligations = document.obligations;
+                check_compose(task);
+            } else if (task.goal) {
+                conflict(task.goal->source, task.mode.source, "goal requires mode compose");
+            }
             check_options(task);
             check_names(task.defines, "define");
             check_names(task.params, "param");

@@ -1045,5 +1045,71 @@ if grep -Fq 'not connected' out; then
     cat out >&2
     exit 1
 fi
+# Spec 47: composed proofs. Obligations run one at a time in file order; the
+# goal is proved only by a kind or pdr proof of exactly the goal whose use
+# ancestors are all proved. It is never refuted.
+compose_rows() {
+    awk -F '\t' -v stage="$1" -v property="$2" -v instance="$3" -v status="$4" -v vacuity="${5:-}" '
+        $1 == stage && $2 == property && $3 == instance && $4 == status && (vacuity == "" || $6 == vacuity) { found++ }
+        END { exit found != 1 }
+    ' "$(progress_file)" || { cat out err "$(progress_file)" >&2; echo "missing $1 row for $2 ($3)" >&2; exit 1; }
+}
+run 0 compose
+has '  obligation same  proved  kind depth 1'
+has '  obligation close  proved  kind depth 1'
+has '  compose.p_goal  proved (composed)  '
+has '1 task, 1 proved, 0 passed, 0 refuted, 0 unknown; vacuity: 1 triggered'
+compose_rows obligation compose.p_same same proved
+compose_rows obligation compose.p_goal close proved
+compose_rows control compose.p_goal close unknown
+compose_rows final compose.p_goal '' proved triggered
+report=crisp-out/compose_proved/compose-report.md
+# Control (a): close fails without the lemma; control (b): Spec 21 on the uncut design.
+has '- (a) without `same`: unknown — lemma needed (unknown)' "$report"
+has '- (b) goal vacuity on the uncut chip (Spec 21): triggered' "$report"
+has '- close uses same' "$report"
+has '  - used lemmas: `compose.p_same`' "$report"
+has '| ① same-version rerun | Mechanical: one Crisp build ran every obligation with EBMC ' "$report"
+has "| \`$root/tests/cases/compose.sv\` | $(sha256sum "$root/tests/cases/compose.sv" | cut -d' ' -f1) |" "$report"
+# Rule 2: a bmc pass of the goal does not count.
+run 3 compose-bmc
+has '  obligation close  passed  bmc depth 6'
+has '  compose.p_goal  unknown  '
+has 'obligation close is passed (mode bmc does not count; spec 47 rule 2)'
+compose_rows final compose.p_goal '' unknown
+# Rule 5: close proves a property other than the goal.
+run 3 compose-other
+has '  obligation close  proved  kind depth 1'
+has 'no obligation proves the goal compose.p_goal'
+# Rule 3: a cyclic use is an input error.
+run 2 compose-cycle
+cycle_line=$(grep -nx 'use first' "$root/tests/cases/compose-cycle.salt" | cut -d: -f1)
+has "crisp: $root/tests/cases/compose-cycle.salt:$cycle_line: [obligation second] use cycle: first -> second -> first" err
+[[ ! -s out && $(wc -l < err) == 1 ]]
+# Section 6: a cut that frees a net the goal reads directly gives unknown,
+# never proved or refuted. Before EBMC E47 the cut path is pass-through only.
+# Once E47 is bound, close is refuted on the cut model and the goal stays unknown.
+run 3 compose-cut
+has '  obligation close  unknown  kind depth 6  cutpoints need EBMC E47'
+has '  compose.p_goal  unknown  '
+has '--cutpoint b`' crisp-out/compose-cut/compose-report.md
+has '  - cut patterns: `b`' crisp-out/compose-cut/compose-report.md
+# Rule 4: a lemma supplied by two used obligations is assumed once; control (a)
+# keeps it while the other obligation still supplies it.
+run 0 compose-dup
+has '  compose.p_goal  proved (composed)  '
+has '  - used lemmas: `compose.p_same`' crisp-out/compose-dup/compose-report.md
+has '- (a) without `same_kind`: proved — lemma not needed' crisp-out/compose-dup/compose-report.md
+has '- (a) without `same_pdr`: proved — lemma not needed' crisp-out/compose-dup/compose-report.md
+# Rule 7: for repeats an obligation over instances; control (a) reports a lemma
+# that close does not need.
+run 0 compose-for
+has '  obligation cells  proved  pdr  2 instances'
+compose_rows obligation compose_for.u0.p_cell cells/compose_for.u0 proved
+compose_rows obligation compose_for.u1.p_cell cells/compose_for.u1 proved
+has '  compose_for.p_top  proved (composed)  '
+has '- (a) without `cells`: proved — lemma not needed' crisp-out/compose-for/compose-report.md
+has '  - used lemmas: `compose_for.u0.p_cell`, `compose_for.u1.p_cell`' crisp-out/compose-for/compose-report.md
+
 python3 "$root/tests/cases/progress.py" "$root"
-echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, and 30).'
+echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, and 47).'
