@@ -1087,13 +1087,24 @@ cycle_line=$(grep -nx 'use first' "$root/tests/cases/compose-cycle.salt" | cut -
 has "crisp: $root/tests/cases/compose-cycle.salt:$cycle_line: [obligation second] use cycle: first -> second -> first" err
 [[ ! -s out && $(wc -l < err) == 1 ]]
 # Section 6: a cut that frees a net the goal reads directly gives unknown,
-# never proved or refuted. Before EBMC E47 the cut path is pass-through only.
-# Once E47 is bound, close is refuted on the cut model and the goal stays unknown.
+# never proved or refuted.
+# With EBMC E47, close is refuted on the cut model; the counterexample is
+# obligation evidence only and the goal stays unknown (rule 5).
 run 3 compose-cut
-has '  obligation close  unknown  kind depth 6  cutpoints need EBMC E47'
 has '  compose.p_goal  unknown  '
 has '--cutpoint b`' crisp-out/compose-cut/compose-report.md
 has '  - cut patterns: `b`' crisp-out/compose-cut/compose-report.md
+has '  obligation close  refuted  kind depth 6  '
+has '    cut  compose.b:4 state'
+has 'obligation close is refuted: '
+has '  - resolved cuts (canonical:width kind): `compose.b:4 state`' crisp-out/compose-cut/compose-report.md
+[[ -s crisp-out/compose-cut/obligations/close.vcd ]]
+compose_rows obligation compose.p_goal close refuted
+compose_rows final compose.p_goal '' unknown
+# A pattern EBMC cannot apply is an input error with EBMC's message.
+run 2 compose-cut-error
+has '  obligation close  error  kind depth 1  cut: '
+has 'no_such_net'
 # Rule 4: a lemma supplied by two used obligations is assumed once; control (a)
 # keeps it while the other obligation still supplies it.
 run 0 compose-dup

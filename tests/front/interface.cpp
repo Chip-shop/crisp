@@ -232,6 +232,13 @@ void compose_cases(const fs::path& dir) {
     const auto salt = fs::absolute(input).lexically_normal();
     origin(o[1].name, salt, 17);
     origin(o[1].cuts[2], salt, 21);
+
+    // EBMC E47: a pattern is absolute only with a literal "top." prefix, so
+    // "*.rst_n" names child-scope nets, not the task's reset (case 58 rejects
+    // "fifo.rst_*"). EBMC checks the resolved nets against the reset again.
+    write(input, "[files]\nrtl/fifo.sv\n[design]\ntop fifo\nclock clk\nreset rst_n low\n[options]\nmode compose\n"
+          "goal fifo.p\n[obligation a]\nmode kind\ncut *.rst_n *.clk\nproperty fifo.p\n");
+    require(ready(input).at(0).obligations.at(0).cuts.size() == 2, "relative cuts of child-scope clock and reset nets");
 }
 
 // Each 9.9 input is a separate file shared by the API and CLI tests.
@@ -319,7 +326,12 @@ const InvalidCase invalid[] = {
     {"56-compose-goal-wildcard", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p_go?\n"
      "[obligation a]\nmode kind\nproperty fifo.p_goal\n", 5, "goal fifo.p_go?: expected an exact property name"},
     {"57-compose-property-wildcard", COMPOSE "[obligation a]\nmode kind\nproperty fifo.*\n", 12,
-     "property fifo.*: expected an exact property name"}
+     "property fifo.*: expected an exact property name"},
+    {"58-compose-cut-reset-absolute", COMPOSE "[obligation a]\nmode kind\ncut fifo.rst_*\nproperty fifo.p\n", 12,
+     "cut 'fifo.rst_*' frees the task's reset rst_n"},
+    // EBMC E47 never cuts a clock-gate-contract system; compose excludes goto-vv.
+    {"59-compose-goto-vv", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p\nfrontend goto-vv\n"
+     "[obligation a]\nmode kind\nproperty fifo.p\n", 6, "mode compose requires frontend native"}
 };
 #undef COMPOSE
 

@@ -235,15 +235,22 @@ void check_compose(Task& task) {
             throw Diagnostic{obligation.mode->source->line, "[obligation " + name +
                              "] mode pdr conflicts with the task's level word; expected mode bmc or kind"};
         // Rule 1: the clock and reset stay the chip's. Cut names are relative
-        // to the top, or to each instance under for.
+        // to the top, or to each instance under for. As in EBMC E47, a pattern
+        // is absolute only when its first component is literally the top's
+        // name; "*.rst" is relative and names child-scope nets. EBMC checks the
+        // resolved nets against the protected clock and reset again.
         if (!obligation.for_each)
-            for (const auto& cut : obligation.cuts)
+            for (const auto& cut : obligation.cuts) {
+                const auto prefix = task.top ? task.top->value + "." : std::string();
+                const bool absolute = !prefix.empty() && cut.value.rfind(prefix, 0) == 0;
+                const auto relative = absolute ? cut.value.substr(prefix.size()) : cut.value;
                 for (const auto* signal : {task.reset ? &task.reset->value.signal : nullptr,
                                            task.clock ? &task.clock->value : nullptr})
-                    if (signal && pattern_matches(cut.value, *signal))
+                    if (signal && pattern_matches(relative, *signal))
                         obligation_error(cut, name, "cut '" + cut.value + "' frees the task's " +
                                          (task.reset && signal == &task.reset->value.signal ? "reset" : "clock") +
                                          " " + *signal + " (spec 47 rule 1)");
+            }
     }
     check_uses(task.obligations);
 }

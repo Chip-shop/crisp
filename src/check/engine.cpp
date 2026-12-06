@@ -16,6 +16,7 @@
 #include <util/exception_utils.h>
 #include <util/ui_message.h>
 #include <verilog/clock_gate_contract.h>
+#include <verilog/cutpoints.h>
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_bits.h>
 #include <verilog/verilog_ebmc_language.h>
@@ -286,12 +287,36 @@ std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::
 
 // Spec 47 section 3 / EBMC E47: free each cut net as a fresh input of its
 // width in every cycle, after elaboration and before the reset logic. This is
-// the only place Crisp binds to E47; the library signature is agreed with the
-// EBMC team before it is filled in. Returns the reason the cuts could not be
-// applied, or nothing.
-std::optional<std::string> apply_cuts(transition_systemt&, const std::vector<std::string>& patterns, Reporter) {
-    if (patterns.empty()) return {};
-    return std::string("cutpoints need EBMC E47; this build has none");
+// the only place Crisp binds to E47. Each cut net is sent as a "cut" event
+// ("<name>:<width> state|net", in EBMC's order). A pattern EBMC cannot apply is
+// sent as "cut-error" with EBMC's message, an input error (exit 2). Returns
+// false when the obligation cannot be checked.
+bool apply_cuts(transition_systemt& system, const front::Task& task, const std::vector<std::string>& patterns,
+                Reporter reporter, message_handlert& messages) {
+    if (patterns.empty()) return true;
+    // EBMC E47 cannot tell contract-generated symbols from design nets in a
+    // compiled object, so a clock-gate-contract system is never cut. mode
+    // compose requires frontend native, which excludes such tasks.
+    if (task.clock_gate_contract) throw std::logic_error("cut requested on a clock-gate-contract task");
+    // The .salt clock and reset of every top-level module, by canonical name.
+    std::vector<std::string> protected_names;
+    const auto prefix = id2string(system.main_symbol->name) + ".";
+    for (const auto& entry : system.symbol_table.symbols) {
+        const auto& symbol = entry.second;
+        if (symbol.type.id() != ID_verilog_module_instance || id2string(symbol.name) != prefix + id2string(symbol.base_name))
+            continue;
+        for (const auto* signal : {task.clock ? &task.clock->value : nullptr,
+                                   task.reset ? &task.reset->value.signal : nullptr})
+            if (signal) protected_names.push_back(id2string(symbol.base_name) + "." + *signal);
+    }
+    try {
+        for (const auto& cut : apply_cutpoints(system, patterns, protected_names, messages))
+            reporter.send(0, "cut", cut.to_string());
+    } catch (const cutpoint_errort& error) {
+        reporter.send(0, "cut-error", error.message);
+        return false;
+    }
+    return true;
 }
 
 // Instance names as EBMC prints them, for example top.u_dut.lane[3].alu.
@@ -377,10 +402,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         }
         return;
     }
-    if (const auto unsupported = apply_cuts(*system, obligation.cuts, reporter)) {
-        reporter.send(0, "unsupported", *unsupported);
-        return;
-    }
+    if (!apply_cuts(*system, task, obligation.cuts, reporter, messages)) return;
     if (task.reset) language.apply_reset(task, *system);
     if (operation == EngineRun::validate_reset) return;
     auto properties = ebmc_propertiest::from_command_line(cmd, *system, messages);

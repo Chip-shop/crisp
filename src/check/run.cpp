@@ -245,6 +245,8 @@ struct TaskEvents {
     std::string ebmc;                    // "EBMC <version>: <options>"
     std::string unsupported;             // the obligation could not be checked in this build
     std::vector<std::string> instances;  // EngineRun::instances
+    std::vector<std::string> cuts;       // EBMC E47 records, "<name>:<width> state|net"
+    std::string cut_error;               // EBMC E47 rejected a cut pattern
     std::map<std::size_t, std::string> locations;
 };
 
@@ -274,6 +276,10 @@ TaskEvents read_events(const std::string& events) {
             result.unsupported = detail;
         else if (status == "instance")
             result.instances.push_back(detail);
+        else if (status == "cut")
+            result.cuts.push_back(detail);
+        else if (status == "cut-error")
+            result.cut_error = detail;
         else if (status == "location")
             result.locations.insert_or_assign(index, detail);
         else if (status == "pending" && index == properties.size())
@@ -962,7 +968,8 @@ void print_line(const Property& p, Summary& summary, Clock::time_point start, st
 // instances, or a control.
 struct ObligationRun {
     std::string instance, property, status = "unknown", detail, ebmc, location;
-    std::vector<std::string> cuts;
+    std::vector<std::string> cuts;       // the patterns passed to EBMC
+    std::vector<std::string> resolved;   // EBMC E47 records, in its order
     double seconds = 0;
 };
 
@@ -1010,6 +1017,8 @@ public:
             std::cout << "  obligation " << o.name.value << "  " << outcome.status << "  " << mode_text(o);
             if (!outcome.detail.empty()) std::cout << "  " << outcome.detail;
             std::cout << '\n';
+            for (const auto& run : outcome.runs)
+                for (const auto& cut : run.resolved) std::cout << "    cut  " << cut << '\n';
         }
         Property goal{task_.goal->value, "unknown", {}};
         const auto proof = verdict(goal.detail);
@@ -1085,9 +1094,14 @@ private:
         result.seconds = std::chrono::duration<double>(Clock::now() - began).count();
         const auto checked = read_events(events);
         result.ebmc = checked.ebmc;
+        result.resolved = checked.cuts;
         if (const auto found = checked.locations.find(0); found != checked.locations.end()) result.location = found->second;
         const bool done = checked.properties.size() == 1 && checked.properties.front().status != "pending";
-        if (!checked.unsupported.empty()) {
+        if (!checked.cut_error.empty()) {
+            // A pattern EBMC cannot apply is an input error (exit 2), with EBMC's message.
+            result.status = "error";
+            result.detail = "cut: " + checked.cut_error;
+        } else if (!checked.unsupported.empty()) {
             result.detail = checked.unsupported;
         } else if (done && checked.properties.front().name != result.property) {
             // Rule 5: a verdict counts only for the exact property the obligation names.
@@ -1316,7 +1330,11 @@ private:
                 if (!run.cuts.empty()) {
                     out << "  - cut patterns: ";
                     for (std::size_t i = 0; i < run.cuts.size(); ++i) out << (i ? ", " : "") << '`' << run.cuts[i] << '`';
-                    out << "\n  - resolved cuts (canonical:width kind): pending EBMC E47\n";
+                    out << "\n  - resolved cuts (canonical:width kind): ";
+                    if (run.resolved.empty()) out << "(none; EBMC stopped before cutting)";
+                    for (std::size_t i = 0; i < run.resolved.size(); ++i)
+                        out << (i ? ", " : "") << '`' << run.resolved[i] << '`';
+                    out << '\n';
                 }
                 out << "  - EBMC options: `" << (run.ebmc.empty() ? "(not run)" : run.ebmc.substr(run.ebmc.find(':') + 2))
                     << "`\n";
@@ -1343,18 +1361,23 @@ private:
         }
 
         out << "\n## Review sheet (Spec 47 section 4)\n\n| Item | In this run |\n|---|---|\n";
-        std::set<std::string> all_cuts;
+        std::set<std::string> all_cuts, all_resolved;
         for (const auto& outcome : outcomes_)
-            for (const auto& run : outcome.runs) all_cuts.insert(run.cuts.begin(), run.cuts.end());
-        std::string cut_list;
+            for (const auto& run : outcome.runs) {
+                all_cuts.insert(run.cuts.begin(), run.cuts.end());
+                all_resolved.insert(run.resolved.begin(), run.resolved.end());
+            }
+        std::string cut_list, resolved_list;
         for (const auto& cut : all_cuts) cut_list += (cut_list.empty() ? "`" : ", `") + cut + "`";
+        for (const auto& cut : all_resolved) resolved_list += (resolved_list.empty() ? "`" : ", `") + cut + "`";
         out << "| ① same-version rerun | Mechanical: one Crisp build ran every obligation with "
             << (ebmc.empty() ? "EBMC" : ebmc) << "; input hashes below. |\n";
         out << "| ② projection, ③ wiring, ⑦ rebinding/width, ⑧ parameters | By construction: each worker elaborates top `"
             << (task_.top ? task_.top->value : "(default)") << "` from the same unchanged files, includes and defines (hashes below). "
-            << (all_cuts.empty() ? "No obligation cuts a net."
-                                 : "Only these cut patterns differ: " + cut_list +
-                                       "; their canonical names and widths come from EBMC E47 (pending).")
+            << (all_cuts.empty() ? std::string("No obligation cuts a net.")
+                : resolved_list.empty() ? "Cut patterns " + cut_list + " were not applied (see Obligations)."
+                : "Only these cut nets differ (EBMC E47, canonical:width kind): " + resolved_list +
+                      "; patterns " + cut_list + ".")
             << " |\n";
         out << "| ④ sampling, ⑥ reset | Mechanical: every property is read unchanged from the `[files]` sources below; "
                "the `.salt` reset applies to every obligation (rule 6). |\n";
