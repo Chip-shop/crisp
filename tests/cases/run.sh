@@ -15,7 +15,7 @@ fi
 # rtl-mode strict, the default, runs slang before EBMC (spec 23); the tests need it.
 slang=${CRISP_SLANG:-$root/src/components/slang/build/bin/slang}
 if [[ ! -x $slang ]]; then
-    echo "tests/cases/run.sh: slang not found at $slang; run 'make slang' or set CRISP_SLANG" >&2
+    echo "tests/cases/run.sh: slang not found at $slang; run 'make' (or 'make slang') or set CRISP_SLANG" >&2
     exit 1
 fi
 tmp_base=${TMPDIR:-$root/build}
@@ -627,7 +627,7 @@ has '2 tasks, 0 proved, 1 passed, 0 refuted, 0 unknown'
 status=0
 CRISP_SLANG="$work/no-slang" timeout 11 "$root/build/crisp" "$rtl" legal before_relaxed >out 2>err || status=$?
 [[ $status == 2 ]]
-has "crisp: $rtl:9: rtl-mode strict: slang not found at $work/no-slang. Run 'make slang' or set CRISP_SLANG" err
+has "crisp: $rtl:9: rtl-mode strict: slang not found at $work/no-slang. Run 'make' (or 'make slang') or set CRISP_SLANG" err
 [[ $(wc -l < err) == 1 ]]
 has 'use_before_declaration.p_follows  passed'
 has '2 tasks, 0 proved, 1 passed, 0 refuted, 0 unknown'

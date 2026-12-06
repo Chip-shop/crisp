@@ -444,7 +444,7 @@ bool check_rtl(const front::Task& task, const fs::path& scratch, Clock::time_poi
     const auto executable = component_executable("CRISP_SLANG", "slang", "src/components/slang/build/bin/slang");
     if (::access(executable.c_str(), X_OK) != 0 || !fs::is_regular_file(executable))
         throw std::runtime_error(rtl_mode_location(task) + " rtl-mode strict: slang not found at " + executable.string() +
-                                 ". Run 'make slang' or set CRISP_SLANG, or write rtl-mode relaxed to skip the check");
+                                 ". Run 'make' (or 'make slang') or set CRISP_SLANG, or write rtl-mode relaxed to skip the check");
 
     std::vector<std::string> args{executable.string(), "--quiet", "--single-unit"};
     for (const auto& dir : task.includes) args.insert(args.end(), {"-I", dir.value.string()});
