@@ -1,0 +1,28 @@
+# Spec 47 rule 4: two used obligations prove the same lemma. It is assumed once,
+# and control (a) keeps it while the other obligation still supplies it.
+[options]
+mode compose
+goal compose.p_goal
+
+[obligation same_kind]
+mode kind
+depth 1
+property compose.p_same
+
+[obligation same_pdr]
+mode pdr
+property compose.p_same
+
+[obligation close]
+mode kind
+depth 1
+use same_kind same_pdr
+property compose.p_goal
+
+[files]
+compose.sv
+
+[design]
+top compose
+clock clk
+reset rst high

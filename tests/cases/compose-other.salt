@@ -1,0 +1,23 @@
+# Spec 47 rule 5: close proves a property other than the goal.
+[options]
+mode compose
+goal compose.p_goal
+
+[obligation same]
+mode kind
+depth 1
+property compose.p_same
+
+[obligation close]
+mode kind
+depth 1
+use same
+property compose.p_other
+
+[files]
+compose.sv
+
+[design]
+top compose
+clock clk
+reset rst high

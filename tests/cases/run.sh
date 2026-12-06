@@ -1045,5 +1045,106 @@ if grep -Fq 'not connected' out; then
     cat out >&2
     exit 1
 fi
+# Spec 47: composed proofs. Obligations run one at a time in file order; the
+# goal is proved only by a kind or pdr proof of exactly the goal whose use
+# ancestors are all proved. It is never refuted.
+compose_rows() {
+    awk -F '\t' -v stage="$1" -v property="$2" -v instance="$3" -v status="$4" -v vacuity="${5:-}" '
+        $1 == stage && $2 == property && $3 == instance && $4 == status && (vacuity == "" || $6 == vacuity) { found++ }
+        END { exit found != 1 }
+    ' "$(progress_file)" || { cat out err "$(progress_file)" >&2; echo "missing $1 row for $2 ($3)" >&2; exit 1; }
+}
+run 0 compose
+has '  obligation same  proved  kind depth 1'
+has '  obligation close  proved  kind depth 1'
+has '  compose.p_goal  proved (composed)  '
+has '1 task, 1 proved, 0 passed, 0 refuted, 0 unknown; vacuity: 1 triggered'
+compose_rows obligation compose.p_same same proved
+compose_rows obligation compose.p_goal close proved
+compose_rows control compose.p_goal close unknown
+compose_rows final compose.p_goal '' proved triggered
+report=crisp-out/compose_proved/compose-report.md
+# Control (a): close fails without the lemma; control (b): Spec 21 on the uncut design.
+has '- (a) without `same`: unknown — lemma needed (unknown)' "$report"
+has '- (b) goal vacuity on the uncut chip (Spec 21): triggered' "$report"
+has '- close uses same' "$report"
+has '  - used lemmas: `compose.p_same`' "$report"
+has '| ① same-version rerun | Mechanical: one Crisp build ran every obligation with EBMC ' "$report"
+has "| \`$root/tests/cases/compose.sv\` | $(sha256sum "$root/tests/cases/compose.sv" | cut -d' ' -f1) |" "$report"
+# Rule 2: a bmc pass of the goal does not count.
+run 3 compose-bmc
+has '  obligation close  passed  bmc depth 6'
+has '  compose.p_goal  unknown  '
+has 'obligation close is passed (mode bmc does not count; spec 47 rule 2)'
+compose_rows final compose.p_goal '' unknown
+# Rule 5: close proves a property other than the goal.
+run 3 compose-other
+has '  obligation close  proved  kind depth 1'
+has 'no obligation proves the goal compose.p_goal'
+# Rule 3: a cyclic use is an input error.
+run 2 compose-cycle
+cycle_line=$(grep -nx 'use first' "$root/tests/cases/compose-cycle.salt" | cut -d: -f1)
+has "crisp: $root/tests/cases/compose-cycle.salt:$cycle_line: [obligation second] use cycle: first -> second -> first" err
+[[ ! -s out && $(wc -l < err) == 1 ]]
+# Section 6: a cut that frees a net the goal reads directly gives unknown,
+# never proved or refuted.
+# With EBMC E47, close is refuted on the cut model; the counterexample is
+# obligation evidence only and the goal stays unknown (rule 5).
+run 3 compose-cut
+has '  compose.p_goal  unknown  '
+has '--cutpoint b`' crisp-out/compose-cut/compose-report.md
+has '  - cut patterns: `b`' crisp-out/compose-cut/compose-report.md
+has '  obligation close  refuted  kind depth 6  '
+has '    cut  compose.b:4 state'
+has 'obligation close is refuted: '
+has '  - resolved cuts (canonical:width kind): `compose.b:4 state`' crisp-out/compose-cut/compose-report.md
+[[ -s crisp-out/compose-cut/obligations/close.vcd ]]
+compose_rows obligation compose.p_goal close refuted
+compose_rows final compose.p_goal '' unknown
+# A pattern EBMC cannot apply is an input error with EBMC's message.
+run 2 compose-cut-error
+has '  obligation close  error  kind depth 1  cut: '
+has 'no_such_net'
+# Rule 4: a lemma supplied by two used obligations is assumed once; control (a)
+# keeps it while the other obligation still supplies it.
+run 0 compose-dup
+has '  compose.p_goal  proved (composed)  '
+has '  - used lemmas: `compose.p_same`' crisp-out/compose-dup/compose-report.md
+has '- (a) without `same_kind`: proved — lemma not needed' crisp-out/compose-dup/compose-report.md
+has '- (a) without `same_pdr`: proved — lemma not needed' crisp-out/compose-dup/compose-report.md
+# Rule 7: for repeats an obligation over instances; control (a) reports a lemma
+# that close does not need.
+run 0 compose-for
+has '  obligation cells  proved  pdr  2 instances'
+compose_rows obligation compose_for.u0.p_cell cells/compose_for.u0 proved
+compose_rows obligation compose_for.u1.p_cell cells/compose_for.u1 proved
+has '  compose_for.p_top  proved (composed)  '
+has '- (a) without `cells`: proved — lemma not needed' crisp-out/compose-for/compose-report.md
+has '  - used lemmas: `compose_for.u0.p_cell`, `compose_for.u1.p_cell`' crisp-out/compose-for/compose-report.md
+# Every compose obligation and control runs with EBMC --coi, shown in the
+# report's EBMC options. Parity: each compose fixture gives the same verdict
+# rows with and without --coi (CRISP_COMPOSE_NO_COI is a test-only switch).
+run 0 compose
+has ' --coi ' crisp-out/compose_proved/compose-report.md
+compose_verdicts() {
+    cut -f1-4,6 "$(progress_file)"
+}
+for fixture in compose:0 compose-bmc:3 compose-other:3 compose-cut:3 compose-dup:0 compose-for:0; do
+    run "${fixture#*:}" "${fixture%:*}"
+    compose_verdicts > verdicts-coi
+    CRISP_COMPOSE_NO_COI=1 run "${fixture#*:}" "${fixture%:*}"
+    compose_verdicts > verdicts-full
+    if ! cmp -s verdicts-coi verdicts-full; then
+        diff verdicts-coi verdicts-full >&2
+        echo "${fixture%:*}: verdicts differ with and without --coi" >&2
+        exit 1
+    fi
+done
+CRISP_COMPOSE_NO_COI=1 run 0 compose
+if grep -Fq -- ' --coi ' crisp-out/compose_proved/compose-report.md; then
+    echo 'CRISP_COMPOSE_NO_COI still passed --coi' >&2
+    exit 1
+fi
+
 python3 "$root/tests/cases/progress.py" "$root"
-echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, and 30).'
+echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, and 47).'

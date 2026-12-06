@@ -8,6 +8,7 @@ namespace crisp::front::detail {
 struct Document {
     Task common;
     std::vector<Task> named;
+    std::vector<Obligation> obligations; // [obligation NAME] sections, in file order
 };
 
 struct Diagnostic {

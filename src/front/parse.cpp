@@ -15,7 +15,7 @@ namespace {
 using detail::Diagnostic;
 namespace fs = std::filesystem;
 using Words = std::vector<std::string>;
-constexpr std::string_view mode_names[]{"auto", "bdd", "bmc", "kind", "pdr"};
+constexpr std::string_view mode_names[]{"auto", "bdd", "bmc", "kind", "pdr", "compose"};
 constexpr std::string_view undriven_names[]{"seq", "const", "error"};
 constexpr std::string_view rtl_mode_names[]{"strict", "relaxed"};
 constexpr std::string_view frontend_names[]{"native", "goto-vv"};
@@ -215,14 +215,98 @@ void read_setting(const SettingLine& line, Task& scope) {
             line.expect(2, "one PATTERN without whitespace");
             scope.properties.push_back({line.words[1], line.source});
         }
+        else if (key == "goal") {
+            line.expect(2, "one property name");
+            line.set(scope.goal, line.words[1]);
+        }
         else line.fail("unknown key; expected mode, level, smart, veval, depth, undriven, properties, "
-                       "rtl-mode, frontend, clock-gate-contract");
+                       "rtl-mode, frontend, clock-gate-contract, goal");
     } else {
         read_design(line, scope);
     }
 }
 
+// One line of an [obligation NAME] section (spec 47 section 3).
+void read_obligation(const SettingLine& line, Obligation& obligation) {
+    const auto& w = line.words;
+    const auto& key = w[0];
+    if (key == "mode") {
+        const auto mode = choice<Mode>(line, mode_names);
+        if (mode != Mode::bmc && mode != Mode::kind && mode != Mode::pdr)
+            line.fail("unknown value '" + w[1] + "'; expected bmc, kind, pdr");
+        line.set(obligation.mode, mode);
+    } else if (key == "depth") {
+        line.set(obligation.depth, quantity(line));
+    } else if (key == "property") {
+        line.expect(2, "one property name");
+        line.set(obligation.property, w[1]);
+    } else if (key == "cut" || key == "use") {
+        if (w.size() < 2) line.fail(key == "cut" ? "expected cut NET..." : "expected use OBLIGATION...");
+        auto& list = key == "cut" ? obligation.cuts : obligation.uses;
+        for (std::size_t i = 1; i < w.size(); ++i) {
+            if (key == "use" && !identifier(w[i]))
+                line.fail("invalid obligation name '" + w[i] + "'; expected [A-Za-z_][A-Za-z0-9_]*");
+            for (const auto& previous : list)
+                if (previous.value == w[i]) line.fail("duplicate '" + w[i] + "' in the same obligation");
+            list.push_back({w[i], line.source});
+        }
+    } else if (key == "for") {
+        line.expect(2, "one instance PATTERN");
+        line.set(obligation.for_each, w[1]);
+    } else if (key == "top" || key == "param" || key == "define" || key == "reset" || key == "clock" ||
+               key == "include") {
+        line.fail("an obligation cannot override " + key + "; every obligation uses the task's design, "
+                  "clock and reset (spec 47 rule 1)");
+    } else {
+        line.fail("unknown key; expected mode, depth, property, cut, use, for");
+    }
+}
+
 } // namespace
+
+// The wildcards of properties PATTERN (spec 20): '*' matches any characters
+// except '.', '**' any characters, '?' one character except '.'. All other
+// characters, including '[' and ']', match literally.
+bool pattern_matches(std::string_view pattern, std::string_view name) {
+    const auto wildcard = pattern.find_first_of("*?");
+    if (wildcard == pattern.npos) return pattern == name;
+    if (pattern[wildcard] == '*' && pattern.find_first_not_of('*', wildcard) == pattern.npos) {
+        if (name.substr(0, wildcard) != pattern.substr(0, wildcard)) return false;
+        return wildcard + 1 < pattern.size() || name.find('.', wildcard) == name.npos;
+    }
+
+    enum class Kind { literal, one, star, stars };
+    std::vector<std::pair<Kind, char>> tokens;
+    for (std::size_t i = 0; i < pattern.size();) {
+        if (pattern[i] == '*') {
+            const auto run = pattern.find_first_not_of('*', i);
+            const auto end = run == pattern.npos ? pattern.size() : run;
+            tokens.emplace_back(end - i == 1 ? Kind::star : Kind::stars, '*');
+            i = end;
+        } else {
+            tokens.emplace_back(pattern[i] == '?' ? Kind::one : Kind::literal, pattern[i]);
+            ++i;
+        }
+    }
+    // rest[j]: the tokens after the current one match name[j..].
+    const auto size = name.size();
+    std::vector<char> rest(size + 1, 0), here(size + 1);
+    rest[size] = 1;
+    for (auto token = tokens.rbegin(); token != tokens.rend(); ++token) {
+        const auto [kind, c] = *token;
+        for (std::size_t j = size + 1; j-- > 0;) {
+            const bool more = j < size;
+            switch (kind) {
+            case Kind::literal: here[j] = more && name[j] == c && rest[j + 1]; break;
+            case Kind::one: here[j] = more && name[j] != '.' && rest[j + 1]; break;
+            case Kind::star: here[j] = rest[j] || (more && name[j] != '.' && here[j + 1]); break;
+            case Kind::stars: here[j] = rest[j] || (more && here[j + 1]); break;
+            }
+        }
+        std::swap(rest, here);
+    }
+    return rest[0];
+}
 
 std::string_view spelling(Mode value) { return mode_names[static_cast<std::size_t>(value)]; }
 std::string_view spelling(Level value) { return level_names[static_cast<std::size_t>(value)]; }
@@ -246,9 +330,23 @@ detail::Document detail::parse(const fs::path& input, const fs::path& absolute) 
         if (text.empty() || text.front() == '#') continue;
         if (text.front() == '[' && text.back() == ']') {
             section = text.substr(1, text.size() - 2);
+            const auto obligation_words = tokens(section);
+            if (!obligation_words.empty() && obligation_words.front() == "obligation") {
+                // [obligation NAME] (spec 47): one section per obligation.
+                if (obligation_words.size() != 2 || !identifier(obligation_words[1]))
+                    throw Diagnostic{number, "[obligation] expected [obligation NAME] with NAME matching [A-Za-z_][A-Za-z0-9_]*"};
+                const auto& name = obligation_words[1];
+                section = "obligation " + name;
+                if (!headers.emplace(section, number).second)
+                    throw Diagnostic{number, "duplicate obligation '" + name + "'"};
+                Obligation obligation;
+                obligation.name = Setting<std::string>{name, SourceLocation{absolute, number}};
+                document.obligations.push_back(std::move(obligation));
+                continue;
+            }
             if (section != "tasks" && section != "resource" && section != "options" &&
                 section != "files" && section != "design")
-                throw Diagnostic{number, "unknown section [" + section + "]; expected tasks, resource, options, files, design"};
+                throw Diagnostic{number, "unknown section [" + section + "]; expected tasks, resource, options, files, design, obligation NAME"};
             if (!headers.emplace(section, number).second)
                 throw Diagnostic{number, "duplicate [" + section + "] section"};
         } else if (section.empty()) {
@@ -279,6 +377,18 @@ detail::Document detail::parse(const fs::path& input, const fs::path& absolute) 
             block = nullptr;
         }
         std::string_view text = row.text;
+        if (row.section.compare(0, 11, "obligation ") == 0) {
+            const auto name = row.section.substr(11);
+            auto& obligation = *std::find_if(document.obligations.begin(), document.obligations.end(),
+                                             [&](const Obligation& o) { return o.name.value == name; });
+            const auto colon = text.find(':');
+            if (text == "--" || (colon != text.npos && identifier(text.substr(0, colon))))
+                throw Diagnostic{row.number, "[" + row.section + "] task selectors are not allowed; an obligation "
+                                 "applies to every compose task in the file (spec 47)"};
+            const auto words = tokens(text);
+            read_obligation({row, words, {absolute, row.number}}, obligation);
+            continue;
+        }
         if (text == "--") {
             if (!block) throw Diagnostic{row.number, "[" + section + "] -- outside a task block"};
             block = nullptr;

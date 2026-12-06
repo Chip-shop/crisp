@@ -31,7 +31,7 @@ build/crisp: $(APP_OBJECTS) ebmc
 	+$(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" \
 		CRISP_ROOT="$(CURDIR)" CRISP_OBJECTS="$(abspath $(APP_OBJECTS))" "$(abspath $@)"
 
-build/main.o: CPPFLAGS += -DCRISP_VERSION='"$(VERSION)"'
+build/main.o build/check/run.o: CPPFLAGS += -DCRISP_VERSION='"$(VERSION)"'
 build/check/run.o: CPPFLAGS += -I$(VEVAL)/src
 build/%.o: src/%.cpp Makefile
 	@mkdir -p $(@D)

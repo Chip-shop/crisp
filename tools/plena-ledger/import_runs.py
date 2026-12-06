@@ -19,6 +19,10 @@ LEGACY_VACUITY = {
 NUMBER = r'(0|[1-9][0-9]*)'
 PROGRESS_FIELDS = ['stage', 'property', 'instance', 'status', 'detail', 'vacuity']
 SETTLED = {'proved', 'refuted'}
+# Spec 47: per-obligation and control rows of a composed proof; only the final
+# row of the goal is a result for the ledger.
+COMPOSE_STAGES = {'obligation', 'control'}
+COMPOSE_REPORT = 'compose-report.md'
 RANK = {'pending': 0, 'passed': 1, 'proved': 2, 'refuted': 2}
 MANUAL_FIELDS = {
     'vacuous', 'other_evidence', 'alternative_evidence', 'detail',
@@ -109,7 +113,7 @@ def read_progress(path):
                 vacuous = decode_vacuity(row[5], context)
             else:
                 vacuous = UNCHECKED
-            if stage == 'local':
+            if stage == 'local' or stage in COMPOSE_STAGES:
                 continue
             if stage != 'final' or instance or not prop:
                 raise ValueError(f'{context}: invalid final record')
@@ -151,13 +155,21 @@ def run_metadata(directory, root, journal):
     ebmc, = read_one_match(versions, r'hw-cbmc ([0-9a-f]{40})')
     timing = require_file(directory / 'time.txt', root)
     wall, peak, _ = read_one_match(timing, r'wall_s=([0-9]+(?:\.[0-9]+)?) peak_RSS_KiB=([0-9]+) rc=([0-9]+)')
-    return mode, dict(engine=f'Crisp / EBMC {mode} ({level})', wall_s=wall, peak_kib=peak,
+    engine = 'compose' if mode == 'compose' else f'Crisp / EBMC {mode} ({level})'
+    return mode, dict(engine=engine, wall_s=wall, peak_kib=peak,
                       resource_scope='GNU time peak RSS for the run (KiB)', crisp_sha=crisp, ebmc_sha=ebmc)
 
 
 def outcome_fields(final, mode, directory, journal, root):
     depth = ''
     waveform = ''
+    evidence = str(journal.relative_to(root))
+    if mode == 'compose':
+        # A composed proof is proved or unknown; its evidence is the report
+        # with the obligations and the review sheet (spec 47 section 4).
+        if final.status != 'proved':
+            raise ValueError(f'{journal}: {final.property}: a composed result is proved or unknown, not {final.status}')
+        evidence = str(require_file(journal.parent / COMPOSE_REPORT, root).relative_to(root))
     if final.status == 'passed':
         bound = re.fullmatch('bmc depth ' + NUMBER, final.detail)
         if mode != 'bmc' or not bound:
@@ -172,7 +184,7 @@ def outcome_fields(final, mode, directory, journal, root):
             raise ValueError(f'{journal}: {final.property}: missing certified waveform path')
         waveform = str(require_file(trace, root).relative_to(root))
     return dict(verdict=final.status, depth=depth, detail=final.detail,
-                evidence=str(journal.relative_to(root)), waveform=waveform)
+                evidence=evidence, waveform=waveform)
 
 
 def import_directory(rows, directory, root):

@@ -1,0 +1,19 @@
+# Spec 47 with EBMC E47: a cut pattern EBMC cannot apply is an input error
+# (exit 2) with EBMC's message, not an unknown verdict.
+[options]
+mode compose
+goal compose.p_goal
+
+[obligation close]
+mode kind
+depth 1
+cut no_such_net
+property compose.p_goal
+
+[files]
+compose.sv
+
+[design]
+top compose
+clock clk
+reset rst high

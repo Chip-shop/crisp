@@ -1,0 +1,24 @@
+# Spec 47 rule 3: a cyclic use is rejected when the task is read.
+[options]
+mode compose
+goal compose.p_goal
+
+[obligation first]
+mode kind
+depth 1
+use second
+property compose.p_same
+
+[obligation second]
+mode kind
+depth 1
+use first
+property compose.p_goal
+
+[files]
+compose.sv
+
+[design]
+top compose
+clock clk
+reset rst high
