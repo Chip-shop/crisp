@@ -13,10 +13,12 @@ Clone Crisp with its pinned submodules, then run the included token proof.
 ```sh
 git clone --recursive https://github.com/Chip-shop/crisp.git
 cd crisp
-make crisp
-make slang
+make
 ./build/crisp tests/cases/token.salt prove
 ```
+
+`make` builds Crisp and slang, which `rtl-mode strict` uses. Set `JOBS` to change the
+number of parallel build jobs (default 4), for example `make JOBS=2`.
 
 The proof exits with status 0 and reports `token_formal.p_no_conflict` as
 `proved`. Crisp prints the path of the per-run TSV under
@@ -28,8 +30,8 @@ for sources, `[design]` for the top module, `[options]` for the verification
 mode, and `[resource]` for the timeout. The default timeout is 60 seconds.
 Run `./build/crisp --help` for the command syntax.
 
-With the default `frontend native`, `rtl-mode strict` checks the design with slang first. `make slang`
-places the executable at `src/components/slang/build/bin/slang`. Set
+With the default `frontend native`, `rtl-mode strict` checks the design with slang first. `make`
+(or `make slang` alone) places the executable at `src/components/slang/build/bin/slang`. Set
 `CRISP_SLANG` to use a different executable or select `rtl-mode relaxed` in
 `[options]` to skip the check.
 

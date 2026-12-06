@@ -13,7 +13,8 @@ FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
 APP_OBJECTS := build/main.o build/check/run.o $(FRONT_OBJECTS)
 
 .PHONY: crisp ebmc test test-front test-goto-vv test-smart deps smart smart-deps veval slang
-crisp: build/crisp
+# The default target: Crisp and the slang program that rtl-mode strict runs.
+crisp: build/crisp slang
 
 $(HWCBMC)/src/ebmc/Makefile:
 	git submodule update --init -- $(HWCBMC)
@@ -44,7 +45,7 @@ build/tests/front.o: tests/front/interface.cpp Makefile
 build/tests/test-front: build/tests/front.o $(FRONT_OBJECTS)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-test-front: build/crisp build/tests/test-front
+test-front: build/crisp slang build/tests/test-front
 	bash tests/front/run.sh
 
 test: test-front
