@@ -149,7 +149,10 @@ Antecedents prepare_antecedents(const transition_systemt& system, const ebmc_pro
 property_checker_resultt check(const cmdlinet& cmd, transition_systemt& model, ebmc_propertiest& queries,
                                front::Mode mode, message_handlert& messages,
                                const witness_lasso_observert& observer = {}) {
-    if (mode == front::Mode::pdr || mode == front::Mode::kind)
+    // A BTOR2 or AIGER model task (spec 50) is solved as EBMC's CLI does, which
+    // lowers properties through Spot only with --buechi.
+    const bool model_input = cmd.args.size() == 1 && front::model_file(cmd.args.front());
+    if ((mode == front::Mode::pdr || mode == front::Mode::kind) && !model_input)
         instrument_buechi(model, queries, mode == front::Mode::pdr, messages);
     if (cmd.isset("finite-prefix") && (mode == front::Mode::pdr || mode == front::Mode::kind)) {
         // Keep the same temporal assumption lowering that the strict backend

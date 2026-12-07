@@ -1158,5 +1158,31 @@ if grep -Eq -- ' --coi(-seed)? ' crisp-out/compose_proved/compose-report.md; the
     exit 1
 fi
 
+# Spec 50: BTOR2 and AIGER models run directly, with EBMC's property names and
+# verdicts (as ebmc FILE --k-induction --bound 5), and no vacuity check.
+run 1 model btor
+has 'count_full  refuted'
+has 'stuck_set  proved'
+[[ -s crisp-out/model_btor/count_full.vcd ]]
+grep -Fxq $'final\tstuck_set\t\tproved\t\tnot applicable' "$(progress_file)"
+run 1 model aag
+has 'output0  refuted'
+has 'output1  proved'
+has '1 task, 1 proved, 0 passed, 1 refuted, 0 unknown; vacuity: 0 triggered, 0 not triggered, 0 never triggered, 0 unchecked'
+# Only a justice property: EBMC's k-induction stops with its own message (exit 2).
+run 2 model justice
+has 'there is no property suitable for k-induction' err
+# Without Spot on PATH the model tasks still run: Crisp never lowers anything through it for them.
+no_spot_path=$(IFS=:; for dir in $PATH; do [[ -x $dir/ltl2tgba ]] || printf '%s:' "$dir"; done)
+if PATH=$no_spot_path command -v ltl2tgba >/dev/null; then exit 1; fi
+for case in 'btor count_full stuck_set' 'aag output0 output1'; do
+    read -r task refuted proved <<< "$case"
+    status=0
+    timeout 11 env PATH="$no_spot_path" "$root/build/crisp" "$root/tests/cases/model.salt" "$task" >out 2>err || status=$?
+    [[ $status == 1 ]]
+    has "$refuted  refuted"
+    has "$proved  proved"
+done
+
 python3 "$root/tests/cases/progress.py" "$root"
-echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, and 47).'
+echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, 47, and 50).'

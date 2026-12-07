@@ -199,6 +199,44 @@ void check_uses(const std::vector<Obligation>& obligations) {
     }
 }
 
+template<class T>
+std::optional<SourceLocation> written(const Setting<T>& setting) { return setting.source; }
+template<class T>
+std::optional<SourceLocation> written(const std::optional<Setting<T>>& setting) {
+    return setting ? setting->source : std::nullopt;
+}
+template<class T>
+std::optional<SourceLocation> written(const std::vector<Setting<T>>& settings) {
+    return settings.empty() ? std::nullopt : settings.front().source;
+}
+
+// Spec 50 section 1: a BTOR2 or AIGER model is its task's only file, and the
+// Verilog-only settings do not apply to it.
+void check_model(const Task& task) {
+    const auto model = std::find_if(task.files.begin(), task.files.end(),
+                                    [](const auto& file) { return model_file(file.value); });
+    if (model == task.files.end()) return;
+    for (const auto& file : task.files)
+        if (&file != &*model)
+            throw Diagnostic{std::max(file.source->line, model->source->line),
+                             "[files] a BTOR2 or AIGER model must be the only file of its task"};
+    const auto unless_off = [](const Setting<ToolUse>& tool) {
+        return tool.value == ToolUse::off ? std::nullopt : tool.source;
+    };
+    const std::pair<std::optional<SourceLocation>, std::string> rejected[] = {
+        {written(task.top), "[design] top"}, {written(task.clock), "[design] clock"},
+        {written(task.reset), "[design] reset"}, {written(task.includes), "[design] include"},
+        {written(task.defines), "[design] define"}, {written(task.params), "[design] param"},
+        {written(task.frontend), "[options] frontend"}, {written(task.rtl_mode), "[options] rtl-mode"},
+        {written(task.undriven), "[options] undriven"},
+        {written(task.clock_gate_contract), "[options] clock-gate-contract"},
+        {unless_off(task.smart), "[options] smart " + std::string(spelling(task.smart.value))},
+        {unless_off(task.veval), "[options] veval " + std::string(spelling(task.veval.value))},
+        {task.mode.value == Mode::compose ? task.mode.source : std::nullopt, "[options] mode compose"}};
+    for (const auto& [source, key] : rejected)
+        if (source) throw Diagnostic{source->line, key + ": does not apply to BTOR2/AIGER input"};
+}
+
 // Spec 47 section 3: a compose task runs its file's obligations.
 void check_compose(Task& task) {
     const auto& mode = task.mode.source;
@@ -345,6 +383,7 @@ Result prepare_tasks(const fs::path& salt_path, const std::vector<std::string>& 
             if (!selected.empty() && !selected.count(task.name->value)) continue;
             task.salt_file = absolute;
             merge(task, document.common);
+            check_model(task);
             if (task.mode.value == Mode::compose) {
                 task.obligations = document.obligations;
                 check_compose(task);

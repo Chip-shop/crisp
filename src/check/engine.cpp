@@ -3,7 +3,10 @@
 #include "wave.hpp"
 #include "witness.hpp"
 
+#include <aiger/aiger_language.h>
+#include <btor/btor_language.h>
 #include <ebmc/bmc.h>
+#include <ebmc/build_transition_system.h>
 #include <ebmc/ebmc_error.h>
 #include <ebmc/ebmc_version.h>
 #include <ebmc/format_hooks.h>
@@ -121,8 +124,11 @@ std::string reset_expression(const front::Reset& reset, const std::string& top) 
 }
 
 cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
-    std::vector<std::string> args{"crisp", "--systemverilog", "--undriven",
-                                  task.undriven.value == Undriven::constant ? "const" : "seq"};
+    std::vector<std::string> args{"crisp"};
+    // Spec 50: EBMC reads a BTOR2 or AIGER model by its extension, as its CLI does.
+    if (!front::model_task(task))
+        args.insert(args.end(), {"--systemverilog", "--undriven",
+                                 task.undriven.value == Undriven::constant ? "const" : "seq"});
     for (const auto& dir : task.includes) args.insert(args.end(), {"-I", dir.value.string()});
     for (const auto& item : task.defines) {
         const auto& define = item.value;
@@ -391,7 +397,12 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         throw std::logic_error("cutpoints outside a composed proof");
     for (const auto& cut : obligation.cuts) shown += " --cutpoint " + cut;
     reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
+    const bool model_input = front::model_task(task);
     register_language(new_verilog_language);
+    if (model_input) {
+        register_language(new_aiger_language);
+        register_language(new_btor_language);
+    }
     format_hooks();
     CertificationNotes messages(cmd, "Crisp");
     messages.set_verbosity(messaget::M_WARNING);
@@ -402,8 +413,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                           id2string(net.location.get_file()) + ':' + id2string(net.location.get_line()));
         if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
     };
-    auto system = compiled.empty()
-        ? language.transition_system(report_undriven)
+    auto system = model_input ? ebmc_languagest{cmd, messages}.transition_system()
+        : compiled.empty() ? language.transition_system(report_undriven)
         : std::optional{language.load_compiled(compiled, task, report_undriven)};
     if (!system) throw std::runtime_error("EBMC produced no transition system");
     if (operation == EngineRun::instances) {
@@ -488,7 +499,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             p.copy_results_from(result.properties.back());
         }
         const auto index = ids.at(p.identifier);
-        if (p.is_failure() || p.is_unsupported()) {
+        // Spec 50: a model property EBMC cannot check, such as justice under
+        // kind, is reported as unsupported, an unknown verdict.
+        if (p.is_failure() || (p.is_unsupported() && !model_input)) {
             reporter.send(index, "error", p.location.as_string() + ": " + p.status_as_string());
         } else if (refuted(p)) {
             if (p.witness_certificate == Property::witness_certificatet::TOTAL_BDD) {

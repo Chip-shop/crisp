@@ -1,0 +1,18 @@
+; Spec 50 fixture, written for Crisp: a 2-bit counter that reaches 3 (refuted)
+; and a bit that stays 0 (proved).
+1 sort bitvec 1
+2 sort bitvec 2
+3 zero 2
+4 state 2 count
+5 init 2 4 3
+6 one 2
+7 add 2 4 6
+8 next 2 4 7
+9 ones 2
+10 eq 1 4 9
+11 bad 10 count_full
+12 zero 1
+13 state 1 stuck
+14 init 1 13 12
+15 next 1 13 13
+16 bad 13 stuck_set

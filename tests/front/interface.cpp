@@ -242,6 +242,7 @@ void compose_cases(const fs::path& dir) {
 }
 
 // Each 9.9 input is a separate file shared by the API and CLI tests.
+#define MODEL "[files]\nm.btor2\n"
 #define COMPOSE "[files]\nrtl/fifo.sv\n[design]\ntop fifo\nclock clk\nreset rst_n low\n[options]\nmode compose\ngoal fifo.p\n"
 struct InvalidCase {
     const char* filename;
@@ -331,8 +332,26 @@ const InvalidCase invalid[] = {
      "cut 'fifo.rst_*' frees the task's reset rst_n"},
     // EBMC E47 never cuts a clock-gate-contract system; compose excludes goto-vv.
     {"59-compose-goto-vv", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p\nfrontend goto-vv\n"
-     "[obligation a]\nmode kind\nproperty fifo.p\n", 6, "mode compose requires frontend native"}
+     "[obligation a]\nmode kind\nproperty fifo.p\n", 6, "mode compose requires frontend native"},
+    // Spec 50: a BTOR2 or AIGER model is its task's only file; Verilog-only keys do not apply.
+    {"60-model-mixed", "[files]\nrtl/fifo.sv\nm.btor2\n", 3, "a BTOR2 or AIGER model must be the only file"},
+    {"61-model-two", "[files]\nm.btor2\nm.aag\n", 3, "a BTOR2 or AIGER model must be the only file"},
+    {"62-model-top", MODEL "[design]\ntop t\n", 4, "[design] top: does not apply to BTOR2/AIGER input"},
+    {"63-model-clock", MODEL "[design]\nclock clk\n", 4, "[design] clock: does not apply"},
+    {"64-model-reset", MODEL "[design]\nreset rst high\n", 4, "[design] reset: does not apply"},
+    {"65-model-include", MODEL "[design]\ninclude rtl\n", 4, "[design] include: does not apply"},
+    {"66-model-define", MODEL "[design]\ndefine X\n", 4, "[design] define: does not apply"},
+    {"67-model-param", MODEL "[design]\nparam W 4\n", 4, "[design] param: does not apply"},
+    {"68-model-frontend", MODEL "[options]\nfrontend native\n", 4, "[options] frontend: does not apply"},
+    {"69-model-rtl-mode", MODEL "[options]\nrtl-mode relaxed\n", 4, "[options] rtl-mode: does not apply"},
+    {"70-model-undriven", MODEL "[options]\nundriven const\n", 4, "[options] undriven: does not apply"},
+    {"71-model-contract", MODEL "[options]\nclock-gate-contract c.txt\n", 4,
+     "[options] clock-gate-contract: does not apply"},
+    {"72-model-smart", MODEL "[options]\nsmart on\n", 4, "[options] smart on: does not apply"},
+    {"73-model-veval", MODEL "[options]\nveval only\n", 4, "[options] veval only: does not apply"},
+    {"74-model-compose", MODEL "[options]\nmode compose\ngoal bad\n", 4, "[options] mode compose: does not apply"}
 };
+#undef MODEL
 #undef COMPOSE
 
 } // namespace

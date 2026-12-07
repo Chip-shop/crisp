@@ -1,0 +1,8 @@
+aag 2 0 2 2 0
+2 3
+4 4
+2
+4
+c
+Spec 50 fixture, written for Crisp: latch 2 toggles, so output 0 is reachable
+(refuted); latch 4 stays 0, so output 1 is not (proved).

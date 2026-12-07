@@ -1,0 +1,14 @@
+# Spec 50: BTOR2 and AIGER models run directly.
+[tasks]
+btor
+aag
+justice
+
+[options]
+mode kind
+depth 5
+
+[files]
+btor: model.btor2
+aag: model.aag
+justice: model-justice.aag

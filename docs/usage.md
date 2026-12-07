@@ -27,6 +27,7 @@ Crisp takes a `.salt` file and optional task names. Use the `[files]` section
 for sources, `[design]` for the top module, `[options]` for the verification
 mode, and `[resource]` for the timeout. The default timeout is 60 seconds.
 Run `./build/crisp --help` for the command syntax.
+A task may instead list a single BTOR2 or AIGER model (`.btor`, `.btor2`, `.aig`, `.aag`), which EBMC checks as `ebmc FILE` would, with only `mode`, `depth`, `level`, `properties` and `[resource]` applying.
 
 Exit status 1 means an assertion was refuted, 2 indicates an input or engine
 error, and 3 indicates an incomplete or unknown result, including a timeout or a
