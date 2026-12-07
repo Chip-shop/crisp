@@ -25,8 +25,9 @@ run() {
     fi
 }
 
-# Verilator encodes generate indices in member names. The two registers
-# have different elaborated widths and share a source declaration.
+# Generate-loop instances: the two registers have different elaborated
+# widths and share a source declaration. SMART drives each through its own
+# driver signal, assigned by SV hierarchical reference.
 cat > gen_top.sv <<'SV'
 module lane_child #(parameter W = 40)(input [W-1:0] a, output [W-1:0] b);
   (* anyseq *) reg [W-1:0] r;
@@ -47,8 +48,12 @@ run 0 infer.log "$smart" --dump-frontend --no-discover-siblings gen_top.sv
 grep -Fq '"top": "gen_top"' infer.log
 run 0 generate.log "$smart" --top gen_top --no-discover-siblings gen_top.sv \
     --cycles 2 --traces 1 --no-blockified -j 2 --keep-work --workdir generate -o generated.sv
-grep -Fq 'lane__BRA__0__KET____DOT__u__DOT__r = (randomWord() & ((QData{1} << 39)' generate/sim_main.cpp
-grep -Fq 'lane__BRA__1__KET____DOT__u__DOT__r = (randomWord() & ((QData{1} << 40)' generate/sim_main.cpp
+grep -Fq 'logic [38:0] smart_fr0 ' generate/smart_drive.sv
+grep -Fq 'logic [39:0] smart_fr1 ' generate/smart_drive.sv
+grep -Fq '\gen_top .\lane [0].\u .\r  = smart_fr0;' generate/smart_drive.sv
+grep -Fq '\gen_top .\lane [1].\u .\r  = smart_fr1;' generate/smart_drive.sv
+grep -Fq 'smart_fr0 = (randomWord() & ((QData{1} << 39)' generate/sim_main.cpp
+grep -Fq 'smart_fr1 = (randomWord() & ((QData{1} << 40)' generate/sim_main.cpp
 awk '$1=="$var" && $5=="r" && $3==39 {a=1} $1=="$var" && $5=="r" && $3==40 {b=1} END {exit !(a&&b)}' \
     generate/runtime/sim_results/sim1.vcd
 
@@ -228,4 +233,21 @@ sed '/^rtl.sv$/a second.sv' sample/mining.salt > sample/ambiguous.salt
 run 2 ambiguous.log "$crisp" sample/ambiguous.salt
 grep -Fq 'multiple top-level modules review_xor second; specify top explicitly' ambiguous.log
 
-echo 'SMART generate, counterexample scope, backend status, and .salt top regressions passed.'
+# Gate primitives in the mining path (Chip-shop/malt #7). Before the fix,
+# SMART aborted with "Verilog::nor must exist in the symbol table".
+cat > nor1.sv <<'SV'
+module nor1(input CK, input a, input b, output reg q);
+  wire n;
+  nor g1(n, a, b);
+  always @(posedge CK) q <= n;
+endmodule
+SV
+run 0 nor1.log "$smart" nor1.sv --no-discover-siblings --top nor1 --clock CK --jobs 1 \
+    --allow-constant-oob-read --workdir nor1-work --output nor1-out.sv
+if grep -Fq 'must exist in the symbol table' nor1.log; then
+    cat nor1.log >&2
+    exit 1
+fi
+[[ -s nor1-out.sv ]]
+
+echo 'SMART generate, counterexample scope, backend status, .salt top, and gate primitive regressions passed.'
