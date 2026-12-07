@@ -285,6 +285,21 @@ has 'undriven seq'
 has 'undriven_temporal.p_stable  refuted'
 has 'crisp: warning: undriven undriven_temporal.en at ' err
 
+for task in mixed seq_override; do
+    run 1 undriven-temporal "$task"
+    has 'undriven_temporal.p_stable  proved'
+    has 'undriven_temporal.p_fresh_stable  refuted'
+    has 'undriven_temporal.p_always_zero  refuted'
+    has 'undriven_temporal.p_always_one  refuted'
+done
+run 2 undriven-temporal driven
+has "undriven override 'undriven_temporal.partial' does not name a wholly undriven net" err
+for case in 'alias_bus bus' 'alias_pin child.pin'; do
+    read -r task signal <<< "$case"
+    run 2 undriven-temporal "$task"
+    has "undriven override 'undriven_temporal_inout.$signal' does not support aliases connected through an inout port" err
+done
+
 run 0 undriven-clean
 has '3 tasks, 3 proved, 0 passed, 0 refuted, 0 unknown'
 [[ ! -s err ]]

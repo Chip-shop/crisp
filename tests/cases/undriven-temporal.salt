@@ -1,12 +1,34 @@
 [tasks]
 hold
 default
+mixed
+seq_override
+driven
+alias_bus
+alias_pin
+
+[design]
+top undriven_temporal
+alias_bus: top undriven_temporal_inout
+alias_pin: top undriven_temporal_inout
 
 [options]
 mode bdd
 smart off
 veval off
 hold: undriven const
+hold: properties undriven_temporal.p_stable
+default: properties undriven_temporal.p_stable
+mixed: undriven error
+mixed: undriven const undriven_temporal.en
+mixed: undriven seq undriven_temporal.fresh
+seq_override: undriven const
+seq_override: undriven seq undriven_temporal.fresh
+driven: undriven const undriven_temporal.partial
+alias_bus: undriven error
+alias_bus: undriven const undriven_temporal_inout.bus
+alias_pin: undriven error
+alias_pin: undriven seq undriven_temporal_inout.child.pin
 
 [files]
 undriven-temporal.sv

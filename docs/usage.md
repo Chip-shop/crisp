@@ -34,6 +34,25 @@ error, and 3 indicates an incomplete or unknown result, including a timeout or a
 task with no assertions. Vacuity (whether an assertion's antecedent was
 triggered) is reported separately in the output and does not change the exit status.
 
+### Floating Verilog nets
+
+In `[options]`, `undriven seq` (the default) lets floating bits vary each step.
+`undriven const` holds an arbitrary initial value, and `undriven error` rejects
+read-but-undriven bits. To mix the policies in one task, add exact, elaborated
+net names, including the top instance:
+
+```text
+[options]
+undriven error
+undriven const top.selected_index
+undriven seq top.bus_response
+```
+
+Explicitly listed nets are exempt from the task default. Each must be wholly
+undriven and may appear only once per task. Nets connected through an `inout`
+port cannot be listed. Per-signal policies apply to native Verilog checks
+with SMART and veval off, outside `mode compose`.
+
 ## RTL checks (`rtl-mode`)
 
 `rtl-mode relaxed` is the default. With `frontend native`, Crisp proceeds directly
