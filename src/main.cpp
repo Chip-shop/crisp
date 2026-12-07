@@ -1,5 +1,6 @@
 #include "front/front.hpp"
 #include "check/run.hpp"
+#include "version.h"
 
 #include <iostream>
 
@@ -69,7 +70,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
-        std::cout << "crisp " << CRISP_VERSION << '\n';
+        std::cout << "crisp " << CRISP_VERSION << " (" << CRISP_COMMIT << ")\n" << CRISP_PINS;
         return 0;
     }
     if (argc < 2) {

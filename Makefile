@@ -8,11 +8,13 @@ VEVAL := src/components/veval
 HWCBMC := src/components/hw-cbmc
 CBMC := $(HWCBMC)/lib/cbmc
 SLANG := src/components/slang
-VERSION := 0.1.0
+# CalVer YY.M.D[.N] for releases (spec 49); source builds report dev.
+VERSION ?= dev
+CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
 FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
 APP_OBJECTS := build/main.o build/check/run.o $(FRONT_OBJECTS)
 
-.PHONY: crisp ebmc test test-front test-goto-vv test-smart deps smart smart-deps veval slang
+.PHONY: crisp ebmc test test-front test-goto-vv test-smart deps smart smart-deps veval slang dist FORCE
 # The default target: Crisp and the slang program that rtl-mode strict runs.
 crisp: build/crisp slang
 
@@ -32,7 +34,18 @@ build/crisp: $(APP_OBJECTS) ebmc
 	+$(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" \
 		CRISP_ROOT="$(CURDIR)" CRISP_OBJECTS="$(abspath $(APP_OBJECTS))" "$(abspath $@)"
 
-build/main.o build/check/run.o: CPPFLAGS += -DCRISP_VERSION='"$(VERSION)"'
+# The version and the Crisp, EBMC, MALT and slang commits; replaced only when they change.
+build/version.h: FORCE
+	@mkdir -p $(@D); c=$$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown); \
+	git diff --quiet --ignore-submodules=dirty HEAD -- 2>/dev/null || c=$$c-dirty; \
+	pin() { git rev-parse --short=12 HEAD:$$1 2>/dev/null || echo unknown; }; \
+	printf '#define CRISP_VERSION "%s"\n#define CRISP_COMMIT "%s"\n#define CRISP_PINS "EBMC %s\\nMALT %s\\nslang %s\\n"\n' \
+		'$(VERSION)' "$$c" "$$(pin $(HWCBMC))" "$$(pin $(SMART))" "$$(pin $(SLANG))" > $@.new; \
+	cmp -s $@.new $@ || cp $@.new $@
+FORCE:
+
+build/main.o build/check/run.o: build/version.h
+build/main.o build/check/run.o: CPPFLAGS += -Ibuild
 build/check/run.o: CPPFLAGS += -I$(VEVAL)/src
 build/%.o: src/%.cpp Makefile
 	@mkdir -p $(@D)
@@ -65,6 +78,31 @@ slang: $(SLANG)/CMakeLists.txt
 	$(CMAKE) -S "$(SLANG)" -B "$(SLANG)/build" -DCMAKE_BUILD_TYPE=Release -DSLANG_INCLUDE_TOOLS=ON \
 		-DSLANG_INCLUDE_TESTS=OFF -DSLANG_INCLUDE_INSTALL=OFF -DSLANG_INCLUDE_PYLIB=OFF -DSLANG_INCLUDE_DOCS=OFF
 	$(CMAKE) --build "$(SLANG)/build" --target slang_driver --parallel "$(JOBS)"
+
+# The release archive (spec 49). release/build.sh builds goto-vv and the solvers in the release container.
+BUNDLE_SOLVERS ?= on
+GOTO_VV := $(HWCBMC)/src/goto-vv/build/goto-vv
+SOLVERS := $(if $(filter on,$(BUNDLE_SOLVERS)),build/solvers/bin/yices-smt2 build/solvers/bin/ltl2tgba)
+DIST := build/dist/crisp-$(VERSION)-linux-x86_64
+EXAMPLES := $(addprefix tests/cases/,token-bug.sv level-word.salt counter.sv ram-word.sv factor.sv \
+	buechi.salt buechi.sv rtl-mode.salt rtl-legal.sv rtl-before.sv rtl-enum.sv rtl-initial.sv rtl-fatal.sv)
+ifneq ($(filter dist,$(MAKECMDGOALS)),)
+ifeq ($(shell echo '$(VERSION)' | grep -Eq '$(CALVER)' && echo ok),)
+$(error make dist: VERSION '$(VERSION)' is not CalVer YY.M.D[.N])
+endif
+endif
+dist: crisp smart
+	@for f in $(GOTO_VV) $(SOLVERS); do test -x $$f || { echo "make dist: $$f is missing; see release/build.sh" >&2; exit 2; }; done
+	rm -rf $(DIST)
+	mkdir -p $(DIST)/bin $(DIST)/share/crisp/examples/token/rtl
+	install -m755 build/crisp $(HWCBMC)/src/ebmc/ebmc $(SLANG)/build/bin/slang $(GOTO_VV) $(SMART)/build/smart $(SOLVERS) $(DIST)/bin/
+	sed 's#\.\./\.\./examples/token/#token/#' tests/cases/token.salt > $(DIST)/share/crisp/examples/token.salt
+	cp examples/token/spec.sv $(DIST)/share/crisp/examples/token/
+	cp examples/token/rtl/token.sv $(DIST)/share/crisp/examples/token/rtl/
+	cp $(EXAMPLES) $(DIST)/share/crisp/examples/
+	cp -r LICENSE THIRD_PARTY_NOTICES.md licenses release/README-binary.md $(DIST)/
+	tar -C $(dir $(DIST)) -czf $(DIST).tar.gz $(notdir $(DIST))
+	cd $(dir $(DIST)) && sha256sum $(notdir $(DIST)).tar.gz > SHA256SUMS
 
 -include $(APP_OBJECTS:.o=.d) build/tests/front.d
 

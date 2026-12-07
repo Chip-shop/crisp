@@ -1,0 +1,112 @@
+# Spec 49: Linux x86_64 release archive. Artifacts always; a draft release only with create_draft=true or a
+# CalVer tag push. Never published here and never marked latest: Leiqi publishes the draft by hand.
+# Workflow values reach shell commands only through env, as quoted variables.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: CalVer version YY.M.D[.N]
+        required: true
+        type: string
+      create_draft:
+        description: Also upload to a draft release (only with Leiqi's approval)
+        type: boolean
+        default: false
+  push:
+    tags: ['[0-9][0-9].*']
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        env:
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
+        run: |
+          # The whole value must equal its own CalVer match: no newline, no other characters.
+          re='^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$'
+          if [[ "$VERSION" == *$'\n'* ]] || ! [[ "$VERSION" =~ $re ]] || [[ "${BASH_REMATCH[0]}" != "$VERSION" ]]; then
+            echo "release: the version is not CalVer YY.M.D[.N]"; exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build in the release container
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker build -t crisp-release -f release/Containerfile release
+          docker run --rm -v "$PWD:/src" -w /src -e VERSION="$VERSION" crisp-release bash -c \
+            'git config --global --add safe.directory "*" && JOBS=4 release/build.sh "$VERSION"'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crisp-${{ steps.version.outputs.version }}-linux-x86_64
+          path: |
+            build/dist/crisp-${{ steps.version.outputs.version }}-linux-x86_64.tar.gz
+            build/dist/SHA256SUMS
+            build/solvers/src/*
+          if-no-files-found: error
+
+  checks:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: crisp-${{ needs.build.outputs.version }}-linux-x86_64
+          path: artifact
+      - name: glibc, ldd and notices checks
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          cd artifact/build/dist && sha256sum --check SHA256SUMS && tar -xzf "crisp-$VERSION-linux-x86_64.tar.gz"
+          "$GITHUB_WORKSPACE/release/check.sh" "$PWD/crisp-$VERSION-linux-x86_64"
+
+  smoke:
+    # A fresh runner with the archive and the smoke script only; no source tree, no solvers installed.
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: crisp-${{ needs.build.outputs.version }}-linux-x86_64
+          path: artifact
+      - name: Smoke test the archive
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          curl --fail -sSL -o smoke.sh "https://raw.githubusercontent.com/$REPO/$SHA/release/smoke.sh"
+          bash smoke.sh "artifact/build/dist/crisp-$VERSION-linux-x86_64.tar.gz" "$RUNNER_TEMP/smoke"
+
+  draft:
+    needs: [build, checks, smoke]
+    if: github.event_name == 'push' || inputs.create_draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: crisp-${{ needs.build.outputs.version }}-linux-x86_64
+          path: artifact
+      - name: Upload to a draft release (never published, never latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh release create "$VERSION" --repo "$REPO" --target "$SHA" --draft --latest=false --title "Crisp $VERSION" \
+            "artifact/build/dist/crisp-$VERSION-linux-x86_64.tar.gz" artifact/build/dist/SHA256SUMS \
+            artifact/build/solvers/src/*
