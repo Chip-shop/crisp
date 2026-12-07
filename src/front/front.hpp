@@ -104,6 +104,11 @@ struct FrontError {
     std::string message;
 };
 
+// Spec 50: a BTOR2 or AIGER model (.btor, .btor2, .aig or .aag). A model task
+// has exactly one such file, which EBMC reads by its extension as its CLI does.
+bool model_file(const std::filesystem::path&);
+bool model_task(const Task&);
+
 using Result = std::variant<std::vector<Task>, FrontError>;
 Result prepare_tasks(const std::filesystem::path& salt_path,
                      const std::vector<std::string>& requested_names = {});

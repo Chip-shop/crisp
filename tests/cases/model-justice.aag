@@ -1,0 +1,7 @@
+aag 1 0 1 0 0 0 0 1 0
+2 3
+1
+2
+c
+Spec 50 fixture, written for Crisp: one justice property (latch 2 toggles) and
+no safety property, so EBMC's k-induction has nothing it can check.

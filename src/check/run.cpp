@@ -209,7 +209,8 @@ void check_options(const front::Task& task) {
     const bool buechi = unbounded(task.mode.value) ||
         std::any_of(task.obligations.begin(), task.obligations.end(),
                     [&](const front::Obligation& o) { return unbounded(o.mode->value); });
-    if ((veval || buechi) && !on_path("ltl2tgba")) {
+    // A BTOR2 or AIGER model has no SVA, so Crisp never lowers anything through Spot (spec 50).
+    if ((veval || buechi) && !front::model_task(task) && !on_path("ltl2tgba")) {
         const auto& source = (veval ? task.veval.source : task.mode.source).value();
         const auto option = veval ? "veval " + std::string(front::spelling(task.veval.value)) :
                                    "mode " + std::string(front::spelling(task.mode.value));
@@ -229,7 +230,7 @@ struct Property {
     std::string vacuity = "unchecked";
     bool has_antecedent = false;
     std::string_view vacuity_value() const {
-        if (status == "refuted") return "triggered";
+        if (status == "refuted" && vacuity != "not applicable") return "triggered";
         return vacuity;
     }
 };
@@ -954,7 +955,7 @@ void print_line(const Property& p, Summary& summary, Clock::time_point start, st
     if (vacuity == "triggered") ++summary.triggered;
     else if (vacuity == "never triggered") ++summary.never_triggered;
     else if (vacuity.rfind("not triggered within ", 0) == 0) ++summary.not_triggered;
-    else ++summary.unchecked;
+    else if (vacuity != "not applicable") ++summary.unchecked;
     const std::chrono::duration<double> elapsed = Clock::now() - start;
     std::cout << "  " << p.name << "  " << (shown.empty() ? std::string_view(p.status) : shown) << "  " << std::fixed
               << std::setprecision(3) << elapsed.count()
@@ -1496,7 +1497,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             summary.error = true;
             return;
         }
-    } else if (task.rtl_mode.value == front::RtlMode::strict && !check_rtl(task, scratch.path, deadline)) {
+    } else if (task.rtl_mode.value == front::RtlMode::strict && !front::model_task(task) &&
+               !check_rtl(task, scratch.path, deadline)) {
         summary.error = true;
         return;
     }
@@ -1559,6 +1561,9 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         std::cerr << detail << '\n';
     }
     auto& properties = reports.properties;
+    // Spec 50: a BTOR2 or AIGER property has no SVA antecedent.
+    if (front::model_task(task))
+        for (auto& p : properties) p.vacuity = "not applicable";
     bool diagnostics = failed;
     if (failed) {
         if (!reports.primary_complete) summary.error = true;

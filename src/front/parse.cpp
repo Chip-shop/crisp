@@ -186,8 +186,9 @@ void read_setting(const SettingLine& line, Task& scope) {
         line.expect(1, "one source file path without whitespace");
         const fs::path path(key);
         const auto ext = path.extension();
-        if (ext != ".v" && ext != ".sv" && ext != ".vh" && ext != ".svh")
-            line.fail("expected a source file with extension .v, .sv, .vh or .svh");
+        if (ext != ".v" && ext != ".sv" && ext != ".vh" && ext != ".svh" && !model_file(path))
+            line.fail("expected a source file with extension .v, .sv, .vh or .svh, "
+                      "or a BTOR2/AIGER model with extension .btor, .btor2, .aig or .aag");
         scope.files.push_back({path, line.source});
     } else if (line.row.section == "resource") {
         if (key == "thread") line.set(scope.thread, quantity(line));
@@ -306,6 +307,15 @@ bool pattern_matches(std::string_view pattern, std::string_view name) {
         std::swap(rest, here);
     }
     return rest[0];
+}
+
+bool model_file(const fs::path& path) {
+    const auto ext = path.extension();
+    return ext == ".btor" || ext == ".btor2" || ext == ".aig" || ext == ".aag";
+}
+
+bool model_task(const Task& task) {
+    return task.files.size() == 1 && model_file(task.files.front().value);
 }
 
 std::string_view spelling(Mode value) { return mode_names[static_cast<std::size_t>(value)]; }
