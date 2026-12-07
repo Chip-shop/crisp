@@ -5,7 +5,7 @@ Crisp checks SystemVerilog assertions with the EBMC engine. This archive needs g
 ```sh
 export PATH="$PWD/bin:$PATH"
 crisp --version
-crisp share/crisp/examples/token.salt prove
+crisp share/crisp/examples/token/token.salt prove
 ```
 
 The proof exits with status 0 and reports `token_formal.p_no_conflict` as `proved`. More examples are in

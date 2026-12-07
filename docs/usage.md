@@ -15,7 +15,7 @@ number of parallel build jobs (default 4), for example `make JOBS=2`.
 ## Running a task file
 
 ```sh
-./build/crisp tests/cases/token.salt prove
+./build/crisp examples/token/token.salt prove
 ```
 
 The token proof exits with status 0 and reports `token_formal.p_no_conflict` as

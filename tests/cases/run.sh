@@ -39,6 +39,7 @@ report_failure() {
 }
 trap 'report_failure "$?" "$LINENO"' ERR
 
+token=../../examples/token/token
 run() {
     local expected=$1 design=$2 status=0
     shift 2
@@ -90,15 +91,15 @@ valid_vcd() {
     ' "$1"
 }
 
-run 0 token prove
+run 0 "$token" prove
 has 'token_formal.p_no_conflict  proved'
 journal=$(progress_file)
 [[ $journal == crisp-out/token_prove/progress-*.tsv ]]
 grep -Fxq $'final\ttoken_formal.p_no_conflict\t\tproved\t\tunchecked' "$journal"
-run 3 token induction
+run 3 "$token" induction
 has 'token_formal.p_no_conflict  unknown'
 has 'k-induction inconclusive at depth 5'
-run 0 token bounded
+run 0 "$token" bounded
 has 'token_formal.p_no_conflict  passed'
 has 'bmc depth 10'
 has '1 task, 0 proved, 1 passed, 0 refuted, 0 unknown'
@@ -107,7 +108,7 @@ wave=crisp-out/token_bug/token_formal.p_no_conflict.vcd
 mkdir -p "$(dirname "$wave")"
 echo stale > "$wave"
 echo keep > crisp-out/token_bug/unrelated
-run 1 token bug
+run 1 "$token" bug
 has 'token_formal.p_no_conflict  refuted'
 has "$wave"
 valid_vcd "$wave"
@@ -201,11 +202,11 @@ for name in 'u_core.rst' 'rst==0'; do
     has "invalid name '$name'" err
 done
 
-run 3 token prove induction
+run 3 "$token" prove induction
 has 'token_formal.p_no_conflict  proved'
 has 'token_formal.p_no_conflict  unknown'
 has '2 tasks, 1 proved, 0 passed, 0 refuted, 1 unknown'
-run 0 token prove bounded
+run 0 "$token" prove bounded
 has 'token_formal.p_no_conflict  proved'
 has 'token_formal.p_no_conflict  passed'
 has '2 tasks, 1 proved, 1 passed, 0 refuted, 0 unknown'
@@ -1040,7 +1041,7 @@ has "crisp: $root/tests/cases/terminal-obligation.salt:$bmc_line: [options] mode
 [[ $(wc -l < err) == 1 ]]
 has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 # Without a veval line the task runs as before.
-run 0 token prove
+run 0 "$token" prove
 if grep -Fq 'not connected' out; then
     cat out >&2
     exit 1

@@ -5,10 +5,10 @@ bounded
 bug
 
 [files]
-../../examples/token/rtl/token.sv
-prove: ../../examples/token/spec.sv
-induction: ../../examples/token/spec.sv
-bounded: ../../examples/token/spec.sv
+rtl/token.sv
+prove: spec.sv
+induction: spec.sv
+bounded: spec.sv
 bug: token-bug.sv
 
 [design]

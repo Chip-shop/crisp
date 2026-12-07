@@ -84,7 +84,7 @@ BUNDLE_SOLVERS ?= on
 GOTO_VV := $(HWCBMC)/src/goto-vv/build/goto-vv
 SOLVERS := $(if $(filter on,$(BUNDLE_SOLVERS)),build/solvers/bin/yices-smt2 build/solvers/bin/ltl2tgba)
 DIST := build/dist/crisp-$(VERSION)-linux-x86_64
-EXAMPLES := $(addprefix tests/cases/,token-bug.sv level-word.salt counter.sv ram-word.sv factor.sv \
+EXAMPLES := $(addprefix tests/cases/,level-word.salt counter.sv ram-word.sv factor.sv \
 	buechi.salt buechi.sv rtl-mode.salt rtl-legal.sv rtl-before.sv rtl-enum.sv rtl-initial.sv rtl-fatal.sv)
 ifneq ($(filter dist,$(MAKECMDGOALS)),)
 ifeq ($(shell echo '$(VERSION)' | grep -Eq '$(CALVER)' && echo ok),)
@@ -94,11 +94,9 @@ endif
 dist: crisp smart
 	@for f in $(GOTO_VV) $(SOLVERS); do test -x $$f || { echo "make dist: $$f is missing; see release/build.sh" >&2; exit 2; }; done
 	rm -rf $(DIST)
-	mkdir -p $(DIST)/bin $(DIST)/share/crisp/examples/token/rtl
+	mkdir -p $(DIST)/bin $(DIST)/share/crisp/examples
 	install -m755 build/crisp $(HWCBMC)/src/ebmc/ebmc $(SLANG)/build/bin/slang $(GOTO_VV) $(SMART)/build/smart $(SOLVERS) $(DIST)/bin/
-	sed 's#\.\./\.\./examples/token/#token/#' tests/cases/token.salt > $(DIST)/share/crisp/examples/token.salt
-	cp examples/token/spec.sv $(DIST)/share/crisp/examples/token/
-	cp examples/token/rtl/token.sv $(DIST)/share/crisp/examples/token/rtl/
+	cp -r examples/token $(DIST)/share/crisp/examples/
 	cp $(EXAMPLES) $(DIST)/share/crisp/examples/
 	cp -r LICENSE THIRD_PARTY_NOTICES.md licenses release/README-binary.md $(DIST)/
 	tar -C $(dir $(DIST)) -czf $(DIST).tar.gz $(notdir $(DIST))
