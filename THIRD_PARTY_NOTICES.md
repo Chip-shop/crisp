@@ -28,7 +28,7 @@ EBMC with CBMC and MiniSat 2.2.1, as above.
 
 ## `bin/smart`
 
-- **MALT / SMART** (https://github.com/Chip-shop/malt): license pending (the repository has no license file yet).
+- **MALT / SMART** (https://github.com/Chip-shop/malt): BSD-3-Clause, `licenses/MALT.txt`.
 - Linked with EBMC and CBMC (as above) and nlohmann/json 3.11.3 (MIT, Niels Lohmann).
 - Linked statically with **cvc5 1.4.2** (https://github.com/cvc5/cvc5): modified BSD, `licenses/cvc5.txt`,
   which also covers its bundled MiniSat code. Built, like cvc5's official static package, from a git
