@@ -20,7 +20,7 @@ expect() {
 }
 
 crisp --version
-expect 0 'token_formal.p_no_conflict  proved' -- "$ex/token.salt" prove
+expect 0 'token_formal.p_no_conflict  proved' -- "$ex/token/token.salt" prove
 expect 1 'counter.p_range  refuted' 'counter.p_stop  passed' -- "$ex/level-word.salt" counter_bmc   # level word: Yices
 expect 1 'counter.p_range  refuted' 'counter.p_stop  proved' -- "$ex/level-word.salt" counter_kind  # mode kind
 expect 0 'buechi.p_quiet  proved' -- "$ex/buechi.salt" kind                                         # Spot

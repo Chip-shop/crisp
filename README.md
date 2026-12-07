@@ -15,7 +15,7 @@ From a release: download the archive for your version (for example `crisp-26.12.
 tar -xzf crisp-26.12.6-linux-x86_64.tar.gz
 cd crisp-26.12.6-linux-x86_64
 export PATH="$PWD/bin:$PATH"
-crisp share/crisp/examples/token.salt prove
+crisp share/crisp/examples/token/token.salt prove
 ```
 
 The solvers Crisp needs are bundled in `bin/`. SMART also needs Verilator on your `PATH`.
@@ -26,7 +26,7 @@ From source (a C++20 toolchain, Flex, Bison, CMake and Python 3; the build fetch
 git clone --recursive https://github.com/Chip-shop/crisp.git
 cd crisp
 make
-./build/crisp tests/cases/token.salt prove
+./build/crisp examples/token/token.salt prove
 ```
 
 ## How it works
