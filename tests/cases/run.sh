@@ -1121,28 +1121,39 @@ compose_rows obligation compose_for.u1.p_cell cells/compose_for.u1 proved
 has '  compose_for.p_top  proved (composed)  '
 has '- (a) without `cells`: proved — lemma not needed' crisp-out/compose-for/compose-report.md
 has '  - used lemmas: `compose_for.u0.p_cell`, `compose_for.u1.p_cell`' crisp-out/compose-for/compose-report.md
-# Every compose obligation and control runs with EBMC --coi, shown in the
-# report's EBMC options. Parity: each compose fixture gives the same verdict
-# rows with and without --coi (CRISP_COMPOSE_NO_COI is a test-only switch).
+# Compose obligations and controls run with EBMC --coi-seed under kind and pdr
+# and with --coi under bmc, shown in the report's EBMC options. Parity: each
+# compose fixture gives the same verdict rows with --coi-seed, with plain --coi,
+# and with no cone (CRISP_COMPOSE_COI=plain|off is a test-only switch).
 run 0 compose
-has ' --coi ' crisp-out/compose_proved/compose-report.md
+has ' --coi-seed ' crisp-out/compose_proved/compose-report.md
+run 3 compose-bmc
+has ' --coi-seed ' crisp-out/compose-bmc/compose-report.md
+has ' --coi ' crisp-out/compose-bmc/compose-report.md
 compose_verdicts() {
     cut -f1-4,6 "$(progress_file)"
 }
 for fixture in compose:0 compose-bmc:3 compose-other:3 compose-cut:3 compose-dup:0 compose-for:0; do
     run "${fixture#*:}" "${fixture%:*}"
-    compose_verdicts > verdicts-coi
-    CRISP_COMPOSE_NO_COI=1 run "${fixture#*:}" "${fixture%:*}"
-    compose_verdicts > verdicts-full
-    if ! cmp -s verdicts-coi verdicts-full; then
-        diff verdicts-coi verdicts-full >&2
-        echo "${fixture%:*}: verdicts differ with and without --coi" >&2
-        exit 1
-    fi
+    compose_verdicts > verdicts-seed
+    for cone in plain off; do
+        CRISP_COMPOSE_COI=$cone run "${fixture#*:}" "${fixture%:*}"
+        compose_verdicts > "verdicts-$cone"
+        if ! cmp -s verdicts-seed "verdicts-$cone"; then
+            diff verdicts-seed "verdicts-$cone" >&2
+            echo "${fixture%:*}: verdicts differ between --coi-seed and CRISP_COMPOSE_COI=$cone" >&2
+            exit 1
+        fi
+    done
 done
-CRISP_COMPOSE_NO_COI=1 run 0 compose
-if grep -Fq -- ' --coi ' crisp-out/compose_proved/compose-report.md; then
-    echo 'CRISP_COMPOSE_NO_COI still passed --coi' >&2
+CRISP_COMPOSE_COI=plain run 0 compose
+if grep -Fq -- ' --coi-seed ' crisp-out/compose_proved/compose-report.md; then
+    echo 'CRISP_COMPOSE_COI=plain still passed --coi-seed' >&2
+    exit 1
+fi
+CRISP_COMPOSE_COI=off run 0 compose
+if grep -Eq -- ' --coi(-seed)? ' crisp-out/compose_proved/compose-report.md; then
+    echo 'CRISP_COMPOSE_COI=off still passed a cone option' >&2
     exit 1
 fi
 

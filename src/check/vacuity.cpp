@@ -324,6 +324,11 @@ void check_antecedents(const cmdlinet& cmd, const transition_systemt& system, co
     }
     auto auxiliary = cmd;
     auxiliary.set("finite-prefix");
+    // EBMC takes --coi-seed only with strict witness certification; this search keeps the plain cone.
+    if (auxiliary.isset("coi-seed")) {
+        auxiliary.set("coi-seed", false);
+        auxiliary.set("coi");
+    }
     auto exact = check(auxiliary, model, queries, mode, messages);
     for (const auto& p : exact.properties)
         if (p.is_assumption() && !p.is_assumed()) throw std::runtime_error(p.status_as_string());
