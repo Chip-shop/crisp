@@ -64,11 +64,13 @@ jobs:
         with:
           name: crisp-${{ needs.build.outputs.version }}-linux-x86_64
           path: artifact
+      - name: List the downloaded artifact (fails if its layout changed)
+        run: find artifact -type f | sort && test -d artifact/dist && test -d artifact/solvers/src
       - name: glibc, ldd and notices checks
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          cd artifact/build/dist && sha256sum --check SHA256SUMS && tar -xzf "crisp-$VERSION-linux-x86_64.tar.gz"
+          cd artifact/dist && sha256sum --check SHA256SUMS && tar -xzf "crisp-$VERSION-linux-x86_64.tar.gz"
           "$GITHUB_WORKSPACE/release/check.sh" "$PWD/crisp-$VERSION-linux-x86_64"
 
   smoke:
@@ -80,6 +82,8 @@ jobs:
         with:
           name: crisp-${{ needs.build.outputs.version }}-linux-x86_64
           path: artifact
+      - name: List the downloaded artifact (fails if its layout changed)
+        run: find artifact -type f | sort && test -d artifact/dist && test -d artifact/solvers/src
       - name: Smoke test the archive
         env:
           VERSION: ${{ needs.build.outputs.version }}
@@ -87,7 +91,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           curl --fail -sSL -o smoke.sh "https://raw.githubusercontent.com/$REPO/$SHA/release/smoke.sh"
-          bash smoke.sh "artifact/build/dist/crisp-$VERSION-linux-x86_64.tar.gz" "$RUNNER_TEMP/smoke"
+          bash smoke.sh "artifact/dist/crisp-$VERSION-linux-x86_64.tar.gz" "$RUNNER_TEMP/smoke"
 
   draft:
     needs: [build, checks, smoke]
@@ -100,6 +104,8 @@ jobs:
         with:
           name: crisp-${{ needs.build.outputs.version }}-linux-x86_64
           path: artifact
+      - name: List the downloaded artifact (fails if its layout changed)
+        run: find artifact -type f | sort && test -d artifact/dist && test -d artifact/solvers/src
       - name: Upload to a draft release (never published, never latest)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,5 +114,5 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           gh release create "$VERSION" --repo "$REPO" --target "$SHA" --draft --latest=false --title "Crisp $VERSION" \
-            "artifact/build/dist/crisp-$VERSION-linux-x86_64.tar.gz" artifact/build/dist/SHA256SUMS \
-            artifact/build/solvers/src/*
+            "artifact/dist/crisp-$VERSION-linux-x86_64.tar.gz" artifact/dist/SHA256SUMS \
+            artifact/solvers/src/*
