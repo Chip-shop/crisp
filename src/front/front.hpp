@@ -81,7 +81,7 @@ struct Task {
     Setting<ToolUse> smart{ToolUse::off, {}}, veval{ToolUse::off, {}};
     Setting<Undriven> undriven{Undriven::seq, {}};
     // strict: slang checks the RTL before EBMC and SMART (spec 23).
-    Setting<RtlMode> rtl_mode{RtlMode::strict, {}};
+    Setting<RtlMode> rtl_mode{RtlMode::relaxed, {}};
     Setting<Frontend> frontend{Frontend::native, {}};
     std::optional<Setting<ClockGateContract>> clock_gate_contract;
     std::optional<Setting<std::uint64_t>> depth;

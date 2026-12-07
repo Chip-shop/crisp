@@ -2,7 +2,7 @@
 set -euo pipefail
 ulimit -c 0
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
-# The CLI checks run tasks in the default rtl-mode strict, which needs slang (spec 23).
+# The CLI checks include an explicit strict task, which needs slang (spec 23).
 slang=${CRISP_SLANG:-$root/src/components/slang/build/bin/slang}
 if [[ ! -x $slang ]]; then
     echo "tests/front/run.sh: slang not found at $slang; run 'make' (or 'make slang') or set CRISP_SLANG" >&2
@@ -134,8 +134,8 @@ selected() {
 
 for tool in slang smart; do
     settings=()
-    salt=../cases/fifo.salt
-    task=task2
+    salt=$root/tests/cases/rtl-mode.salt
+    task=legal
     fallback=src/components/slang/build/bin/slang
     variable=CRISP_SLANG
     if [[ $tool == smart ]]; then
