@@ -1,7 +1,7 @@
 /build/
-/release/
 /.work/
-/docs/
+/docs/*
+!/docs/usage.md
 /crisp-out/
 /log/
 /src/components/cvc5/packages/

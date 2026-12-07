@@ -104,7 +104,8 @@ cli 2 absent.salt
 cli 0 --help
 grep -Fq 'FILE.salt [TASK...]' "$capture/out"
 cli 0 --version
-[[ $(cat "$capture/out") == 'crisp 0.1.0' ]]
+head -1 "$capture/out" | grep -Eqx 'crisp [^ ]+ \(([0-9a-f]{12}|unknown)(-dirty)?\)'
+[[ $(sed -n '2,$p' "$capture/out" | cut -d' ' -f1 | tr '\n' ' ') == 'EBMC MALT slang ' ]]
 
 # Install a copy of Crisp with a controlled source tree and sibling directory.
 # Distinct diagnostics identify which executable was actually invoked.

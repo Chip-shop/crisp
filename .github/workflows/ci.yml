@@ -1,0 +1,75 @@
+# Spec 49: build and test in the release container (AlmaLinux 8, GCC 14) with pinned Yices and Spot.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .ccache
+            build/solvers
+            src/components/hw-cbmc/lib/cbmc/minisat-2.2.1
+          key: ci-${{ hashFiles('release/Containerfile', 'release/solvers.sh') }}-${{ github.sha }}
+          restore-keys: ci-${{ hashFiles('release/Containerfile', 'release/solvers.sh') }}-
+      - name: Build the container
+        run: docker build -t crisp-build -f release/Containerfile release
+      - name: Build and test
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e CCACHE_DIR=/src/.ccache crisp-build bash -c '
+            set -e
+            git config --global --add safe.directory "*"
+            dnf -y -q install epel-release && dnf -y -q install ccache
+            export PATH="/usr/lib64/ccache:$PATH" JOBS=4   # ccache masquerades as gcc/g++ ahead of GCC 14
+            release/solvers.sh
+            export PATH="$PWD/build/solvers/bin:$PATH"
+            make JOBS=4 crisp
+            git clone --shared src/components/slang build/goto-vv-slang
+            git -C build/goto-vv-slang checkout --detach "$(git rev-parse HEAD:src/components/slang)"
+            git -C build/goto-vv-slang apply "$PWD/src/components/hw-cbmc/src/goto-vv/slang-v11-plena.patch"
+            make -C src/components/hw-cbmc/src goto-vv SLANG_SOURCE="$PWD/build/goto-vv-slang" CMAKE_ARGS=-DCMAKE_BUILD_TYPE=Release
+            make JOBS=4 test test-goto-vv'
+
+  test-smart:
+    # Verilator 5.037 (oss-cad-suite 2025-06-04) until MALT normalizes the first clock edge.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .ccache
+            build/solvers
+            src/components/hw-cbmc/lib/cbmc/minisat-2.2.1
+            src/components/smartVerilog/.deps
+            build/cvc5
+          key: smart-${{ hashFiles('release/Containerfile', 'release/solvers.sh', 'release/cvc5.sh') }}-${{ github.sha }}
+          restore-keys: smart-${{ hashFiles('release/Containerfile', 'release/solvers.sh', 'release/cvc5.sh') }}-
+      - name: Build the container
+        run: docker build -t crisp-build -f release/Containerfile release
+      - name: make test-smart
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e CCACHE_DIR=/src/.ccache -e OSS_CAD_SUITE_DATE=2025-06-04 crisp-build bash -c '
+            set -e
+            git config --global --add safe.directory "*"
+            dnf -y -q install epel-release && dnf -y -q install ccache
+            export PATH="/usr/lib64/ccache:$PATH" JOBS=4   # ccache masquerades as gcc/g++ ahead of GCC 14
+            release/solvers.sh
+            export PATH="$PWD/build/solvers/bin:$PWD/src/components/smartVerilog/.deps/oss-cad-suite/bin:$PATH"
+            release/cvc5.sh   # cvc5 1.4.2 from source: the prebuilt package needs glibc >= 2.32
+            make JOBS=4 CVC5_ROOT=build/cvc5 deps
+            verilator --version
+            make JOBS=4 CVC5_ROOT=build/cvc5 test-smart'

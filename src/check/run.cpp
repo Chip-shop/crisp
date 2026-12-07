@@ -1,6 +1,7 @@
 #include "run.hpp"
 #include "engine.hpp"
 #include "witness.hpp"
+#include "version.h"
 
 #include <util/process/ChildProcess.h>
 #include <util/process/CurrentExecutablePath.h>
