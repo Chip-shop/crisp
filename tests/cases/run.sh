@@ -575,24 +575,26 @@ for cleanup_mode in normal timeout killed; do
 done
 [[ -f $TMPDIR/keep && -f crisp-out/level-word_factor/tmp/smt2_dec_problem_keep ]]
 
-# Designs that Yices 2.7 rejects (spec 19, 3.6): EBMC reports FAILURE at
-# level word, and no verdict is given; level auto still decides them. When
-# the solver handles these, check instead that level word agrees with auto.
-for case in 'bool bool_memory.p_written bool_memory.p_equal' 'grid grid.p_kept grid.p_zero'; do
-    read -r task holds fails <<< "$case"
-    run 2 yices-unsupported "${task}_word"
-    has "crisp: $holds: " err
-    has 'FAILURE' err
-    if grep -Eq '  (proved|passed|refuted)  ' out; then
-        cat out err >&2
-        echo "yices-unsupported ${task}_word: expected no verdict" >&2
-        exit 1
-    fi
-    has '1 task, 0 proved, 0 passed, 0 refuted, 2 unknown'
-    run 1 yices-unsupported "${task}_auto"
-    has "$holds  passed"
-    has "$fails  refuted"
+# The SMT2 Boolean store fix makes the word and auto paths agree.
+for level in word auto; do
+    run 1 yices-unsupported "bool_$level"
+    has 'bool_memory.p_written  passed'
+    has 'bool_memory.p_equal  refuted'
 done
+
+# Yices 2.7 still rejects the quantifier in the nested array encoding.
+run 2 yices-unsupported grid_word
+has 'crisp: grid.p_kept: ' err
+has 'FAILURE' err
+if grep -Eq '  (proved|passed|refuted)  ' out; then
+    cat out err >&2
+    echo 'yices-unsupported grid_word: expected no verdict' >&2
+    exit 1
+fi
+has '1 task, 0 proved, 0 passed, 0 refuted, 2 unknown'
+run 1 yices-unsupported grid_auto
+has 'grid.p_kept  passed'
+has 'grid.p_zero  refuted'
 
 # Without yices-smt2 on PATH, the task is not solved.
 mkdir -p no-yices
