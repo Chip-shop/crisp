@@ -220,9 +220,6 @@ void check_options(const front::Task& task) {
     }
     if (task.smart.value == front::ToolUse::only)
         throw std::runtime_error("smart only is not supported");
-    if (task.smart.value == front::ToolUse::on &&
-        (!task.includes.empty() || !task.defines.empty()))
-        throw std::runtime_error("smart on does not support [design] include or define yet");
 }
 
 struct Property {
@@ -596,6 +593,10 @@ void mine(const front::Task& task, const fs::path& scratch, Clock::time_point de
     if (task.reset) args.insert(args.end(), {"--reset", task.reset->value.signal +
         (task.reset->value.polarity == front::Polarity::low ? ":0" : ":1")});
     if (task.thread.value) args.insert(args.end(), {"--jobs", std::to_string(task.thread.value)});
+    // SMART preprocesses the design as the proof does: the same include directories and defines.
+    for (const auto& dir : task.includes) args.insert(args.end(), {"--include-dir", dir.value.string()});
+    for (const auto& define : task.defines)
+        args.insert(args.end(), {"--define", define.value.name + (define.value.value ? "=" + *define.value.value : "")});
     // Spec 23 section 8: SMART reads the design through EBMC's front end and checks with EBMC.
     if (task.rtl_mode.value == front::RtlMode::relaxed) args.push_back("--allow-constant-oob-read");
     for (const auto& file : task.files) args.push_back(fs::absolute(file.value).string());
