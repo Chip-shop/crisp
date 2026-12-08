@@ -66,6 +66,11 @@ struct Obligation {
     std::optional<Setting<std::string>> for_each;
 };
 
+struct UndrivenOverride {
+    std::string signal;
+    Undriven mode;
+};
+
 struct Task {
     std::optional<Setting<std::string>> name;
     std::filesystem::path salt_file;
@@ -80,6 +85,7 @@ struct Task {
     // SMART and veval run only when written (spec 25, 1.9; spec 1 table).
     Setting<ToolUse> smart{ToolUse::off, {}}, veval{ToolUse::off, {}};
     Setting<Undriven> undriven{Undriven::seq, {}};
+    std::vector<Setting<UndrivenOverride>> undriven_overrides;
     // strict: slang checks the RTL before EBMC and SMART (spec 23).
     Setting<RtlMode> rtl_mode{RtlMode::relaxed, {}};
     Setting<Frontend> frontend{Frontend::native, {}};

@@ -43,6 +43,8 @@ void print_task(const Task& task) {
         if (contract.start_reset) std::cout << " start-reset";
     }
     if (task.depth) std::cout << ", depth " << task.depth->value;
+    for (const auto& setting : task.undriven_overrides)
+        std::cout << "\n  undriven " << spelling(setting.value.mode) << ' ' << setting.value.signal;
     if (!task.properties.empty()) {
         std::cout << "\n  properties";
         for (const auto& pattern : task.properties) std::cout << "  " << pattern.value;

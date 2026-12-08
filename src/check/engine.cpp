@@ -413,8 +413,12 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                           id2string(net.location.get_file()) + ':' + id2string(net.location.get_line()));
         if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
     };
+    verilog_undriven_overridest undriven_overrides;
+    for (const auto& setting : task.undriven_overrides)
+        undriven_overrides.emplace(setting.value.signal, setting.value.mode == front::Undriven::constant
+                                    ? verilog_undriven_modet::CONST : verilog_undriven_modet::SEQ);
     auto system = model_input ? ebmc_languagest{cmd, messages}.transition_system()
-        : compiled.empty() ? language.transition_system(report_undriven)
+        : compiled.empty() ? language.transition_system(report_undriven, undriven_overrides)
         : std::optional{language.load_compiled(compiled, task, report_undriven)};
     if (!system) throw std::runtime_error("EBMC produced no transition system");
     if (operation == EngineRun::instances) {

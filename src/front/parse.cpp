@@ -201,7 +201,16 @@ void read_setting(const SettingLine& line, Task& scope) {
         else if (key == "smart") line.set(scope.smart, choice<ToolUse>(line, tool_names));
         else if (key == "veval") line.set(scope.veval, choice<ToolUse>(line, tool_names));
         else if (key == "depth") line.set(scope.depth, quantity(line));
-        else if (key == "undriven") line.set(scope.undriven, choice<Undriven>(line, undriven_names));
+        else if (key == "undriven") {
+            if (line.words.size() == 3) {
+                const auto& mode = line.words[1];
+                if (mode != "const" && mode != "seq") line.fail("expected undriven const|seq SIGNAL");
+                scope.undriven_overrides.push_back(
+                    {{line.words[2], mode == "const" ? Undriven::constant : Undriven::seq}, line.source});
+            } else {
+                line.set(scope.undriven, choice<Undriven>(line, undriven_names));
+            }
+        }
         else if (key == "rtl-mode") line.set(scope.rtl_mode, choice<RtlMode>(line, rtl_mode_names));
         else if (key == "frontend") line.set(scope.frontend, choice<Frontend>(line, frontend_names));
         else if (key == "clock-gate-contract") {

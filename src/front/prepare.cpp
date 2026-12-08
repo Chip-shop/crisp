@@ -97,6 +97,7 @@ void merge(Task& task, const Task& common) {
     merge_list(task.defines, common.defines);
     merge_list(task.params, common.params);
     merge_list(task.properties, common.properties);
+    merge_list(task.undriven_overrides, common.undriven_overrides);
 }
 
 [[noreturn]] void conflict(const std::optional<SourceLocation>& a, const std::optional<SourceLocation>& b,
@@ -107,6 +108,21 @@ void merge(Task& task, const Task& common) {
 }
 
 void check_options(Task& task) {
+    if (!task.undriven_overrides.empty()) {
+        const auto& source = task.undriven_overrides.front().source;
+        if (task.frontend.value != Frontend::native)
+            conflict(source, task.frontend.source, "per-signal undriven requires frontend native");
+        if (task.mode.value == Mode::compose)
+            conflict(source, task.mode.source, "per-signal undriven does not apply to mode compose");
+        if (task.smart.value != ToolUse::off)
+            conflict(source, task.smart.source, "per-signal undriven requires smart off");
+        if (task.veval.value != ToolUse::off)
+            conflict(source, task.veval.source, "per-signal undriven requires veval off");
+        std::set<std::string> signals;
+        for (const auto& setting : task.undriven_overrides)
+            if (!signals.insert(setting.value.signal).second)
+                conflict(setting.source, {}, "duplicate undriven override for '" + setting.value.signal + "'");
+    }
     if (task.clock_gate_contract) {
         const auto& source = task.clock_gate_contract->source;
         if (task.frontend.value != Frontend::goto_vv)
@@ -229,6 +245,7 @@ void check_model(const Task& task) {
         {written(task.defines), "[design] define"}, {written(task.params), "[design] param"},
         {written(task.frontend), "[options] frontend"}, {written(task.rtl_mode), "[options] rtl-mode"},
         {written(task.undriven), "[options] undriven"},
+        {written(task.undriven_overrides), "[options] undriven"},
         {written(task.clock_gate_contract), "[options] clock-gate-contract"},
         {unless_off(task.smart), "[options] smart " + std::string(spelling(task.smart.value))},
         {unless_off(task.veval), "[options] veval " + std::string(spelling(task.veval.value))},

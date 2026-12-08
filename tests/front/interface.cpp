@@ -271,7 +271,7 @@ const InvalidCase invalid[] = {
     {"18-undriven", "[options]\nundriven unknown\n", 2, "expected seq, const, error"},
     {"19-undriven-duplicate", "[options]\nundriven seq\nundriven const\n", 3, "duplicate setting"},
     {"20-undriven-missing", "[options]\nundriven\n", 2, "expected one value"},
-    {"21-undriven-extra", "[options]\nundriven seq const\n", 2, "expected one value"},
+    {"21-undriven-extra", "[options]\nundriven seq top.net extra\n", 2, "expected one value"},
     {"22-properties-missing", "[options]\nproperties\n", 2, "properties: expected one PATTERN"},
     {"23-properties-extra", "[options]\nproperties top.* top.**\n", 2, "properties: expected one PATTERN"},
     {"24-properties-duplicate", "[tasks]\ntask1\n[files]\nrtl/fifo.sv\n[options]\nproperties top.*\ntask1: properties top.*\n",
