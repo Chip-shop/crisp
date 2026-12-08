@@ -106,8 +106,8 @@ Crisp's hw-cbmc submodule and install the pinned cvc5 package. Put Verilator on
 Set `smart on` under `[options]` to mine assertions before verifying the original
 design. SMART writes its checked assertions to
 `crisp-out/<salt-name>[_<task>]/smart_assertion.sv`. Set `top` explicitly if
-several modules are uninstantiated. Use `smart off` for tasks that require
-`[design] include` or `define`. Run `make test-smart` with Verilator, Icarus,
+several modules are uninstantiated. SMART reads the design with the task's
+`[design] include` and `define`, as the proof does. Run `make test-smart` with Verilator, Icarus,
 and Python 3 to check the SMART integration.
 
 ### veval

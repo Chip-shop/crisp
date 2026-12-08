@@ -250,4 +250,25 @@ if grep -Fq 'must exist in the symbol table' nor1.log; then
 fi
 [[ -s nor1-out.sv ]]
 
-echo 'SMART generate, counterexample scope, backend status, .salt top, and gate primitive regressions passed.'
+# [design] include and define reach SMART as they reach the proof (Chip-shop/malt #15).
+# The header is found only through the include directory, and y = a & b needs
+# PP_GUARD and PP_FLIP = 1'b0, so SMART mines y |-> a or y |-> b only if it saw all three.
+mkdir -p pp/include
+printf '`define PP_AND(x, y) ((x) & (y))\n' > pp/include/pp_defs.vh
+cat > pp/pp.sv <<'SV'
+`include "pp_defs.vh"
+module pp(input a, input b, output y);
+`ifdef PP_GUARD
+  assign y = `PP_AND(a, b) ^ `PP_FLIP;
+`else
+  assign y = a | b;
+`endif
+  always_comb p: assert (y == (a & b));
+endmodule
+SV
+printf '[files]\npp.sv\n[design]\ntop pp\ninclude include\ndefine PP_GUARD\ndefine PP_FLIP 1'"'"'b0\n[options]\nsmart on\nveval off\nmode bmc\ndepth 5\n[resource]\nthread 2\ntimeout 60\n' > pp/pp.salt
+run 0 pp.log "$crisp" pp/pp.salt
+grep -Fq 'pp.p  passed' pp.log
+grep -Eq 'assert \(\(!\(y\) \|\| \((a|b)\)\)\)' crisp-out/pp/smart_assertion.sv
+
+echo 'SMART generate, counterexample scope, backend status, .salt top, gate primitive, and define/include regressions passed.'
