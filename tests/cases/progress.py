@@ -31,6 +31,7 @@ def progress_path(stdout):
 # The second local worker stops in its real SMT backend, after the parent
 # has consumed and published the first result. Start a concurrent complete
 # run of the same task to check that neither journal clobbers the other.
+# Per-check path: a resident session (spec 52) keeps the first check's solver.
 salt = Path("two-local.salt")
 salt.write_text(f"[files]\n{cases}/veval-two.sv\n[design]\ntop two_top\n"
                 "[options]\nveval only\nmode bmc\nlevel word\ndepth 5\n[resource]\ntimeout 20\n")
@@ -42,7 +43,8 @@ solver.write_text('#!/bin/sh\ncase "$PWD" in\n'
                   'esac\nexec "$YICES" "$@"\n')
 solver.chmod(0o755)
 marker = shim / "blocked"
-env = dict(os.environ, PATH=f"{shim}:{os.environ['PATH']}", YICES=shutil.which("yices-smt2"), MARKER=str(marker))
+env = dict(os.environ, PATH=f"{shim}:{os.environ['PATH']}", YICES=shutil.which("yices-smt2"), MARKER=str(marker),
+           CRISP_RESIDENT="off")
 with open("progress-interrupt.out", "w+") as output:
     proc = subprocess.Popen([crisp, salt], stdout=output, start_new_session=True, env=env)
     worker_group = None

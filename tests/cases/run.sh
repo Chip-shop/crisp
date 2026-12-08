@@ -1002,6 +1002,19 @@ run 0 veval reset
 has 'proved in reset_top.u_child (veval)'
 run 0 veval clamp
 has 'proved in clamp_top.u_child (veval)'
+# Spec 52: the local checks of one landing share a resident EBMC session (one
+# hardware key, one clamp), with the lines, journal and VCD of the per-check path.
+for side in resident off; do
+    if [[ $side == off ]]; then CRISP_RESIDENT=off run 3 veval resident; else run 3 veval resident; fi
+    sed -e '/^  progress  /d' -e 's/  [0-9.]* s  /  /' out > "$side.out"
+    cp "$(progress_file)" "$side.tsv"
+    sed '/^\$date$/,/^\$end$/d' crisp-out/veval_resident/veval/*/*.vcd > "$side.vcd" # EBMC dates each VCD
+done
+has 'resident_top.u_child.p_bound  proved' resident.out
+has 'local counterexample in resident_top.u_child' resident.out
+grep -Eq 'p_full  proved .*  triggered$' resident.out
+[[ -s resident.vcd ]]
+cmp resident.out off.out && cmp resident.tsv off.tsv && cmp resident.vcd off.vcd
 # [design] reset (spec 25, 2.4.5) resets the landing's input on the same net.
 run 0 veval salt_reset
 has 'proved in reset_top.u_child (veval)'

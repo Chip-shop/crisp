@@ -11,6 +11,7 @@
 #include <ebmc/ebmc_version.h>
 #include <ebmc/format_hooks.h>
 #include <ebmc/property_checker.h>
+#include <ebmc/resident_session.h>
 #include <ebmc/witness_lasso.h>
 #include <langapi/mode.h>
 #include <temporal-logic/temporal_logic.h>
@@ -37,6 +38,7 @@
 #include <set>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <unistd.h>
@@ -86,6 +88,8 @@ public:
         if (found == tags_.end()) return {};
         return found->second;
     }
+    // EBMC reported an error, e.g. an SMT2 query out of memory (spec 52: a resident answer is then not used).
+    bool failed() const { return failed_; }
 
 protected:
     void print(unsigned level, const std::string& message) override {
@@ -99,6 +103,7 @@ protected:
 
 private:
     void note(unsigned level, const std::string& message) {
+        if (level == messaget::M_ERROR) failed_ = true;
         static constexpr std::string_view marker = ": witness-certification: inconclusive reason=";
         if (level != messaget::M_STATUS) return;
         const auto at = message.find(marker);
@@ -109,6 +114,7 @@ private:
     }
 
     std::map<std::string, std::string> tags_;
+    bool failed_ = false;
 };
 
 // EBMC lowers this assumption through Spot's ltl2tgba (instrument_buechi):
@@ -388,9 +394,67 @@ static std::optional<trans_tracet> reconstruct_counterexample(
     return std::nullopt;
 }
 
+struct Resident {
+    std::unique_ptr<resident_sessiont> session;
+};
+
 namespace {
+// Spec 52: the options of command_line(), for one check on the session.
+resident_check_requestt resident_request(const front::Task& task, const std::vector<std::string>& inject) {
+    using enginet = resident_check_requestt::enginet;
+    const auto mode = task.mode.value;
+    const bool bounded = mode == Mode::bmc || mode == Mode::kind;
+    resident_check_requestt request;
+    request.engine = mode == Mode::pdr ? enginet::NEW_IC3 : mode == Mode::kind ? enginet::K_INDUCTION
+                   : task.level.value == front::Level::bit ? enginet::AIG : enginet::BMC;
+    if (bounded) request.bound = task.depth->value;
+    if (bounded && task.level.value == front::Level::word) request.solver = "yices";
+    // Crisp lowers kind and pdr properties through Spot itself (vacuity.cpp check()).
+    request.buechi = mode == Mode::kind || mode == Mode::pdr;
+    for (const auto& pattern : task.properties) request.properties.push_back(pattern.value);
+    for (const auto& item : inject) request.inject.push_back({task.top->value, item});
+    return request;
+}
+
+verilog_undriven_overridest overrides(const front::Task& task) {
+    verilog_undriven_overridest result;
+    for (const auto& setting : task.undriven_overrides)
+        result.emplace(setting.value.signal, setting.value.mode == front::Undriven::constant
+                                    ? verilog_undriven_modet::CONST : verilog_undriven_modet::SEQ);
+    return result;
+}
+
+template <typename T> T answer(std::variant<T, resident_errort> result) {
+    if (auto* error = std::get_if<resident_errort>(&result)) throw std::runtime_error(error->message);
+    return std::move(std::get<T>(result));
+}
+
+// check_assertions on the session: EBMC's verdicts and certified witnesses for
+// the batch of model(request), reported in the symbols of the check.
+void check_resident(resident_sessiont& session, const resident_check_requestt& request, transition_systemt& model,
+                    ebmc_propertiest& batch, message_handlert& messages, const ReportOriginal& report) {
+    auto result = answer(session.check(request, messages));
+    std::map<irep_idt, resident_propertyt*> found;
+    for (auto& checked : result.properties) found.emplace(checked.identifier, &checked);
+    for (auto& p : batch.properties) {
+        if (p.is_disabled()) continue;
+        auto& checked = *found.at(p.identifier);
+        p.status = checked.status;
+        p.failure_reason = checked.reason;
+        if (checked.bound) p.bound = *checked.bound;
+        p.witness_certificate = checked.certificate;
+        p.witness_trace = std::move(checked.witness_trace);
+    }
+    const auto top = model.main_symbol->name;
+    model.symbol_table = std::move(result.symbol_table);
+    model.main_symbol = &model.symbol_table.lookup_ref(top);
+    for (auto& p : batch.properties) if (p.is_assumption()) report(model, batch, p);
+    for (auto& p : batch.properties) if (!p.is_assumption() && !p.is_disabled()) report(model, batch, p);
+}
+
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
-           const std::set<std::string>& skip, const fs::path& compiled, const ObligationInputs& obligation) {
+           const std::set<std::string>& skip, const fs::path& compiled, const ObligationInputs& obligation,
+           Resident* resident, const std::vector<std::string>& inject) {
     std::string shown;
     auto cmd = command_line(task, &shown);
     if (task.obligations.empty() && !obligation.cuts.empty())
@@ -398,12 +462,14 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     for (const auto& cut : obligation.cuts) shown += " --cutpoint " + cut;
     reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
     const bool model_input = front::model_task(task);
-    register_language(new_verilog_language);
-    if (model_input) {
-        register_language(new_aiger_language);
-        register_language(new_btor_language);
+    if (!resident) { // a resident session registered them when it opened
+        register_language(new_verilog_language);
+        if (model_input) {
+            register_language(new_aiger_language);
+            register_language(new_btor_language);
+        }
+        format_hooks();
     }
-    format_hooks();
     CertificationNotes messages(cmd, "Crisp");
     messages.set_verbosity(messaget::M_WARNING);
     Verilog language(cmd, messages);
@@ -413,11 +479,13 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                           id2string(net.location.get_file()) + ':' + id2string(net.location.get_line()));
         if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
     };
-    verilog_undriven_overridest undriven_overrides;
-    for (const auto& setting : task.undriven_overrides)
-        undriven_overrides.emplace(setting.value.signal, setting.value.mode == front::Undriven::constant
-                                    ? verilog_undriven_modet::CONST : verilog_undriven_modet::SEQ);
-    auto system = model_input ? ebmc_languagest{cmd, messages}.transition_system()
+    const auto undriven_overrides = overrides(task);
+    // Spec 52: the session's design with the clamps, its reset applied when it opened.
+    const auto request = resident ? resident_request(task, inject) : resident_check_requestt{};
+    std::optional<resident_modelt> built;
+    if (resident) built = answer(resident->session->model(request, messages));
+    auto system = built ? std::optional{std::move(built->model)}
+        : model_input ? ebmc_languagest{cmd, messages}.transition_system()
         : compiled.empty() ? language.transition_system(report_undriven, undriven_overrides)
         : std::optional{language.load_compiled(compiled, task, report_undriven)};
     if (!system) throw std::runtime_error("EBMC produced no transition system");
@@ -430,9 +498,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         return;
     }
     if (!apply_cuts(*system, task, obligation.cuts, reporter, messages)) return;
-    if (task.reset) language.apply_reset(task, *system);
+    if (task.reset && !resident) language.apply_reset(task, *system);
     if (operation == EngineRun::validate_reset) return;
-    auto properties = ebmc_propertiest::from_command_line(cmd, *system, messages);
+    auto properties = built ? std::move(built->properties) : ebmc_propertiest::from_command_line(cmd, *system, messages);
     properties.properties.remove_if([](const auto& p) { return p.is_exists_path(); });
     for (const auto& name : assume_lemmas(properties, obligation.assume)) {
         reporter.send(0, "unsupported", "lemma " + name + " is not an assertion of the elaborated design");
@@ -468,6 +536,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         Targets selected;
         for (const auto& entry : ids) selected.insert(entry.first);
         check_antecedents(cmd, *system, properties, selected, task, deadline, messages, publish_vacuity);
+        if (resident && messages.failed()) throw std::runtime_error("EBMC reported an error");
         return;
     }
     const auto complete = [&] { reporter.send(0, "primary-complete"); };
@@ -549,7 +618,10 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                                  observe_lasso);
         return;
     }
-    if (task.mode.value == Mode::pdr && ids.size() > 1) {
+    if (resident && operation == EngineRun::solve_primary) {
+        check_resident(*resident->session, request, *system, properties, messages, report);
+        if (messages.failed()) throw std::runtime_error("EBMC reported an error");
+    } else if (task.mode.value == Mode::pdr && ids.size() > 1) {
         // Keep the per-property PDR verdicts available even if a later primary check times out.
         for (const auto& p : properties.properties) {
             if (p.is_assumption() || p.is_disabled()) continue;
@@ -565,12 +637,38 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
 }
 } // namespace
 
+std::shared_ptr<Resident> open_resident(const front::Task& task) {
+    register_language(new_verilog_language);
+    format_hooks();
+    auto cmd = command_line(task);
+    CertificationNotes messages(cmd, "Crisp");
+    messages.set_verbosity(messaget::M_WARNING);
+    resident_open_optionst options;
+    for (const auto& file : task.files) options.files.push_back(file.value.string());
+    for (const auto& dir : task.includes) options.include_paths.push_back(dir.value.string());
+    for (const auto& item : task.defines)
+        options.defines.push_back(item.value.name + (item.value.value ? "=" + *item.value.value : ""));
+    options.top = task.top->value;
+    options.undriven = cmd.get_value("undriven");
+    options.systemverilog = true;
+    options.allow_constant_oob_read = cmd.isset("allow-constant-oob-read");
+    // The undriven nets of a local check are not reported; they only stop an undriven error task.
+    options.undriven_reporter = [&](const auto& undriven) {
+        if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
+    };
+    options.undriven_overrides = overrides(task);
+    options.prepare = [&](transition_systemt& system) {
+        if (task.reset) Verilog(cmd, messages).apply_reset(task, system);
+    };
+    return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages))});
+}
+
 bool run_engine(const front::Task& task, const std::filesystem::path& scratch, Reporter reporter,
                 EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled,
-                const ObligationInputs& obligation) {
+                const ObligationInputs& obligation, Resident* resident, const std::vector<std::string>& inject) {
     try {
         if (operation == EngineRun::lower) lower_for_veval(task, scratch, reporter);
-        else solve(task, scratch, reporter, operation, deadline, skip, compiled, obligation);
+        else solve(task, scratch, reporter, operation, deadline, skip, compiled, obligation, resident, inject);
         return true;
     } catch (const UndrivenError&) {
         return false;
