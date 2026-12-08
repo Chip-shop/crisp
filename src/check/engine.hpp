@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -31,11 +32,20 @@ struct ObligationInputs {
     std::string for_each;            // EngineRun::instances: the instance PATTERN, relative to the top
 };
 
+// Spec 52: an EBMC session holding the elaborated design of a veval local
+// check (its files, top, reset and undriven policy), opened once for the
+// local checks that share them. Throws if the session cannot open.
+struct Resident;
+std::shared_ptr<Resident> open_resident(const front::Task&);
+
 // Returns false when the task's undriven policy rejects the design. A solve
-// run leaves out the assertions named in skip (veval decided them).
+// run leaves out the assertions named in skip (veval decided them). With a
+// resident session, the task's design comes from the session, and inject
+// holds module items (clamps) for its top.
 bool run_engine(const front::Task&, const std::filesystem::path& scratch, Reporter, EngineRun, Deadline,
                 const std::set<std::string>& skip = {}, const std::filesystem::path& compiled = {},
-                const ObligationInputs& obligation = {});
+                const ObligationInputs& obligation = {}, Resident* resident = nullptr,
+                const std::vector<std::string>& inject = {});
 
 // Run a witness search in an interruptible process group. Each
 // reported property number is a confirmed witness in a SAT model.

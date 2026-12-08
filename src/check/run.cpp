@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <functional>
@@ -27,6 +28,9 @@
 #include <string_view>
 #include <system_error>
 
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/prctl.h>
@@ -134,20 +138,29 @@ void set_memory_limit(std::uint64_t mib) {
     }
 }
 
+void redirect_diagnostics(const fs::path& scratch) {
+    if (!std::freopen((scratch / "diagnostics.log").c_str(), "w", stderr) || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
+        throw os_error("redirect EBMC diagnostics");
+}
+
+// A worker's own process group, solver directory, diagnostics and limits.
+void enter_worker(const front::Task& task, const fs::path& scratch, const fs::path& tmp) {
+#ifndef __APPLE__
+    if (::setpgid(0, 0) < 0) throw os_error("isolate task process");
+#endif
+    enter_solver_tmp(tmp);
+    redirect_diagnostics(scratch);
+    const struct rlimit no_core{0, 0};
+    if (::setrlimit(RLIMIT_CORE, &no_core) < 0) throw os_error("disable task core dumps");
+    if (task.ram_mib) set_memory_limit(task.ram_mib->value);
+}
+
 [[noreturn]] void worker(const front::Task& task, const fs::path& scratch, const fs::path& tmp, Reporter reporter,
                          EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled,
                          const ObligationInputs& obligation) {
     int status = 2;
     try {
-#ifndef __APPLE__
-        if (::setpgid(0, 0) < 0) throw os_error("isolate task process");
-#endif
-        enter_solver_tmp(tmp);
-        if (!std::freopen((scratch / "diagnostics.log").c_str(), "w", stderr) || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
-            throw os_error("redirect EBMC diagnostics");
-        const struct rlimit no_core{0, 0};
-        if (::setrlimit(RLIMIT_CORE, &no_core) < 0) throw os_error("disable task core dumps");
-        if (task.ram_mib) set_memory_limit(task.ram_mib->value);
+        enter_worker(task, scratch, tmp);
         if (run_engine(task, scratch, reporter, operation, deadline, skip, compiled, obligation)) status = 0;
     } catch (const std::bad_alloc&) {
         std::fputs("EBMC exhausted available memory\n", stderr);
@@ -188,6 +201,188 @@ veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scrat
     pipe.drain(events);
     if (!wait.error.empty()) throw std::runtime_error(wait.error);
     return wait;
+}
+
+// Spec 52: veval local checks on a resident EBMC session, one child per
+// hardware key (the files, top and reset of a check). The child answers each
+// request on the event pipe and ends the answer with resident-done, or with
+// resident-fallback when the session cannot answer it exactly; that check
+// then runs on the per-check path, and the next one opens a new session.
+// CRISP_RESIDENT=off keeps every check on the per-check path (A/B tests).
+bool resident_allowed(const front::Task& local) {
+    const char* setting = std::getenv("CRISP_RESIDENT");
+    const auto mode = local.mode.value;
+    return !(setting && std::string_view(setting) == "off") && local.frontend.value == front::Frontend::native &&
+           (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
+}
+
+[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter, Deadline deadline) {
+    std::shared_ptr<Resident> session;
+    try {
+        session = open_resident(task);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "resident session: %s\n", error.what());
+    } catch (...) {
+    }
+    FILE* in = ::fdopen(requests, "r");
+    char* line = nullptr;
+    std::size_t size = 0;
+    while (in && ::getline(&line, &size, in) > 0) {
+        std::istringstream request(line);
+        int operation = 0;
+        std::string dir, property, item;
+        std::vector<std::string> inject;
+        request >> operation >> std::quoted(dir) >> std::quoted(property);
+        while (request >> std::quoted(item)) inject.push_back(item);
+        bool answered = false;
+        try {
+            if (session) {
+                // A per-check worker's solver directory. It stays until the task's scratch
+                // is removed: a live solver of the session outlives the request.
+                auto tmp = fs::absolute(fs::path(dir) / "tmp.XXXXXX").string();
+                if (!::mkdtemp(tmp.data())) throw os_error("create solver directory");
+                enter_solver_tmp(tmp);
+                redirect_diagnostics(dir);
+                auto local = task;
+                local.properties = {{property, task.properties.front().source}};
+                answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, {}, {},
+                                      session.get(), inject);
+            }
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "resident session: %s\n", error.what());
+        } catch (...) {
+        }
+        reporter.send(0, answered ? "resident-done" : "resident-fallback");
+        if (!answered) break; // a failed session is not trusted again
+    }
+    std::fflush(nullptr);
+    ::_exit(0);
+}
+
+class ResidentChild {
+public:
+    enum class Outcome { answered, timed_out, fallback };
+    ResidentChild() = default;
+    ResidentChild(const ResidentChild&) = delete;
+    ResidentChild& operator=(const ResidentChild&) = delete;
+    ~ResidentChild() { close(); }
+
+    Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
+                EngineRun operation, const std::vector<std::string>& inject) {
+        auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
+                                      (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
+        for (const auto& file : task.files) key += "\n" + file.value.string();
+        if (pid_ > 0 && key != key_) close();
+        if (pid_ <= 0) start(task, dir, deadline);
+        key_ = key;
+        std::ostringstream line;
+        line << static_cast<int>(operation) << ' ' << std::quoted(dir.string()) << ' '
+             << std::quoted(task.properties.front().value);
+        for (const auto& item : inject) line << ' ' << std::quoted(item);
+        line << '\n';
+        const auto text = line.str();
+        // The child may still be opening the session. Backpressure must not block the deadline wait.
+        if (::send(requests_, text.data(), text.size(), MSG_NOSIGNAL | MSG_DONTWAIT) !=
+            static_cast<ssize_t>(text.size())) {
+            close();
+            return Outcome::fallback;
+        }
+        for (bool exited = false;;) {
+            pipe_->drain(buffer_);
+            for (const auto* mark : {"0 resident-done \"\"\n", "0 resident-fallback \"\"\n"}) {
+                const auto at = buffer_.rfind(mark, 0) == 0 ? 0 : buffer_.find(std::string("\n") + mark);
+                if (at == std::string::npos) continue;
+                const auto end = at == 0 ? 0 : at + 1;
+                events = buffer_.substr(0, end);
+                buffer_.erase(0, end + std::strlen(mark));
+                if (std::string_view(mark).find("done") != std::string_view::npos) return Outcome::answered;
+                close();
+                return Outcome::fallback;
+            }
+            if (exited) { // the child died without an answer, e.g. out of memory
+                close();
+                return Outcome::fallback;
+            }
+            if (Clock::now() >= deadline) {
+                events = buffer_;
+                close();
+                return Outcome::timed_out;
+            }
+            siginfo_t info{};
+            exited = ::waitid(P_PID, pid_, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == pid_;
+            pollfd ready{pipe_->fd[0], POLLIN, 0};
+            if (!exited) ::poll(&ready, 1, 50);
+        }
+    }
+
+    void close() {
+        if (pid_ > 0) {
+            ::kill(-pid_, SIGKILL);
+            ::kill(pid_, SIGKILL);
+            int status;
+            while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
+        }
+        pid_ = -1;
+        if (requests_ >= 0) ::close(requests_);
+        requests_ = -1;
+        pipe_.reset();
+        tmp_.reset();
+        buffer_.clear();
+        key_.clear();
+    }
+
+private:
+    void start(const front::Task& task, const fs::path& dir, Deadline deadline) {
+        tmp_.emplace(dir, "resident.XXXXXX");
+        pipe_.emplace();
+        int pair[2];
+        if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0) throw os_error("create resident request socket");
+        requests_ = pair[0];
+        std::string error;
+        for (int* fd : {&pipe_->fd[0], &pipe_->fd[1], &pair[0], &pair[1]})
+            if (!veval::util::moveAboveStandardDescriptors(*fd, error, "resident channel")) throw std::runtime_error(error);
+        requests_ = pair[0];
+        if (::fcntl(pipe_->fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure resident pipe");
+        std::cout.flush();
+        std::cerr.flush();
+        pid_ = veval::util::forkProofContext();
+        if (pid_ < 0) throw os_error("start resident EBMC");
+        if (pid_ == 0) {
+            ::close(pair[0]);
+            pipe_->close_end(0);
+            try {
+                enter_worker(task, dir, tmp_->path);
+            } catch (...) {
+                ::_exit(2);
+            }
+            serve_resident(task, pair[1], {pipe_->fd[1]}, deadline);
+        }
+        ::setpgid(pid_, pid_);
+        ::close(pair[1]);
+        pipe_->close_end(1);
+    }
+
+    std::string key_, buffer_;
+    pid_t pid_ = -1;
+    int requests_ = -1;
+    std::optional<Pipe> pipe_;
+    std::optional<Scratch> tmp_;
+};
+
+// A veval local check: on the resident session where it can answer exactly,
+// otherwise as today, with local (its clamps in a copy of the product).
+veval::util::GroupWait local_check(ResidentChild& resident, const front::Task& shared, const front::Task& local,
+                                   const std::vector<std::string>& inject, const fs::path& dir, Deadline deadline,
+                                   std::string& events, EngineRun operation) {
+    if (resident_allowed(local)) {
+        veval::util::GroupWait wait;
+        const auto outcome = resident.run(shared, dir, deadline, events, operation, inject);
+        if (outcome == ResidentChild::Outcome::answered) return wait;
+        wait.timedOut = outcome == ResidentChild::Outcome::timed_out;
+        if (wait.timedOut) return wait;
+        events.clear();
+    }
+    return run_worker(local, dir, deadline, events, operation);
 }
 
 void check_options(const front::Task& task) {
@@ -698,7 +893,8 @@ std::string last_diagnostic(const fs::path& file) {
 }
 
 struct LocalVacuity {
-    front::Task task;
+    front::Task task, shared; // the per-check and the resident form (local_check)
+    std::vector<std::string> inject;
     fs::path directory;
 };
 
@@ -707,6 +903,7 @@ struct VevalResult {
     std::set<std::string> decided; // conclusive local verdicts
     std::map<std::string, LocalVacuity> vacuity;
     bool failed = false, timed_out = false;
+    std::shared_ptr<ResidentChild> resident = std::make_shared<ResidentChild>();
 };
 
 struct LocalPremises {
@@ -828,6 +1025,10 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         const auto dir = scratch / "veval" / ("check" + std::to_string(checks++));
         fs::create_directories(dir);
         auto product = job.product;
+        std::vector<std::string> inject; // the clamps as module items of the wrapper
+        for (std::size_t i = 0; i < clamps.size(); ++i)
+            inject.push_back("crisp_clamp_" + std::to_string(i) + ": assume property (@(posedge " + job.clock + ") " +
+                             clamps[i] + ");");
         if (!clamps.empty()) {
             // A copy of the product with the clamps as assumptions, before the wrapper's endmodule.
             std::ifstream in(job.product);
@@ -836,9 +1037,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
             auto body = text.str();
             const auto end = body.rfind("endmodule");
             std::string assumptions;
-            for (std::size_t i = 0; i < clamps.size(); ++i)
-                assumptions += "  crisp_clamp_" + std::to_string(i) + ": assume property (@(posedge " + job.clock + ") " +
-                               clamps[i] + ");\n";
+            for (const auto& item : inject) assumptions += "  " + item + "\n";
             body.insert(end == std::string::npos ? body.size() : end, assumptions);
             product = dir / job.product.filename();
             std::ofstream(product) << body;
@@ -853,8 +1052,11 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         local.properties = {{job.wrapper + "." + job.label, task.veval.source}};
         local.smart = {front::ToolUse::off, {}};
         local.veval = {front::ToolUse::off, {}};
+        auto shared = local;
+        shared.files.back().value = job.product;
         std::string local_events;
-        const auto wait = run_worker(local, dir, deadline, local_events, EngineRun::solve_primary);
+        const auto wait = local_check(*result.resident, shared, local, inject, dir, deadline, local_events,
+                                      EngineRun::solve_primary);
         const auto checked = read_events(local_events);
         std::string status = "error", detail = "EBMC returned no result";
         if (checked.properties.size() == 1 && checked.properties.front().status != "pending") {
@@ -898,7 +1100,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         if (const auto found = decided.find(job.property); found != decided.end()) {
             progress.record("local", found->second, job.instance);
             if (checked.properties.front().has_antecedent)
-                result.vacuity.emplace(job.property, LocalVacuity{std::move(local), dir});
+                result.vacuity.emplace(job.property, LocalVacuity{std::move(local), std::move(shared), inject, dir});
             else progress.record("final", found->second);
         } else {
             progress.record("local", {job.property, status, detail}, job.instance);
@@ -936,7 +1138,8 @@ void finish_local_vacuity(VevalResult& result, Deadline deadline, TaskProgress& 
             try {
                 const auto directory = job.directory / "vacuity";
                 fs::create_directories(directory);
-                run_worker(job.task, directory, deadline, events, EngineRun::vacuity);
+                local_check(*result.resident, job.shared, job.task, job.inject, directory, deadline, events,
+                            EngineRun::vacuity);
             } catch (const std::exception& error) {
                 std::cerr << "crisp: warning: vacuity query failed for " << line.name << ": " << error.what() << '\n';
             }
@@ -1531,6 +1734,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             return;
         }
     }
+    local.resident->close(); // the whole-design check needs the memory
     const auto wait = [&] {
         if (task.smart.value == front::ToolUse::on) {
             // SMART also consumes reset and runs checks. Validate before starting it.

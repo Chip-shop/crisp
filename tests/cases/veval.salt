@@ -23,6 +23,7 @@ no_reset
 unconnected
 aliases
 aliases_no_reset
+resident
 
 [files]
 assumed: veval-assumed.sv
@@ -49,6 +50,7 @@ no_reset: veval-reset.sv
 unconnected: veval-unreset.sv
 aliases: veval-reset.sv
 aliases_no_reset: veval-reset.sv
+resident: veval-resident.sv
 
 [design]
 assumed: top assumed_top
@@ -84,6 +86,7 @@ unconnected: reset rst high
 aliases: top alias_top
 aliases_no_reset: top alias_top
 aliases: reset board_rst high
+resident: top resident_top
 
 [options]
 veval only
