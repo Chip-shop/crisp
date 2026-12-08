@@ -140,11 +140,11 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
     write(input, files + "[options]\nveval only\nmode bmc\nlevel word\ndepth 5\nproperties top.*\n");
     require(ready(input).at(0).veval.value == ToolUse::only, "veval only takes mode, level, depth and properties");
 
-    // rtl-mode (spec 23): strict unless written; a task's own setting wins.
+    // rtl-mode defaults to relaxed; a task's own setting wins.
     write(input, tasks + files);
     pair = ready(input);
-    require(pair.size() == 2 && pair[0].rtl_mode.value == RtlMode::strict && !pair[0].rtl_mode.source,
-            "rtl-mode defaults to strict");
+    require(pair.size() == 2 && pair[0].rtl_mode.value == RtlMode::relaxed && !pair[0].rtl_mode.source,
+            "rtl-mode defaults to relaxed");
     write(input, tasks + "[options]\nrtl-mode relaxed\ntask1: rtl-mode strict\n" + files);
     pair = ready(input);
     require(pair.size() == 2 && pair[0].rtl_mode.value == RtlMode::strict &&

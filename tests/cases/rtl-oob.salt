@@ -19,6 +19,7 @@ relaxed_veval: top oob
 [options]
 mode bmc
 depth 3
+strict: rtl-mode strict
 relaxed: rtl-mode relaxed
 relaxed_veval: rtl-mode relaxed
 relaxed_veval: veval on

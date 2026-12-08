@@ -25,6 +25,9 @@ legal: top legal
 mode bmc
 depth 3
 initial: rtl-mode strict
-before_relaxed: rtl-mode relaxed
+before: rtl-mode strict
+enum: rtl-mode strict
+fatal: rtl-mode strict
+legal: rtl-mode strict
 enum_relaxed: rtl-mode relaxed
 initial_relaxed: rtl-mode relaxed

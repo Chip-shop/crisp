@@ -36,10 +36,10 @@ triggered) is reported separately in the output and does not change the exit sta
 
 ## RTL checks (`rtl-mode`)
 
-With the default `frontend native`, `rtl-mode strict` checks the design with slang first. `make`
-(or `make slang` alone) places the executable at `src/components/slang/build/bin/slang`. Set
-`CRISP_SLANG` to use a different executable or select `rtl-mode relaxed` in
-`[options]` to skip the check.
+`rtl-mode relaxed` is the default. With `frontend native`, Crisp proceeds directly
+to verification. Add `rtl-mode strict` to `[options]` to check the design with
+slang first. `make` (or `make slang` alone) builds slang at
+`src/components/slang/build/bin/slang`. Set `CRISP_SLANG` to use a different executable.
 
 ## Optional components and tests
 

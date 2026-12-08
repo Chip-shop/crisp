@@ -12,7 +12,7 @@ if ! command -v ltl2tgba >/dev/null; then
     echo "tests/cases/run.sh: ltl2tgba not found in PATH; install Spot or add its bin directory to PATH" >&2
     exit 1
 fi
-# rtl-mode strict, the default, runs slang before EBMC (spec 23); the tests need it.
+# Explicit rtl-mode strict runs slang before EBMC (spec 23); the tests need it.
 slang=${CRISP_SLANG:-$root/src/components/slang/build/bin/slang}
 if [[ ! -x $slang ]]; then
     echo "tests/cases/run.sh: slang not found at $slang; run 'make' (or 'make slang') or set CRISP_SLANG" >&2
@@ -601,8 +601,8 @@ rejected_rtl() {
     fi
     has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 }
-rejected_rtl before 2 "rtl-before.sv:3:30: error: identifier 'q' used before its declaration"
-rejected_rtl enum 4 'rtl-enum.sv:3:39: error: expression width of 4 does not exactly match declared enum type width of 3'
+rejected_rtl before 28 "rtl-before.sv:3:30: error: identifier 'q' used before its declaration"
+rejected_rtl enum 29 'rtl-enum.sv:3:39: error: expression width of 4 does not exactly match declared enum type width of 3'
 rejected_rtl initial 27 "rtl-initial.sv:8:30: error: variable 'mem' driven by always_ff procedure cannot be written to"
 for case in 'before use_before_declaration.p_follows' 'enum enum_width.p_known' 'initial initial_and_always_ff.p_written'; do
     read -r task name <<< "$case"
@@ -621,14 +621,14 @@ has 'legal.p_known  passed'
 [[ ! -s err ]]
 # A strict and a relaxed task in one run.
 run 2 rtl-mode before before_relaxed
-has "crisp: $rtl:2: strict RTL check failed (slang)" err
+has "crisp: $rtl:28: strict RTL check failed (slang)" err
 has 'use_before_declaration.p_follows  passed'
 has '2 tasks, 0 proved, 1 passed, 0 refuted, 0 unknown'
-# Without slang, strict tasks stop and relaxed tasks run.
+# Without slang, explicit strict stops and an omitted rtl-mode still runs.
 status=0
 CRISP_SLANG="$work/no-slang" timeout 11 "$root/build/crisp" "$rtl" legal before_relaxed >out 2>err || status=$?
 [[ $status == 2 ]]
-has "crisp: $rtl:9: rtl-mode strict: slang not found at $work/no-slang. Run 'make' (or 'make slang') or set CRISP_SLANG" err
+has "crisp: $rtl:31: rtl-mode strict: slang not found at $work/no-slang. Run 'make' (or 'make slang') or set CRISP_SLANG" err
 [[ $(wc -l < err) == 1 ]]
 has 'use_before_declaration.p_follows  passed'
 has '2 tasks, 0 proved, 1 passed, 0 refuted, 0 unknown'
@@ -645,7 +645,7 @@ no_verdict() {
     has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 }
 run 2 rtl-oob strict
-[[ $(head -n 1 err) == "crisp: $oob:2: strict RTL check failed (slang); write rtl-mode relaxed to skip it" ]]
+[[ $(head -n 1 err) == "crisp: $oob:22: strict RTL check failed (slang); write rtl-mode relaxed to skip it" ]]
 has "rtl-oob.sv:4:22: error: cannot select range of [3:1] from 'logic[2:0]' [-Wrange-oob]" err
 no_verdict strict
 printf '#!/bin/sh\nexit 0\n' > accept-slang
@@ -653,7 +653,7 @@ chmod +x accept-slang
 status=0
 CRISP_SLANG="$work/accept-slang" timeout 11 "$root/build/crisp" "$oob" strict >out 2>err || status=$?
 [[ $status == 2 ]]
-[[ $(head -n 1 err) == "crisp: $oob:2: constant out-of-range read (EBMC range-oob); write rtl-mode relaxed to read the extra bits as x" ]]
+[[ $(head -n 1 err) == "crisp: $oob:22: constant out-of-range read (EBMC range-oob); write rtl-mode relaxed to read the extra bits as x" ]]
 has 'range-oob: constant packed read [3:1] is outside declared range [2:0]' err
 no_verdict strict
 run 1 rtl-oob relaxed
