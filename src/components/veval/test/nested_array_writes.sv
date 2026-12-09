@@ -24,3 +24,8 @@ module out_of_bounds_bit(input logic clk, input logic b);
   logic [3:0] mem [0:3];
   always_ff @(posedge clk) mem[5][1] <= b;
 endmodule
+
+module dynamic_vector_bit(input logic clk, input logic [2:0] c, input logic b);
+  logic [3:0] mem [0:3];
+  always_ff @(posedge clk) mem[1][c] <= b;
+endmodule

@@ -26,7 +26,7 @@ if(BUILD_TESTING)
     add_executable(veval_nested_array_writes_test test/NestedArrayWrites.cpp)
     target_link_libraries(veval_nested_array_writes_test PRIVATE veval_frontend)
     foreach(top IN ITEMS dynamic_word_bit dynamic_row_column fixed_column
-                         combinational_bit out_of_bounds_bit)
+                         combinational_bit out_of_bounds_bit dynamic_vector_bit)
         add_test(NAME veval.array_write.${top} COMMAND veval_nested_array_writes_test
             "${top}" "${CMAKE_CURRENT_SOURCE_DIR}/test/nested_array_writes.sv")
     endforeach()
