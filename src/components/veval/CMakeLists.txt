@@ -50,6 +50,12 @@ if(BUILD_TESTING)
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/test/AggregatePortProduct.cmake")
     endif()
     if(EXISTS "${veval_test_ebmc}")
+        add_test(NAME veval.select_ranges_product
+            COMMAND "${CMAKE_COMMAND}" "-DVEVAL=$<TARGET_FILE:veval>"
+                "-DEBMC=${veval_test_ebmc}" "-DDESIGN=${CMAKE_CURRENT_SOURCE_DIR}/test/select_ranges.sv"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/test/SelectRangesProduct.cmake")
+    endif()
+    if(EXISTS "${veval_test_ebmc}")
         add_test(NAME veval.aggregate_function_product
             COMMAND "${CMAKE_COMMAND}" "-DVEVAL=$<TARGET_FILE:veval>"
                 "-DEBMC=${veval_test_ebmc}" "-DDESIGN=${CMAKE_CURRENT_SOURCE_DIR}/test/aggregate_function.sv"

@@ -60,16 +60,19 @@ exprt prepareTypedPrint(exprt expression) {
     }
     // Decode before cast rendering introduces printer-only explicit casts.
     const auto element = staticArrayElement(expression);
-    // A variable index into an unpacked array declared descending or with an
-    // offset: the lowered index is zero-based, the printed select is read
+    // A select into an unpacked array declared descending or with an offset,
+    // or into a packed array with an offset: the lowered index is zero-based
+    // (from the low bound of a packed array), the printed select is read
     // against the declared range. `md[i]' over md[3:0] printed as
-    // `md[2'b00 + 2'b00 - 2'b01 - i]', another element.
+    // `md[2'b00 + 2'b00 - 2'b01 - i]', another element. Vector ports are
+    // declared [W-1:0], so bit positions already read as declared.
     std::optional<exprt> declaredIndex;
     if (!element && expression.id() == ID_index && expression.operands().size() == 2 &&
         expression.operands()[0].type().id() == ID_array) {
         const auto& array = to_verilog_array_type(expression.operands()[0].type());
         // [0:N-1] (and `[N]') already reads zero-based; leave it as it was.
-        if (array.is_unpacked() && (array.offset() != 0 || !array.increasing())) {
+        const bool reversed = array.is_unpacked() && !array.increasing();
+        if (array.offset() != 0 || reversed) {
             // The lowered index wraps at its own width (`2'b00 - 2'b01 - i');
             // a size cast keeps that before it meets the integer arithmetic.
             exprt lowered = expression.operands()[1];
@@ -79,9 +82,9 @@ exprt prepareTypedPrint(exprt expression) {
                     lowered, unsignedbv_typet{to_bitvector_type(lowered.type()).get_width()}};
             const mp_integer offset = array.offset();
             const mp_integer last = offset + array.size_int() - 1;
-            declaredIndex = array.increasing()
-                ? static_cast<exprt>(plus_exprt{from_integer(offset, integer_typet{}), lowered})
-                : static_cast<exprt>(minus_exprt{from_integer(last, integer_typet{}), lowered});
+            declaredIndex = reversed
+                ? static_cast<exprt>(minus_exprt{from_integer(last, integer_typet{}), lowered})
+                : static_cast<exprt>(plus_exprt{from_integer(offset, integer_typet{}), lowered});
         }
     }
     for (auto& operand : expression.operands())
