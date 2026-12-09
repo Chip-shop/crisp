@@ -173,8 +173,9 @@ exprt bare(exprt expr, const std::string& instanceDisplay,
         return expr;
     }
     for (auto& op : expr.operands()) op = bare(std::move(op), instanceDisplay, ns);
-    // Internal objects retain declared ranges; cast selects to a zero-based vector
-    // to avoid applying their declared offset twice in the Verilog printer.
+    // Internal objects, and elements or members of aggregate ports, retain
+    // declared ranges (only plain vector ports are declared [W-1:0]); cast
+    // selects to a zero-based vector so the printed bit position reads as one.
     if ((expr.id() == ID_extractbit || expr.id() == ID_extractbits) &&
         !expr.operands().empty()) {
         exprt* source = &expr.operands()[0];
@@ -186,7 +187,8 @@ exprt bare(exprt expr, const std::string& instanceDisplay,
         while ((root->id() == ID_index || root->id() == ID_member) && !root->operands().empty())
             root = &root->operands()[0];
         if (root->id() == ID_symbol &&
-            id2string(to_symbol_expr(*root).get_identifier()).compare(0, 6, "u_dut.") == 0 &&
+            (root != source ||
+             id2string(to_symbol_expr(*root).get_identifier()).compare(0, 6, "u_dut.") == 0) &&
             can_cast_type<bitvector_typet>(type) &&
             ((!offset.empty() && offset != "0") || type.get_bool(ID_C_increasing))) {
             const auto width = to_bitvector_type(type).get_width();

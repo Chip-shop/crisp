@@ -13,7 +13,7 @@ if(NOT result EQUAL 0 OR NOT EXISTS "${product}")
 endif()
 file(READ "${product}" source)
 foreach(text IN ITEMS "words[4:2]" "logic [0:0] flags[0:1]" "logic [1:0] [3:0]" "aggregate_result_t result"
-                      "aggregate_pkg::state_t state" "aggregate_pkg::enable_t enable" "words[3][1'b1]" "result.data"
+                      "aggregate_pkg::state_t state" "aggregate_pkg::enable_t enable" "words[3][2'b01]" "result.data"
                       "reads_elements_and_fields: assert property" "reads_enum: assert property")
     string(FIND "${source}" "${text}" found)
     if(found LESS 0)
