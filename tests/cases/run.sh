@@ -276,6 +276,13 @@ has 'crisp: warning: [hold] undriven undriven_value.en at ' err
 has 'crisp: error: [reject] undriven undriven_value.en at ' err
 [[ $(grep -c '^crisp: warning: \[hold\] undriven ' err) == 2 ]]
 [[ $(grep -c '^crisp: error: \[reject\] undriven ' err) == 2 ]]
+# A Yosys (* allconst *) binder is universal; as an undriven net or a port, p_max was refuted.
+for case in 'net 12' 'first_port 3' 'later_port 7'; do
+    read -r task line <<< "$case"
+    run 2 allconst "$task"
+    has "allconst.sv line $line: unsupported (* allconst *) on b: universal quantification is not supported" err
+    has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
+done
 
 run 0 undriven-temporal hold
 has 'undriven_temporal.p_stable  proved'
@@ -575,6 +582,22 @@ for cleanup_mode in normal timeout killed; do
 done
 [[ -f $TMPDIR/keep && -f crisp-out/level-word_factor/tmp/smt2_dec_problem_keep ]]
 
+# Under 'ram 512M' the solver gets at most 256 MiB. A mapping that large
+# cannot fit alongside the interpreter, regardless of Python's usual size.
+# The failed mapping is an unknown. With the inherited 512 MiB, run Yices.
+mkdir -p ram-total
+cat > ram-total/yices-smt2 <<'SOLVER'
+#!/usr/bin/env bash
+exec python3 -c 'import mmap, os, sys; m = mmap.mmap(-1, 256 << 20); os.execv(os.environ["RAM_TOTAL_YICES"], ["yices-smt2"] + sys.argv[1:])' "$@"
+SOLVER
+chmod +x ram-total/yices-smt2
+# Under bmc and under k-induction (the base), the out of memory is neither passed, proved
+# nor 'k-induction inconclusive', and the antecedent vacuity stays unchecked.
+for task in ram_total ram_kind; do
+    RAM_TOTAL_YICES=$(command -v yices-smt2) PATH="$work/ram-total:$PATH" run 3 level-word $task
+    [[ $(grep -c '^  ram_word\.p_[a-z]*  unknown  .* s  EBMC: INCONCLUSIVE: out of memory  unchecked$' out) == 2 ]]
+done
+
 # The SMT2 Boolean store fix makes the word and auto paths agree.
 for level in word auto; do
     run 1 yices-unsupported "bool_$level"
@@ -601,7 +624,7 @@ mkdir -p no-yices
 status=0
 timeout 11 env PATH="$work/no-yices" "$root/build/crisp" "$root/tests/cases/level-word.salt" ram_word >out 2>err || status=$?
 [[ $status == 2 ]]
-has "crisp: $root/tests/cases/level-word.salt:26: [options] level word: yices-smt2 not found in PATH; install yices or add its directory to PATH" err
+has "crisp: $root/tests/cases/level-word.salt:32: [options] level word: yices-smt2 not found in PATH; install yices or add its directory to PATH" err
 [[ $(wc -l < err) == 1 ]]
 has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 # Spec 23: rtl-mode strict runs slang first; its errors stop the task, relaxed skips it.

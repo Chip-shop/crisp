@@ -85,7 +85,7 @@ public:
     // The tag of PROPERTY's latest certification INCONCLUSIVE, if any.
     std::optional<std::string> reason(const irep_idt& property) const {
         const auto found = tags_.find(id2string(property));
-        if (found == tags_.end()) return {};
+        if (found == tags_.end()) return shared_out_of_memory_ ? std::optional<std::string>("out of memory") : std::nullopt;
         return found->second;
     }
     // EBMC reported an error, e.g. an SMT2 query out of memory (spec 52: a resident answer is then not used).
@@ -106,6 +106,13 @@ private:
         if (level == messaget::M_ERROR) failed_ = true;
         static constexpr std::string_view marker = ": witness-certification: inconclusive reason=";
         if (level != messaget::M_STATUS) return;
+        // EBMC's shared BMC solve (bmc.cpp, e.g. the k-induction base) names no property.
+        if (message == "solver ran out of memory") shared_out_of_memory_ = true;
+        static constexpr std::string_view memory = ": solver ran out of memory";
+        if (message.size() > memory.size() && message.compare(message.size() - memory.size(), memory.size(), memory) == 0) {
+            tags_[message.substr(0, message.size() - memory.size())] = "out of memory";
+            return;
+        }
         const auto at = message.find(marker);
         if (at == std::string::npos || at == 0) return;
         const auto tag = message.substr(at + marker.size());
@@ -114,7 +121,7 @@ private:
     }
 
     std::map<std::string, std::string> tags_;
-    bool failed_ = false;
+    bool failed_ = false, shared_out_of_memory_ = false;
 };
 
 // EBMC lowers this assumption through Spot's ltl2tgba (instrument_buechi):
@@ -602,7 +609,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         } else {
             std::string reason;
             if (p.is_proved_with_bound()) reason = "no counterexample through depth " + std::to_string(p.bound);
-            else if (task.mode.value == Mode::kind && p.is_inconclusive())
+            else if (task.mode.value == Mode::kind && p.is_inconclusive() && messages.reason(p.name) != "out of memory")
                 reason = "k-induction inconclusive at depth " + std::to_string(task.depth->value);
             else {
                 reason = "EBMC: " + p.status_as_string();

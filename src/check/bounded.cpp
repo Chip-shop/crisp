@@ -6,6 +6,7 @@
 #include <ebmc/netlist.h>
 #include <ebmc/property_checker.h>
 #include <ebmc/ebmc_solver_factory.h>
+#include <ebmc/solver_child_limit.h>
 #include <solvers/sat/satcheck.h>
 #include <trans-netlist/unwind_netlist.h>
 #include <trans-word-level/lasso.h>
@@ -69,11 +70,15 @@ void word_checks(const cmdlinet& cmd, const transition_systemt& system, ebmc_pro
             exprt::operandst violations;
             for (const auto p : batch)
                 for (const auto& handle : p->timeframe_handles) violations.push_back(not_exprt{handle});
-            const auto result = solver(disjunction(violations));
+            const auto result = (solver_child_limitt{}, solver(disjunction(violations)));
             if (result != decision_proceduret::resultt::D_SATISFIABLE) {
+                const bool memory = solver_out_of_memory(solver);
                 for (auto p : batch) {
                     if (result == decision_proceduret::resultt::D_UNSATISFIABLE) p->proved_with_bound(bound);
-                    else p->failure("BMC solver error");
+                    else if (memory) {
+                        messaget(messages).status() << p->name << ": solver ran out of memory" << messaget::eom;
+                        p->inconclusive();
+                    } else p->failure("BMC solver error");
                     if (!write_traces) resolved(*p);
                 }
                 break;
