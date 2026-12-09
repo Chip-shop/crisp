@@ -557,6 +557,8 @@ exprt verilog_synthesist::synth_lhs_expr(exprt expr)
     auto &select = to_verilog_bit_select_expr(expr);
     select.src() = synth_lhs_expr(select.src());
     select.index() = synth_expr(select.index(), symbol_statet::CURRENT);
+    if(select.src().type().id() != ID_array)
+      return verilog_lower_bit_select_lvalue(std::move(expr));
     auto lowered = verilog_lowering_node(expr);
     if(select.src().type().id() == ID_array &&
        to_verilog_array_type(select.src().type()).is_unpacked() &&
