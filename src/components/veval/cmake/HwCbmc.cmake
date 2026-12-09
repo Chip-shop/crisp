@@ -16,11 +16,14 @@ set(frontend_sources
     temporal-logic/ltl_to_buechi.cpp
     temporal-logic/normalize_property.cpp
     temporal-logic/rewrite_sva_sequence.cpp
+    temporal-logic/sva_sequence_match.cpp
+    temporal-logic/sva_to_ltl.cpp
     temporal-logic/temporal_logic.cpp
     temporal-logic/trivial_sva.cpp
     trans-word-level/show_module_hierarchy.cpp
     verilog/aval_bval_encoding.cpp
     verilog/convert_literals.cpp
+    verilog/cutpoints.cpp
     verilog/expr2verilog.cpp
     verilog/flex_interface.cpp
     verilog/sva_expr.cpp

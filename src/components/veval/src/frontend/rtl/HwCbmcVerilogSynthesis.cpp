@@ -39,6 +39,7 @@ static transt verilog_synthesis_indexed(
 #include <ebmc/ebmc_error.h>
 
 #include <verilog/aval_bval_encoding.h>
+#include <verilog/verilog_bits.h>
 #include "util/verilog/ExpressionPrinter.h"
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_expr.h>
@@ -558,7 +559,20 @@ exprt verilog_synthesist::synth_lhs_expr(exprt expr)
     select.src() = synth_lhs_expr(select.src());
     select.index() = synth_expr(select.index(), symbol_statet::CURRENT);
     if(select.src().type().id() != ID_array)
-      return verilog_lower_bit_select_lvalue(std::move(expr));
+    {
+      // The position mapping narrows the index; guard the write with the
+      // original index, as for unpacked arrays (out of range: no write).
+      auto index = select.index();
+      if(is_aval_bval(index.type()))
+        index = typecast_exprt{aval(index), aval_bval_underlying(index.type())};
+      const auto offset = to_verilog_vector_type(select.src().type()).offset();
+      const auto in_range = index_in_range(
+        index, offset, offset + verilog_bits(select.src().type()) - 1);
+      auto lhs = verilog_lower_bit_select_lvalue(std::move(expr));
+      if(in_range.has_value())
+        lhs.set("#veval_write_in_range", *in_range);
+      return lhs;
+    }
     auto lowered = verilog_lowering_node(expr);
     if(select.src().type().id() == ID_array &&
        to_verilog_array_type(select.src().type()).is_unpacked() &&

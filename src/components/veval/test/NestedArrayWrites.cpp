@@ -92,7 +92,8 @@ void check(const std::string& top, const std::string& file) {
                     if (row == a && top == "dynamic_word_bit") expected = 7;
                     if (row == a && comb) expected = 4;
                     if (row == a && matrix && col == (top == "fixed_column" ? 1u : c)) expected = 10;
-                    // out_of_bounds_bit must preserve every word.
+                    if (row == 1 && top == "dynamic_vector_bit" && c < 4) expected = 5 | 1 << c;
+                    // out_of_bounds_bit, and dynamic_vector_bit at c=5, must preserve every word.
                     word = simplify_expr(std::move(word), ns);
                     if (wordValue(word) != expected)
                         throw std::runtime_error(top + " at a=" + std::to_string(a) +
