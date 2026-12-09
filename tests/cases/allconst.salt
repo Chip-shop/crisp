@@ -1,0 +1,18 @@
+[tasks]
+net
+first_port
+later_port
+
+[files]
+allconst.sv
+
+[design]
+net: define NET
+first_port: define FIRST
+later_port: define LATER
+
+[options]
+mode bmc
+depth 1
+smart off
+veval off

@@ -4,6 +4,7 @@
 
 #include <ebmc/ebmc_error.h>
 #include <ebmc/ebmc_solver_factory.h>
+#include <ebmc/solver_child_limit.h>
 #include <ebmc/instrument_buechi.h>
 #include <ebmc/instrument_past.h>
 #include <ebmc/property_checker.h>
@@ -105,7 +106,7 @@ void find_shallow_matches(cmdlinet smt, const transition_systemt& system, const 
         if (!bmc_supports_property(probe.normalized_expr)) continue;
         const auto obligations = property(probe.normalized_expr, false, messages, frames);
         if (uses_lasso_symbol(obligations)) continue;
-        const auto result = solver(not_exprt{conjunction(obligations)});
+        const auto result = (solver_child_limitt{}, solver(not_exprt{conjunction(obligations)}));
         if (result == decision_proceduret::resultt::D_ERROR)
             throw std::runtime_error("BMC witness solver error");
         if (result == decision_proceduret::resultt::D_SATISFIABLE) hit(probe.number);

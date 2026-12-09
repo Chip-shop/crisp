@@ -116,6 +116,14 @@ SALT
     sed 's/rtl-mode strict/rtl-mode relaxed/' rule.salt > relaxed.salt
     run 0 relaxed.salt
 done
+# A Yosys (* allconst *) binder is universal; goto-vv rejects it as EBMC does.
+for case in 'NET 12' 'FIRST 3' 'LATER 7'; do
+    read -r define line <<< "$case"
+    sed "s#^driver\.sv\$#$root/tests/cases/allconst.sv#; s/^top top\$/top allconst_binder\ndefine $define/" rule.salt > allconst.salt
+    run 2 allconst.salt
+    grep -Fq "allconst.sv:$line:" err
+    grep -Fq 'unsupported (* allconst *) on b: universal quantification is not supported' err
+done
 
 # Use the EBMC gate fixture and compare the same compiler output through
 # Crisp's library path and EBMC's standalone reader.
