@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+"""Run the Spec 55 differential gate inside the shared build scope."""
+import argparse
+import csv
+import difflib
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+
+HERE = Path(__file__).resolve().parent
+NATIVE, SLANG = "ebmc", "slang-strict"
+SHAPE_CLASSES = {"declaration grouping", "SVA wrapper/cast"}
+DECLARATION_FORMS = {"declarator grouping", "native-only raw decl type and scope",
+                     "native-only parameter declaration items"}
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def without_locations(text):
+    """Remove entire #source_location sub-ireps and symbol location lines."""
+    result = []
+    location_indent = None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if location_indent is not None and indent > location_indent:
+            continue
+        location_indent = None
+        if line.lstrip().startswith("* #source_location:"):
+            location_indent = indent
+        elif not line.startswith("  location:"):
+            result.append(line)
+    return "\n".join(result)
+
+
+def read_symbols(text):
+    records = {}
+    _, marker, text = text.partition("\nSymbols:\n")
+    check(marker, "missing symbol table")
+    fields = re.split(r"(?m)^  (\S+)\n(?=    type:  )", text)
+    for name, record in zip(fields[1::2], fields[2::2]):
+        typ, rest = record.split("\n    value: ", 1)
+        value, flags = rest.split("\n  flags:", 1)
+        check(name not in records, f"duplicate symbol: {name}")
+        records[name] = (typ.rstrip("\n"), value.rstrip("\n"), flags.rstrip("\n"))
+    check(records, "empty symbol table")
+    return records
+
+
+def typed_differences(native, slang, hierarchy):
+    excluded = []
+    unselected = []
+    modules = lambda table: {
+        name for name, (typ, _, _) in table.items()
+        if typ.splitlines()[0] == "    type:  module"
+    }
+    check(modules(native) == modules(slang), "typed module record sets differ")
+    _, root, tree = hierarchy.partition("\n$root:\n")
+    check(root, "missing native module hierarchy")
+    selected = {
+        line.split()[0] for line in tree.splitlines() if line.startswith("  ")
+    }
+    check(selected, "empty native module hierarchy")
+    for name, (typ, _, _) in native.copy().items():
+        if name.startswith("Verilog::") and name.endswith("$source") and (
+            typ.splitlines()[0] == "    type:  module_source"
+            and re.search(r"(?m)^ +\* module_source: verilog_module$", typ)
+        ):
+            paired = name.removesuffix("$source")
+            if paired in native:
+                check(paired in modules(native), f"nonmodule source pair: {name}")
+                excluded.append(name)
+            else:
+                check(paired.removeprefix("Verilog::") not in selected,
+                      f"unpaired selected parser source record: {name}")
+                unselected.append(name)
+            del native[name]
+    print(f"Excluded parser source records ({len(excluded)}): {', '.join(excluded)}")
+    print(f"Excluded unselected definitions ({len(unselected)}): {', '.join(unselected)}")
+    check(not any(name.endswith("$source") or re.search(
+        r"(?m)(^    type:  module_source$|^ +\* module_source:)",
+        typ,
+    ) for name, (typ, _, _) in slang.items()), "parser source record in slang IR")
+    check(native and native.keys() == slang.keys(),
+          f"typed symbol sets differ: {sorted(native.keys() ^ slang.keys())}")
+    properties = []
+    differences = []
+    for name, (typ, value, flags) in native.items():
+        s_type, s_value, s_flags = slang[name]
+        check((typ, flags) == (s_type, s_flags),
+              f"type, flag or annotation difference on {name}:\n"
+              + diff(typ + flags, s_type + s_flags))
+        if value != s_value:
+            check(name in modules(native) and name != "Verilog::$root",
+                  f"opaque symbol value differs on {name}:\n" + diff(value, s_value))
+            check(declaration_shape(value, name, native) == declaration_shape(s_value, name),
+                  f"module-value typed payload or attached annotations differ on {name}:\n"
+                  + diff(value, s_value))
+            differences.append(f"{name}:\n" + diff(value, s_value))
+        if " property " in flags:
+            properties.append(name)
+    return properties, differences
+
+
+def positional_children(text, indent):
+    parts = re.split(rf"(?m)^{indent}\d+: ([^\n]*)$", text)
+    return parts[0], list(zip(parts[1::2], parts[2::2]))
+
+
+def declaration_shape(value, module, native_symbols=None):
+    """Prove that the complete normalized diff belongs to the M0 pin class.
+
+    Declaration groups may split, but their typed declarators (including each
+    annotation at its original attachment) and executable items stay exact.
+    """
+    head, items = positional_children(value, "      ")
+    entries = [head]
+    for kind, body in items:
+        if kind in ("parameter_decl", "local_parameter_decl") and native_symbols is not None:
+            # Native retains source parameter syntax after elaboration. Only
+            # these pure declarations with already-compared macros may vanish.
+            _, params = positional_children(body, "          ")
+            check(params and not re.search(r"(?m)^ +\* #", body),
+                  "unexpected annotated parameter declaration")
+            for tag, param in params:
+                name = re.search(r"(?m)^              \* base_name: ([^\n]*)$", param)
+                check(tag == "parameter" and name, "not a pure parameter declaration")
+                full = f"Verilog::$root.{module.removeprefix('Verilog::')}.{name[1]}"
+                record = native_symbols.get(full)
+                check(record and " macro " in record[2], f"unpaired evaluated parameter: {full}")
+            continue
+        if kind != "decl":
+            entries.append((kind, body))
+            continue
+
+        header, declarators = positional_children(body, "          ")
+        decl_class = re.search(r"(?m)^          \* class: ([^\n]*)$", header)
+        check(decl_class and declarators, "incomplete typed declaration")
+        raw_type = header.replace(decl_class[0], "", 1).strip("\n")
+        if raw_type:
+            check(
+                native_symbols is not None
+                and raw_type.startswith("          * type:")
+                and not re.search(r"(?m)(^          (?=\S)(?!\* type:)|^ +\* #)", raw_type),
+                "unexpected data or annotation in raw declaration type",
+            )
+        for tag, declarator in declarators:
+            check(tag == "declarator", "unexpected declaration child")
+            if native_symbols is not None:
+                scopes = list(re.finditer(
+                    r"(?m)^              \* scope: [^\n]*(?:\n|$)", declarator,
+                ))
+                check(len(scopes) <= 1, "multiple raw declarator scopes")
+                if scopes:
+                    scope = scopes[0]
+                    tail = declarator[scope.end():]
+                    check(not re.match(r" {15,}\S", tail.lstrip("\n")),
+                          "raw declarator scope has a child")
+                    declarator = declarator[:scope.start()] + tail
+            entries.append(("decl", decl_class[1], declarator.rstrip("\n")))
+    return entries
+
+
+def model_output(text):
+    return re.sub(
+        r"(?m)^(?:EBMC version .*|Converting|Type-checking Verilog::.*)(?:\n|$)",
+        "", without_locations(text),
+    )
+
+
+def result_lines(text):
+    return [line for line in text.splitlines() if line.startswith("[")]
+
+
+def diff(native, slang):
+    return "\n".join(difflib.unified_diff(
+        native.splitlines(), slang.splitlines(), NATIVE, SLANG, lineterm="",
+    ))
+
+
+def variable_map(text):
+    names = {}
+    for name, current in re.findall(
+        r"(?m)^  (Verilog::[^=]+)=(\d+)->[^ ]+ \((?:latch|wire|input)\)$", text
+    ):
+        names.setdefault(2 * (int(current) + 1), []).append(name)
+    return {lit: "/".join(sorted(ids)) for lit, ids in names.items()}
+
+
+def observed_wires(varmap, probes, top):
+    names = {}
+    wanted = {f"Verilog::$root.{top}.{probe}" for probe in probes}
+    for name, value in re.findall(r"(?m)^  (Verilog::[^=]+)=([^-> ]+)", varmap):
+        if name.split("[")[0] not in wanted:
+            continue
+        if value in ("false", "true"):
+            literal = int(value == "true")
+        else:
+            literal = 2 * (int(value.lstrip("!")) + 1) + value.startswith("!")
+        names[name] = literal
+    return names
+
+
+class Aag:
+    def __init__(self, file, varmap, probes, top):
+        lines = iter(file.read_text().splitlines())
+        header = next(lines).split()
+        check(header[0] == "aag", "expected EBMC's ASCII AIGER")
+        values = list(map(int, header[1:])) + [0] * (10 - len(header))
+        self.maximum, i, l, o, a, b, c, j, f = values
+        check(not (j or f), "unexpected justice/fairness in M0 AIGER")
+        self.inputs = [int(next(lines)) for _ in range(i)]
+        self.latches = [tuple(map(int, next(lines).split())) for _ in range(l)]
+        self.ordinary = [int(next(lines)) for _ in range(o)]
+        self.bad = [int(next(lines)) for _ in range(b)]
+        self.constraints = [int(next(lines)) for _ in range(c)]
+        self.gates = [tuple(map(int, next(lines).split())) for _ in range(a)]
+        symbols = {}
+        for line in lines:
+            if line == "c":
+                break
+            key, sep, name = line.partition(" ")
+            if sep:
+                symbols[key] = name
+
+        def named(prefix, signals, fallback=lambda _signal: None):
+            result = {}
+            for index, signal in enumerate(signals):
+                name = symbols.get(f"{prefix}{index}", fallback(signal))
+                check(name and name not in result, f"unnamed or duplicate AIGER {prefix}{index}")
+                result[name] = signal
+            return result
+
+        names = variable_map(varmap)
+        self.states = named("l", self.latches, lambda row: names.get(row[0]))
+        self.outputs = named("o", self.ordinary)
+        for name, literal in observed_wires(varmap, probes, top).items():
+            self.outputs[f"observe:{name}"] = literal
+        self.properties = named("b", self.bad)
+
+        # An unnamed nondeterministic bit erased by a net driver has no HDL
+        # signal to pair. Give it an ordinal only when it cannot reach any
+        # observed output, constraint, or next-state function.
+        gates = {out: (left, right) for out, left, right in self.gates}
+        pending = [
+            *self.outputs.values(), *self.bad, *self.constraints,
+            *(row[1] for row in self.latches),
+        ]
+        reachable = set()
+        while pending:
+            literal = pending.pop() & ~1
+            if literal not in reachable:
+                reachable.add(literal)
+                pending.extend(gates.get(literal, ()))
+        unused = iter(f"$unused-nondet.{i}" for i in range(len(self.inputs)))
+        self.inputs = named(
+            "i", self.inputs,
+            lambda literal: names.get(literal)
+            or (next(unused) if literal not in reachable else None),
+        )
+
+    def resets(self):
+        return {
+            name: (row[2] if len(row) == 3 and row[2] != row[0] else "free"
+                   if len(row) == 3 else 0)
+            for name, row in self.states.items()
+        }
+
+    def equivalent_interface(self, other):
+        for key in ("inputs", "states", "outputs", "properties"):
+            left, right = getattr(self, key), getattr(other, key)
+            check(left.keys() == right.keys(), f"AIGER {key} differ: {left.keys() ^ right.keys()}")
+        check(self.resets() == other.resets(), "AIGER initialization differs")
+        check(len(self.constraints) == len(other.constraints), "AIGER constraint counts differ")
+
+    def save_for_abc(self, file, opened):
+        def ordered(table):
+            return [v for _, v in sorted(table.items())]
+
+        inputs = ordered(self.inputs)
+        latches = ordered(self.states)
+        outputs = ordered(self.outputs) + ordered(self.properties) + self.constraints
+        outputs += [row[0] for row in latches]
+        # Expose constraints and bad signals to ABC, which otherwise may not
+        # compare every AIGER 1.9 section. For free initial states also compare
+        # the open one-step relation for every named current-state value.
+        if opened:
+            inputs += [row[0] for row in latches]
+            outputs += [row[1] for row in latches]
+            latches = []
+        check(outputs, "AIGER comparison would be vacuous")
+        rows = [
+            f"aag {self.maximum} {len(inputs)} {len(latches)} {len(outputs)} {len(self.gates)}",
+            *map(str, inputs),
+            *(" ".join(map(str, row)) for row in latches),
+            *map(str, outputs),
+            *(" ".join(map(str, row)) for row in self.gates),
+            *(f"i{i} in{i}" for i in range(len(inputs))),
+            *(f"o{i} out{i}" for i in range(len(outputs))),
+        ]
+        file.write_text("\n".join(rows) + "\n")
+
+    def replay(self, identifier, trace, vcd):
+        states = trace.get("states", [])
+        if trace.get("loop_start") is not None:
+            states = vcd_states(vcd, int(trace["loop_start"]))
+        check(identifier in self.properties and states, f"incomplete trace: {identifier}")
+
+        def bits(name, values):
+            match = re.fullmatch(r"(.+?)\[(\d+)\]", name)
+            signal, index = (match[1], int(match[2])) if match else (name, 0)
+            if "/" in name:
+                # An unnamed AIGER nondeterministic input may have several
+                # equal wire aliases in the native netlist variable map.
+                return bits(name.split("/", 1)[0], values)
+            value = values.get(signal, "")
+            if value in ("", "0", "1", "true", "false"):
+                return int(value in ("1", "true"))
+            if re.fullmatch(r"-?\d+", value):
+                return (int(value) >> index) & 1
+            m = re.fullmatch(r"\d+'s?[bB]([01_]+)", value)
+            check(m, f"unsupported witness value {signal}={value!r}")
+            return (int(m[1].replace("_", ""), 2) >> index) & 1
+
+        following = None
+        snapshots = []
+        seen_bad = False
+        for state in states:
+            values = {signal["identifier"]: signal.get("value", "") for signal in state}
+            env = {0: 0, **{lit: bits(name, values) for name, lit in self.inputs.items()}}
+            for name, row in self.states.items():
+                current = bits(name, values)
+                expected = self.resets()[name] if following is None else following[name]
+                check(expected == "free" or expected == current, f"witness state mismatch on {name}")
+                env[row[0]] = current
+            snapshots.append(dict(env))
+
+            def value(lit):
+                plain = lit & ~1
+                if plain not in env:
+                    left, right = gates[plain]
+                    env[plain] = value(left) & value(right)
+                return env[plain] ^ (lit & 1)
+
+            gates = {out: (left, right) for out, left, right in self.gates}
+            check(all(value(c) for c in self.constraints), "witness violates a model constraint")
+            seen_bad |= bool(value(self.properties[identifier]))
+            following = {name: value(row[1]) for name, row in self.states.items()}
+        if trace.get("loop_start") is not None:
+            loop = int(trace["loop_start"])
+            check(loop < len(snapshots) - 1, "witness loop is incomplete")
+            check(all(snapshots[-1][row[0]] == snapshots[loop][row[0]]
+                      for row in self.states.values()), "witness loop does not close")
+        check(seen_bad, f"witness does not refute {identifier}")
+
+
+def vcd_states(path, loop):
+    """Read the full lasso, since EBMC JSON stops at the first bad frame."""
+    scopes = []
+    codes = {}
+    values = {}
+    states = []
+    time = None
+    end = None
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        if fields[0] == "$scope":
+            scopes.append(fields[2])
+        elif fields[0] == "$upscope":
+            scopes.pop()
+        elif fields[0] == "$var":
+            _, _, _, code, name, *_ = fields
+            prefix = scopes[1:] if scopes and scopes[0] == "$root" else scopes
+            codes[code] = "Verilog::$root." + ".".join([*prefix, name])
+        elif fields[:3] == ["$comment", "witness", "loop"]:
+            check(int(fields[3]) == loop, "JSON and VCD loop start differ")
+            end = int(fields[5])
+        elif fields[0].startswith("#"):
+            if time is not None:
+                states.append(list(values.values()))
+            time = int(fields[0][1:])
+            check(time == len(states), "missing VCD witness frame")
+        elif time is not None:
+            if line[0] == "b":
+                bits, code = fields
+                binary = bits[1:].lower().replace("x", "0").replace("z", "0")
+                value = f"{len(binary)}'b{binary}"
+            else:
+                value, code = line[0], line[1:]
+            if code in codes:
+                values[code] = {"identifier": codes[code], "value": value if value not in ("x", "z") else ""}
+    if time is not None:
+        states.append(list(values.values()))
+    check(end == len(states) - 1, "VCD does not contain the full witness loop")
+    return states
+
+
+def compare_aiger(native, slang, run, out, abc, aigtoaig):
+    native.equivalent_interface(slang)
+    pairs = ["cec"] if not native.states else ["dsec", "cec"]
+    for engine in pairs:
+        files = []
+        for mode, model in ((NATIVE, native), (SLANG, slang)):
+            ascii_file = out / f"{mode}.{engine}.aag"
+            binary_file = ascii_file.with_suffix(".aig")
+            model.save_for_abc(ascii_file, opened=engine == "cec")
+            run([aigtoaig, ascii_file, binary_file], f"{mode}.{engine}.convert")
+            files.append(binary_file.name)
+        proof = run([abc, "-c", f"{engine} {files[0]} {files[1]}"], engine, cwd=out)
+        check(re.search(
+            r"(?im)^(?:Networks are (?:sequentially )?equivalent|Networks are equivalent)",
+            proof.stdout,
+        ), f"ABC {engine} did not report equivalence")
+
+
+def btor_miter(left, right, destination):
+    """Compare named BTOR2 observations with shared inputs and current state."""
+    nodes = []
+    shared = {}
+
+    def emit(*tokens):
+        nodes.append(" ".join(map(str, (len(nodes) + 1, *tokens))))
+        return len(nodes)
+
+    def translate(path):
+        refs = {}
+        named = {}
+        observations = {}
+        constraints = []
+
+        def ref(text):
+            old = int(text)
+            return refs[abs(old)] * (1 if old > 0 else -1)
+
+        for line in path.read_text().splitlines():
+            fields = line.partition(";")[0].split()
+            if not fields:
+                continue
+            number, kind, *args = fields
+            if kind == "sort":
+                sort = (kind, *args) if args[0] == "bitvec" else (
+                    kind, "array", ref(args[1]), ref(args[2])
+                )
+                if sort not in shared:
+                    shared[sort] = emit(*sort)
+                node = shared[sort]
+            elif kind in ("state", "input"):
+                check(len(args) == 2, f"unnamed BTOR2 {kind}")
+                name = args[1]
+                key = (kind, ref(args[0]), name)
+                check(name not in named, f"duplicate BTOR2 symbol {name}")
+                if key not in shared:
+                    shared[key] = emit("input", key[1], f"shared_{len(shared)}")
+                node = shared[key]
+                named[name] = key
+            elif kind == "constraint":
+                constraints.append(ref(args[0]))
+                continue
+            elif kind in ("init", "next", "bad", "output"):
+                if kind in ("init", "next"):
+                    target = ref(args[1])
+                    key, term, sort = (kind, target), ref(args[2]), ref(args[0])
+                else:
+                    check(len(args) == 2, f"unnamed BTOR2 {kind}")
+                    key, term, sort = (kind, args[1]), ref(args[0]), None
+                check(key not in observations, f"duplicate BTOR2 observation {key}")
+                observations[key] = (term, sort)
+                continue
+            else:
+                raw = {
+                    "const": 1, "constd": 1, "consth": 1,
+                    "slice": 2, "uext": 1, "sext": 1,
+                }.get(kind, 0)
+                vals = [ref(token) for token in (args[:-raw] if raw else args)]
+                node = emit(kind, *vals, *(args[-raw:] if raw else []))
+            refs[int(number)] = node
+        return named, observations, constraints
+
+    bool_sort = emit("sort", "bitvec", 1)
+    shared["sort", "bitvec", "1"] = bool_sort
+    native, native_obs, native_constraints = translate(left)
+    slang, slang_obs, slang_constraints = translate(right)
+    check(native == slang, "BTOR2 input or state interface differs")
+    check(native_obs and native_obs.keys() == slang_obs.keys(),
+          "empty or differing BTOR2 observation sets")
+
+    def conjunction(terms):
+        result = emit("one", bool_sort)
+        for term in terms:
+            result = emit("and", bool_sort, result, term)
+        return result
+
+    native_obs["constraint", 0] = conjunction(native_constraints), None
+    slang_obs["constraint", 0] = conjunction(slang_constraints), None
+    for key, (left_term, left_sort) in native_obs.items():
+        right_term, right_sort = slang_obs[key]
+        check(left_sort == right_sort, f"BTOR2 sort mismatch: {key}")
+        different = emit("neq", bool_sort, left_term, right_term)
+        emit("bad", different)
+    destination.write_text("\n".join(nodes) + "\n")
+
+
+def digest(file):
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def row_gate(row, options, root):
+    out = options.out / row["case"]
+    out.mkdir(exist_ok=True)
+    elf_sha = digest(options.ebmc)
+
+    def run(cmd, tag, ok=(0,), cwd=root):
+        cmd = list(map(str, cmd))
+        check(digest(options.ebmc) == elf_sha, "EBMC ELF changed during the gate")
+        with (out / "commands.log").open("a") as stream:
+            stream.write(f"{elf_sha} {shlex.join(cmd)}\n")
+        result = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=120)
+        (out / f"{tag}.stdout").write_text(result.stdout)
+        (out / f"{tag}.stderr").write_text(result.stderr)
+        check(result.returncode in ok,
+              f"{tag} exited {result.returncode}: {result.stderr.strip()}")
+        return result
+
+    if row.get("origin_commit") or row.get("control_source"):
+        sources = options.out / "inputs"
+        sources.mkdir(exist_ok=True)
+        staged = sources / Path(row["sources"]).name
+        if row.get("control_source"):
+            staged.write_text(row["control_source"])
+        else:
+            source = subprocess.run(
+                ["git", "show", f"{row['origin_commit']}:{row['origin_path']}"],
+                cwd=root, capture_output=True, check=True,
+            )
+            staged.write_bytes(source.stdout)
+            if row.get("source_diff"):
+                patched = subprocess.run(
+                    ["patch", "--batch", "--forward", "--fuzz=0", staged],
+                    text=True, input=row["source_diff"], capture_output=True,
+                )
+                check(patched.returncode == 0, f"could not stage {staged.name}: {patched.stdout}")
+        check(digest(staged) == row["staged_sha256"], f"staging hash mismatch: {staged.name}")
+        row = {**row, "sources": shlex.quote(str(staged))}
+
+    design = [row["top"]] if row["top"] else []
+    design = ["--top", *design] if design else design
+    for path in shlex.split(row["sources"]):
+        if path.startswith("crisp:"):
+            design.append(options.crisp / path.removeprefix("crisp:"))
+        else:
+            design.append(root / path)
+    design += shlex.split(row["args"])
+
+    def ebmc(mode, stage, *flags, ok=(0,)):
+        return run([options.ebmc, "--frontend", mode, *design, *flags],
+                   f"{mode}.{stage}", ok=ok)
+
+    def verdicts(mode, stage, *args, empty=False):
+        report = out / f"{mode}.{stage}.json"
+        result = ebmc(mode, stage, *args, "--json-result", report,
+                      "--vcd", out / f"{mode}.{stage}", ok=(0, 6, 10) if empty else (0, 10))
+        if report.exists():
+            values = json.loads(report.read_text())["properties"]
+        else:
+            check(empty and "no properties" in (result.stdout + result.stderr).lower(),
+                  "missing property verdict report")
+            values = []
+        check(len(values) == len({value["identifier"] for value in values}),
+              "duplicate property identifier in verdicts")
+        return result, {value["identifier"]: value for value in values}
+
+    if row["mode"] == "fallback":
+        native, n_props = verdicts(NATIVE, "bmc", "--bound", "20")
+        relaxed, s_props = verdicts("slang", "bmc", "--bound", "20")
+        warning = "not supported; using --frontend ebmc for this design"
+        check(relaxed.stderr.count(warning) == 1 and warning not in relaxed.stdout,
+              "expected exactly one fallback warning on stderr")
+        check(native.returncode == relaxed.returncode and n_props == s_props
+              and result_lines(native.stdout) == result_lines(relaxed.stdout), "fallback parity failure")
+        return "fallback", False
+
+    frontend = SLANG
+    native_dump = ebmc(NATIVE, "symbols", "--show-symbol-table")
+    slang_dump = ebmc(SLANG, "symbols", "--show-symbol-table", ok=(0, 2))
+    if slang_dump.returncode != 0:
+        diagnostics = slang_dump.stderr
+        approved = row["pedantic_diagnostic"]
+        check(approved and approved in diagnostics, "strict elaboration failure")
+        frontend = "slang"
+        slang_dump = ebmc(frontend, "symbols-permissive", "--show-symbol-table")
+    for dump in (native_dump, slang_dump):
+        check("using --frontend ebmc for this design" not in dump.stderr + dump.stdout,
+              "unexpected whole-design fallback")
+    properties, value_differences = typed_differences(
+        read_symbols(without_locations(native_dump.stdout)),
+        read_symbols(without_locations(slang_dump.stdout)),
+        ebmc(NATIVE, "hierarchy", "--show-module-hierarchy").stdout,
+    )
+    for switch in ("--show-rtl", "--show-properties"):
+        native = model_output(ebmc(NATIVE, switch[2:], switch).stdout)
+        slang = model_output(ebmc(frontend, switch[2:], switch).stdout)
+        check(native == slang, f"{switch} differs:\n" + diff(native, slang))
+
+    shape_diff = "\n".join(value_differences)
+    (out / "shapes.diff").write_text(shape_diff)
+    fingerprint = hashlib.sha256(shape_diff.encode()).hexdigest()
+    pin = row.get("shape_sha256")
+    classes = set(filter(None, row.get("shape_classes", "").split(";")))
+    subforms = set(filter(None, row.get("shape_subforms", "").split(";")))
+
+    aiger = {}
+    exported = {}
+    for mode in (NATIVE, frontend):
+        model = out / f"{mode}.aag"
+        result = ebmc(mode, "aiger", "--aiger", "--outfile", model, ok=(0, 2, 6, 10))
+        if result.returncode == 0:
+            varmap = ebmc(mode, "varmap", "--show-varmap").stdout
+            aiger[mode] = Aag(model, varmap, row.get("probes", "").split(","), row["top"])
+        else:
+            check("AIGER: unsupported" in result.stdout + result.stderr,
+                  "unexpected AIGER export failure")
+        exported[mode] = result.returncode
+    if len(aiger) == 2:
+        compare_aiger(aiger[NATIVE], aiger[frontend], run, out, options.abc, options.aigtoaig)
+    else:
+        print(f"AIGER export unavailable: {exported}; checking BTOR2 miter at depth 20")
+        models = []
+        for mode in (NATIVE, frontend):
+            model = out / f"{mode}.btor2"
+            ebmc(mode, "btor2", "--btor2", "--outfile", model)
+            models.append(model)
+        product = out / "miter.btor2"
+        btor_miter(*models, product)
+        report = out / "btor-miter.json"
+        run([options.ebmc, product, "--bound", "20", "--json-result", report],
+            "btor-miter")
+        results = json.loads(report.read_text())["properties"]
+        check(results and all(p["status"] == "PROVED up to bound 20" for p in results),
+              "BTOR2 miter did not prove every observation through depth 20")
+
+    engines = [("bmc", ["--bound", "20"]), ("kind", ["--k-induction", "--bound", "20"])]
+    if len(aiger) == 2:
+        engines.append(("pdr", ["--new-ic3"]))
+    for backend, flags in engines:
+        verdict = []
+        witnesses = {}
+        for mode in (NATIVE, frontend):
+            result, props = verdicts(mode, backend, *flags, empty=not properties)
+            check(sorted(props) == sorted(properties), f"{backend} property set changed")
+            verdict.append((
+                result.returncode, {p: r["status"] for p, r in props.items()},
+                result_lines(result.stdout),
+            ))
+            witnesses[mode] = props
+        check(verdict[0] == verdict[1], f"verdict diff: {backend}: {verdict}")
+        for mode, props in witnesses.items():
+            for identifier, details in props.items():
+                if details["status"].startswith("REFUTED"):
+                    check(mode in aiger, "BTOR2 witness replay not available")
+                    name = identifier.removeprefix("Verilog::$root.")
+                    vcd = out / f"{mode}.{backend}.{name}_counterexample.vcd"
+                    aiger[mode].replay(identifier, details.get("trace", {}), vcd)
+    if shape_diff:
+        check(pin == fingerprint and classes and classes <= SHAPE_CLASSES
+              and row.get("shape_reason")
+              and row.get("shape_reviewer") == "crisp-engineer-sol6-high"
+              and ("declaration grouping" not in classes
+                   or (subforms and subforms <= DECLARATION_FORMS)),
+              f"unreviewed module shape fingerprint {fingerprint}")
+        check(len(aiger) == 2, "a pinned module shape requires ABC equivalence")
+    else:
+        check(not pin, "stale module shape allowance")
+    return ("strict" if frontend == SLANG else "pedantic", bool(shape_diff))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ebmc", type=Path, required=True)
+    parser.add_argument("--ebmc-repo", type=Path, required=True)
+    parser.add_argument("--crisp", type=Path, default=HERE.parents[1])
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--abc", default="yosys-abc")
+    parser.add_argument("--aigtoaig", default="aigtoaig")
+    parser.add_argument("--manifest", type=Path, default=HERE / "corpus.tsv")
+    options = parser.parse_args()
+    options.ebmc = options.ebmc.resolve()
+    options.crisp = options.crisp.resolve()
+    options.out = options.out.resolve()
+    options.out.mkdir(parents=True, exist_ok=False)
+    lines = [line for line in options.manifest.read_text().splitlines(keepends=True)
+             if line.strip() and not line.startswith("#")]
+    rows = csv.DictReader(lines, delimiter="\t", quoting=csv.QUOTE_NONE)
+    escape = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
+    results = {}
+    pinned = 0
+    for row in rows:
+        for field in ("control_source", "source_diff"):
+            row[field] = re.sub(r"\\([nrt\\])", lambda m: escape[m[1]], row.get(field) or "")
+        print(row["case"], flush=True)
+        try:
+            status, allowlisted = row_gate(row, options, options.ebmc_repo.resolve())
+            pinned += allowlisted
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            status = "failed"
+            print(f"{row['case']}: {error}", flush=True)
+            if "verdict diff:" in str(error):
+                print("Stopping on a verdict difference.", flush=True)
+                return 1
+        results[status] = results.get(status, 0) + 1
+    print("status\tcount")
+    for status, count in sorted({**results, "allowlisted_rows": pinned}.items()):
+        print(f"{status}\t{count}")
+    return 1 if not results or "failed" in results else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
