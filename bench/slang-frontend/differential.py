@@ -207,7 +207,7 @@ def observed_wires(varmap, probes, top):
 
 
 class Aag:
-    def __init__(self, file, varmap, probes, top):
+    def __init__(self, file, varmap, probes, top, identical_export=False):
         lines = iter(file.read_text().splitlines())
         header = next(lines).split()
         check(header[0] == "aag", "expected EBMC's ASCII AIGER")
@@ -231,7 +231,9 @@ class Aag:
         def named(prefix, signals, fallback=lambda _signal: None):
             result = {}
             for index, signal in enumerate(signals):
-                name = symbols.get(f"{prefix}{index}", fallback(signal))
+                name = symbols.get(f"{prefix}{index}")
+                if name is None:
+                    name = fallback(signal)
                 check(name and name not in result, f"unnamed or duplicate AIGER {prefix}{index}")
                 result[name] = signal
             return result
@@ -258,11 +260,21 @@ class Aag:
                 reachable.add(literal)
                 pending.extend(gates.get(literal, ()))
         unused = iter(f"$unused-nondet.{i}" for i in range(len(self.inputs)))
-        self.inputs = named(
-            "i", self.inputs,
-            lambda literal: names.get(literal)
-            or (next(unused) if literal not in reachable else None),
-        )
+        self.identical_pairings = 0
+
+        def input_label(literal):
+            if literal in names:
+                return names[literal]
+            if literal not in reachable:
+                return next(unused)
+            # Byte identity fixes both the function and the literal order.
+            # Never guess a pairing between different AIGER exports.
+            if identical_export:
+                self.identical_pairings += 1
+                return f"$identical-aiger-input.{literal}"
+            return None
+
+        self.inputs = named("i", self.inputs, input_label)
 
     def resets(self):
         return {
@@ -584,7 +596,8 @@ def row_gate(row, options, root):
               "expected exactly one fallback warning on stderr")
         check(native.returncode == relaxed.returncode and n_props == s_props
               and result_lines(native.stdout) == result_lines(relaxed.stdout), "fallback parity failure")
-        return "fallback", False
+        print("Identical-export input pairings: 0")
+        return "fallback", False, 0
 
     frontend = SLANG
     native_dump = ebmc(NATIVE, "symbols", "--show-symbol-table")
@@ -616,19 +629,28 @@ def row_gate(row, options, root):
     subforms = set(filter(None, row.get("shape_subforms", "").split(";")))
 
     aiger = {}
+    identical_pairings = 0
+    inputs = {}
     exported = {}
     for mode in (NATIVE, frontend):
         model = out / f"{mode}.aag"
         result = ebmc(mode, "aiger", "--aiger", "--outfile", model, ok=(0, 2, 6, 10))
         if result.returncode == 0:
             varmap = ebmc(mode, "varmap", "--show-varmap").stdout
-            aiger[mode] = Aag(model, varmap, row.get("probes", "").split(","), row["top"])
+            inputs[mode] = model, varmap
         else:
             check("AIGER: unsupported" in result.stdout + result.stderr,
                   "unexpected AIGER export failure")
         exported[mode] = result.returncode
-    if len(aiger) == 2:
+    if len(inputs) == 2:
+        identical = inputs[NATIVE][0].read_bytes() == inputs[frontend][0].read_bytes()
+        for mode, (model, varmap) in inputs.items():
+            aiger[mode] = Aag(
+                model, varmap, row.get("probes", "").split(","), row["top"],
+                identical_export=identical,
+            )
         compare_aiger(aiger[NATIVE], aiger[frontend], run, out, options.abc, options.aigtoaig)
+        identical_pairings = aiger[NATIVE].identical_pairings
     else:
         print(f"AIGER export unavailable: {exported}; checking BTOR2 miter at depth 20")
         models = []
@@ -645,6 +667,7 @@ def row_gate(row, options, root):
         check(results and all(p["status"] == "PROVED up to bound 20" for p in results),
               "BTOR2 miter did not prove every observation through depth 20")
 
+    print(f"Identical-export input pairings: {identical_pairings}")
     engines = [("bmc", ["--bound", "20"]), ("kind", ["--k-induction", "--bound", "20"])]
     if len(aiger) == 2:
         engines.append(("pdr", ["--new-ic3"]))
@@ -677,7 +700,7 @@ def row_gate(row, options, root):
         check(len(aiger) == 2, "a pinned module shape requires ABC equivalence")
     else:
         check(not pin, "stale module shape allowance")
-    return ("strict" if frontend == SLANG else "pedantic", bool(shape_diff))
+    return ("strict" if frontend == SLANG else "pedantic", bool(shape_diff), identical_pairings)
 
 
 def main():
@@ -700,13 +723,15 @@ def main():
     escape = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
     results = {}
     pinned = 0
+    paired = 0
     for row in rows:
         for field in ("control_source", "source_diff"):
             row[field] = re.sub(r"\\([nrt\\])", lambda m: escape[m[1]], row.get(field) or "")
         print(row["case"], flush=True)
         try:
-            status, allowlisted = row_gate(row, options, options.ebmc_repo.resolve())
+            status, allowlisted, pairings = row_gate(row, options, options.ebmc_repo.resolve())
             pinned += allowlisted
+            paired += pairings
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             status = "failed"
             print(f"{row['case']}: {error}", flush=True)
@@ -715,7 +740,8 @@ def main():
                 return 1
         results[status] = results.get(status, 0) + 1
     print("status\tcount")
-    for status, count in sorted({**results, "allowlisted_rows": pinned}.items()):
+    for status, count in sorted({**results, "allowlisted_rows": pinned,
+                                 "identical_export_input_pairings": paired}.items()):
         print(f"{status}\t{count}")
     return 1 if not results or "failed" in results else 0
 
