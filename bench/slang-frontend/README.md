@@ -1,7 +1,9 @@
 # Spec 55 M0 differential gate
 
-Use one EBMC executable built with `SLANG=1` and an EBMC Git checkout
-containing the manifest's origin commit. Install Python 3, `patch`,
+Build the reference EBMC executable with `SLANG=1` at
+[`70ddf8ac`][ebmc-revision], the squash merge of EBMC #123.
+The EBMC Git checkout must also contain the manifest's origin commit.
+Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
 
 ```sh
@@ -16,3 +18,5 @@ output directory. Each command records the EBMC executable's SHA-256.
 The gate compares names, flags, attached annotations, RTL, property text,
 circuit equivalence and verdicts, and replays refutation witnesses.
 Only independently reviewed declaration shapes are pinned.
+
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/70ddf8ac57dc5bbf64cd6813b2b140061337145d
