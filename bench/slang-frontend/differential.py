@@ -231,7 +231,9 @@ class Aag:
         def named(prefix, signals, fallback=lambda _signal: None):
             result = {}
             for index, signal in enumerate(signals):
-                name = symbols.get(f"{prefix}{index}", fallback(signal))
+                name = symbols.get(f"{prefix}{index}")
+                if name is None:
+                    name = fallback(signal)
                 check(name and name not in result, f"unnamed or duplicate AIGER {prefix}{index}")
                 result[name] = signal
             return result
