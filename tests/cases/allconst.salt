@@ -2,6 +2,7 @@
 net
 first_port
 later_port
+anyseq
 
 [files]
 allconst.sv
@@ -10,9 +11,12 @@ allconst.sv
 net: define NET
 first_port: define FIRST
 later_port: define LATER
+anyseq: define ANYSEQ
 
 [options]
 mode bmc
 depth 1
 smart off
 veval off
+anyseq: mode kind
+anyseq: undriven const

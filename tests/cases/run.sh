@@ -283,6 +283,9 @@ for case in 'net 12' 'first_port 3' 'later_port 7'; do
     has "allconst.sv line $line: unsupported (* allconst *) on b: universal quantification is not supported" err
     has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 done
+# Before EBMC #120, an (* anyseq *) net under 'undriven const' was constant and p_seq was proved.
+run 1 allconst anyseq
+has 'allconst_binder.p_seq  refuted'
 
 run 0 undriven-temporal hold
 has 'undriven_temporal.p_stable  proved'
