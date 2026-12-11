@@ -81,8 +81,13 @@ def crisp(job, d, mode, depth, level, budget):
 
 def crisp_deepen(job, d, mode, level, deadline):
     depth, last = 1, ('unknown', 'no run', None)
+    steps = Path(tempfile.mkdtemp(prefix='steps-', dir=d))
     while time.monotonic() < deadline - 1:
         v = crisp(job, d, mode, depth, level, deadline - time.monotonic())
+        step = steps / f'depth-{depth}'
+        step.mkdir()
+        for name in ('task.salt', 'crisp.out', 'crisp.err'):
+            shutil.copyfile(d / name, step / name)
         last = (v[0], f'depth {depth}: {v[1]}', v[2])
         if v[0] != 'unknown' or not v[1].startswith(('crisp exit 0;', 'crisp exit 3;')): break
         depth *= 2
