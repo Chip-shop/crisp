@@ -1,8 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`08ac669d`][ebmc-revision], the squash merge of EBMC #125 and the EBMC
-submodule pin. It includes E81.
+[`08ac669d`][ebmc-revision], the squash merge of EBMC #125. It includes E81.
 The EBMC Git checkout must also contain the manifest's origin commit.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
