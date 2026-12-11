@@ -1,9 +1,13 @@
 # Loaded after the fork's src/ebmc/Makefile, so the adapter has precisely
 # the same CP_* flags, irep vocabulary and solver libraries as the engine.
+# -MMD writes this tree's absolute paths into the .d files; rewrite them to
+# $(CRISP_ROOT), so a copied tree depends on its own sources and headers.
+CRISP_DEPS = sed -i 's|$(CRISP_ROOT)/|$$(CRISP_ROOT)/|g' $(@:.o=.d)
 CRISP_ADAPTER := $(addprefix $(CRISP_ROOT)/build/check/,engine.o vacuity.o bounded.o witness.o)
 $(CRISP_ADAPTER): $(CRISP_ROOT)/build/check/%.o: $(CRISP_ROOT)/src/check/%.cpp $(CRISP_ROOT)/src/check/ebmc.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(CP_CXXFLAGS) -I"$(CRISP_ROOT)/src" -c $< -o $@
+	$(CRISP_DEPS)
 
 -include $(CRISP_ADAPTER:.o=.d)
 
@@ -12,6 +16,7 @@ CRISP_LOWER := $(CRISP_ROOT)/build/check/lower.o
 $(CRISP_LOWER): $(CRISP_ROOT)/src/check/lower.cpp $(CRISP_ROOT)/src/check/ebmc.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(filter-out -Werror,$(CP_CXXFLAGS)) -I"$(CRISP_ROOT)/src" -I"$(CRISP_ROOT)/src/components/veval/src" -c $< -o $@
+	$(CRISP_DEPS)
 
 -include $(CRISP_LOWER:.o=.d)
 
@@ -44,6 +49,7 @@ CRISP_VEVAL_OBJECTS := $(patsubst %.cpp,$(CRISP_ROOT)/build/veval/%.o,$(CRISP_VE
 $(CRISP_ROOT)/build/veval/%.o: $(CRISP_VEVAL)/%.cpp $(CRISP_ROOT)/src/check/ebmc.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(filter-out -Werror,$(CP_CXXFLAGS)) -I"$(CRISP_VEVAL)" -c $< -o $@
+	$(CRISP_DEPS)
 
 -include $(CRISP_VEVAL_OBJECTS:.o=.d)
 
@@ -56,6 +62,7 @@ CRISP_WITNESS_TEST := $(CRISP_ROOT)/build/tests/witness.o
 $(CRISP_WITNESS_TEST): $(CRISP_ROOT)/tests/cases/witness.cpp $(CRISP_ROOT)/src/check/ebmc.mk
 	@mkdir -p "$(@D)"
 	$(CXX) $(CP_CXXFLAGS) -I"$(CRISP_ROOT)/src" -c $< -o $@
+	$(CRISP_DEPS)
 
 -include $(CRISP_WITNESS_TEST:.o=.d)
 
