@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`6fd01198`][ebmc-revision]. Keep the manifest's origin commits available
+[`509cb0a6`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -22,7 +22,11 @@ pair with a typed definition or with typed records at every instance of that
 definition. The instance records and per-instance module records must match.
 The empty-port control requires strict rejection, one relaxed warning per input,
 an undriven data input and the same frame-zero refutation as native.
+The mixed-signed generate case is a separate class (b) control pending E97.
+At bound two the native frontend refutes the property and both slang modes
+prove it. Once native also proves it, the row must pass the full strict gate
+before it counts toward strict equality.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/6fd01198a46d69e61e551cf2ce5c032309520343
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/509cb0a6a9179d7ef64b06f27b4b0bd3ea1057bb

@@ -613,6 +613,29 @@ def row_gate(row, options, root):
               "duplicate property identifier in verdicts")
         return result, {value["identifier"]: value for value in values}
 
+    if row["mode"] == "class-b":
+        # E97. Only this input may differ. Once native agrees, run the
+        # complete strict gate below before counting the row as equal.
+        check(row["case"] == "m1-mixed-generate" and row["top"] == "main"
+              and not row["args"] and not row["shape_sha256"]
+              and row["staged_sha256"] ==
+              "c852cca9c3c65abd962d29707677d098837f187f3f1fa975edd911f46e1325a5",
+              "unrecognized class (b) control")
+        proved = (0, ["[main.p] always main.y: PROVED up to bound 2"])
+        refuted = (10, ["[main.p] always main.y: REFUTED"])
+        observations = {}
+        for mode in (NATIVE, SLANG, "slang"):
+            result = ebmc(mode, "mixed-case", "--bound", "2", ok=(0, 10))
+            check("using --frontend ebmc" not in result.stderr + result.stdout,
+                  "unexpected fallback on the mixed generate case")
+            observations[mode] = result.returncode, result_lines(result.stdout)
+        check(observations[NATIVE] in (refuted, proved)
+              and observations[SLANG] == observations["slang"] == proved,
+              f"verdict diff: unexpected mixed generate case results {observations}")
+        if observations[NATIVE] == refuted:
+            print("E97 class (b): native REFUTED, both slang routes PROVED up to bound 2")
+            return "class-b", False, 0
+
     if row["mode"] == "fallback":
         native, n_props = verdicts(NATIVE, "bmc", "--bound", "20")
         relaxed, s_props = verdicts("slang", "bmc", "--bound", "20")
