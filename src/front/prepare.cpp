@@ -144,17 +144,20 @@ void check_options(Task& task) {
     if ((mode == Mode::automatic || mode == Mode::bdd || mode == Mode::pdr) && task.level.value == Level::word)
         conflict(task.mode.source, task.level.source, "mode " + std::string(spelling(mode)) +
                  " conflicts with level word; expected level auto or bit, or mode bmc or kind");
+    // EBMC's --aig dispatches to bounded checking; it has no bit-level k-induction.
+    if (mode == Mode::kind && task.level.value == Level::bit)
+        conflict(task.mode.source, task.level.source,
+                 "mode kind conflicts with level bit; expected level auto or word, or mode bmc or pdr");
     if (task.smart.value == ToolUse::only && task.veval.value == ToolUse::only)
         conflict(task.smart.source, task.veval.source, "smart only and veval only conflict; expected at most one tool set to only");
     // veval only checks each landing with mode, level, depth and properties (spec 25).
     if (task.smart.value == ToolUse::only) {
         const auto& only = task.smart.source;
-        const std::string prefix = "smart only";
-        if (task.mode.source) conflict(only, task.mode.source, prefix + " requires mode to be omitted");
-        if (task.level.source) conflict(only, task.level.source, prefix + " requires level to be omitted");
-        if (task.depth) conflict(only, task.depth->source, prefix + " requires depth to be omitted");
+        if (task.mode.source) conflict(only, task.mode.source, "smart only requires mode to be omitted");
+        if (task.level.source) conflict(only, task.level.source, "smart only requires level to be omitted");
+        if (task.depth) conflict(only, task.depth->source, "smart only requires depth to be omitted");
         if (!task.properties.empty())
-            conflict(only, task.properties.front().source, prefix + " requires properties to be omitted");
+            conflict(only, task.properties.front().source, "smart only requires properties to be omitted");
     }
     const bool has_depth = mode == Mode::bmc || mode == Mode::kind;
     if (task.depth && !has_depth)
@@ -289,6 +292,9 @@ void check_compose(Task& task) {
         if (value == Mode::pdr && task.level.value == Level::word)
             throw Diagnostic{obligation.mode->source->line, "[obligation " + name +
                              "] mode pdr conflicts with the task's level word; expected mode bmc or kind"};
+        if (value == Mode::kind && task.level.value == Level::bit)
+            throw Diagnostic{obligation.mode->source->line, "[obligation " + name +
+                             "] mode kind conflicts with the task's level bit; expected mode bmc or pdr"};
         // Rule 1: the clock and reset stay the chip's. Cut names are relative
         // to the top, or to each instance under for. As in EBMC E47, a pattern
         // is absolute only when its first component is literally the top's

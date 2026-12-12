@@ -148,12 +148,12 @@ Antecedents prepare_antecedents(const transition_systemt& system, const ebmc_pro
 }
 
 property_checker_resultt check(const cmdlinet& cmd, transition_systemt& model, ebmc_propertiest& queries,
-                               front::Mode mode, message_handlert& messages,
+                               const front::Task& task, message_handlert& messages,
                                const witness_lasso_observert& observer = {}) {
+    const auto mode = task.mode.value;
     // A BTOR2 or AIGER model task (spec 50) is solved as EBMC's CLI does, which
     // lowers properties through Spot only with --buechi.
-    const bool model_input = cmd.args.size() == 1 && front::model_file(cmd.args.front());
-    if ((mode == front::Mode::pdr || mode == front::Mode::kind) && !model_input)
+    if ((mode == front::Mode::pdr || mode == front::Mode::kind) && !front::model_task(task))
         instrument_buechi(model, queries, mode == front::Mode::pdr, messages);
     if (cmd.isset("finite-prefix") && (mode == front::Mode::pdr || mode == front::Mode::kind)) {
         // Keep the same temporal assumption lowering that the strict backend
@@ -228,7 +228,7 @@ void check_assertions(const cmdlinet& cmd, const transition_systemt& system, con
                       const witness_lasso_observert& observe_lasso) {
     auto model = fresh_model(system);
     auto queries = batch;
-    auto result = check(cmd, model, queries, task.mode.value, messages, observe_lasso);
+    auto result = check(cmd, model, queries, task, messages, observe_lasso);
     report_assertions(model, queries, result.properties, report);
 }
 
@@ -333,7 +333,7 @@ void check_antecedents(const cmdlinet& cmd, const transition_systemt& system, co
         auxiliary.set("coi-seed", false);
         auxiliary.set("coi");
     }
-    auto exact = check(auxiliary, model, queries, mode, messages);
+    auto exact = check(auxiliary, model, queries, task, messages);
     for (const auto& p : exact.properties)
         if (p.is_assumption() && !p.is_assumed()) throw std::runtime_error(p.status_as_string());
     for (const auto& p : exact.properties) {

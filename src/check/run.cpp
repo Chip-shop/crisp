@@ -337,16 +337,22 @@ private:
         pipe_.emplace();
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0) throw os_error("create resident request socket");
+        try {
+            std::string error;
+            for (int* fd : {&pipe_->fd[0], &pipe_->fd[1], &pair[0], &pair[1]})
+                if (!veval::util::moveAboveStandardDescriptors(*fd, error, "resident channel"))
+                    throw std::runtime_error(error);
+            if (::fcntl(pipe_->fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure resident pipe");
+            std::cout.flush();
+            std::cerr.flush();
+            pid_ = veval::util::forkProofContext();
+            if (pid_ < 0) throw os_error("start resident EBMC");
+        } catch (...) {
+            ::close(pair[0]);
+            ::close(pair[1]);
+            throw;
+        }
         requests_ = pair[0];
-        std::string error;
-        for (int* fd : {&pipe_->fd[0], &pipe_->fd[1], &pair[0], &pair[1]})
-            if (!veval::util::moveAboveStandardDescriptors(*fd, error, "resident channel")) throw std::runtime_error(error);
-        requests_ = pair[0];
-        if (::fcntl(pipe_->fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure resident pipe");
-        std::cout.flush();
-        std::cerr.flush();
-        pid_ = veval::util::forkProofContext();
-        if (pid_ < 0) throw os_error("start resident EBMC");
         if (pid_ == 0) {
             ::close(pair[0]);
             pipe_->close_end(0);
@@ -570,10 +576,10 @@ bool publish_file(const fs::path& from, const fs::path& to, Clock::time_point de
     std::error_code error;
     fs::rename(from, to, error);
     if (!error) return true;
-    if (error != std::errc::cross_device_link) throw fs::filesystem_error("publish VCD", from, to, error);
-    auto staging = (to.parent_path() / ".crisp-vcd.XXXXXX").string();
+    if (error != std::errc::cross_device_link) throw fs::filesystem_error("publish file", from, to, error);
+    auto staging = (to.parent_path() / ".crisp-publish.XXXXXX").string();
     const int fd = ::mkstemp(staging.data());
-    if (fd < 0) throw os_error("create temporary VCD");
+    if (fd < 0) throw os_error("create temporary file");
     ::close(fd);
     try {
         std::ifstream in(from, std::ios::binary);
@@ -1048,7 +1054,6 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         local.reset.reset();
         if (initial_reset) local.reset = front::Setting<front::Reset>{*initial_reset, task.veval.source};
         local.clock.reset();
-        local.params.clear();
         local.properties = {{job.wrapper + "." + job.label, task.veval.source}};
         local.smart = {front::ToolUse::off, {}};
         local.veval = {front::ToolUse::off, {}};
@@ -1377,7 +1382,7 @@ private:
             outcome.status = "proved";
             outcome.detail = o.for_each ? std::to_string(outcome.runs.size()) + " instances" : "";
         } else {
-            outcome.status = failed->status == "error" ? "error" : failed->status;
+            outcome.status = failed->status;
             outcome.detail = (failed->instance.empty() ? "" : failed->instance + ": ") + failed->detail;
         }
         return outcome;
