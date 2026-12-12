@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <utility>
 
 namespace crisp::front {
@@ -325,6 +326,27 @@ bool model_file(const fs::path& path) {
 
 bool model_task(const Task& task) {
     return task.files.size() == 1 && model_file(task.files.front().value);
+}
+
+bool sat_backend(const Task& task) {
+    const auto mode = task.mode.value;
+    if (task.level.value != Level::word || (mode != Mode::bmc && mode != Mode::kind) || !model_task(task)) return false;
+    const auto ext = task.files.front().value.extension();
+    if (ext != ".btor" && ext != ".btor2") return false;
+    std::ifstream in(task.files.front().value);
+    std::set<std::string> arrays;
+    std::map<std::string, std::string> sort_of;
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream words(line.substr(0, line.find(';')));
+        std::string id, op, sort, state, value;
+        if (!(words >> id >> op >> sort)) continue;
+        if (op == "sort" && sort == "array") arrays.insert(id);
+        else if (op == "init" && arrays.count(sort) && words >> state >> value &&
+                 sort_of[value.substr(value[0] == '-')] != sort)
+            return true;
+        else if (op != "sort") sort_of[id] = sort;
+    }
+    return false;
 }
 
 std::string_view spelling(Mode value) { return mode_names[static_cast<std::size_t>(value)]; }

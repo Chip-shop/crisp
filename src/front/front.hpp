@@ -114,6 +114,10 @@ struct FrontError {
 // has exactly one such file, which EBMC reads by its extension as its CLI does.
 bool model_file(const std::filesystem::path&);
 bool model_task(const Task&);
+// Schedule 2.23: CBMC's SMT2 output writes a constant array with a forall, which
+// Yices rejects. A level word bmc or kind task on a BTOR2 model that initializes
+// an array state with an element therefore runs on EBMC's SAT backend (MiniSAT).
+bool sat_backend(const Task&);
 
 using Result = std::variant<std::vector<Task>, FrontError>;
 Result prepare_tasks(const std::filesystem::path& salt_path,

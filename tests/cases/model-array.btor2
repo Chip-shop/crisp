@@ -1,0 +1,17 @@
+; An 8-entry memory of 4-bit words starts all zero, and every step writes 5 at
+; address 3. Reading 5 there is first possible at frame 1. The constant-array
+; init takes EBMC's SAT backend at level word (schedule 2.23).
+1 sort bitvec 1
+2 sort bitvec 3
+3 sort bitvec 4
+4 sort array 2 3
+5 zero 3
+6 state 4 mem
+7 init 4 6 5
+8 constd 2 3
+9 constd 3 5
+10 write 4 6 8 9
+11 next 4 6 10
+12 read 3 6 8
+13 eq 1 12 9
+14 bad 13 read_5
