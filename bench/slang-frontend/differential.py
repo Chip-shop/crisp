@@ -616,7 +616,9 @@ def row_gate(row, options, root):
     if row["mode"] == "class-b":
         # E97. Only this input may differ. Once native agrees, run the
         # complete strict gate below before counting the row as equal.
-        check(row["case"] == "m1-mixed-generate" and row["top"] == "main"
+        check(row["origin_commit"] and not row["control_source"] and not row["source_diff"]
+              and row["origin_path"] == "regression/slang/m1-generate/mixed.sv"
+              and row["case"] == "m1-mixed-generate" and row["top"] == "main"
               and not row["args"] and not row["shape_sha256"]
               and row["staged_sha256"] ==
               "c852cca9c3c65abd962d29707677d098837f187f3f1fa975edd911f46e1325a5",
