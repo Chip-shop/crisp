@@ -613,9 +613,42 @@ def row_gate(row, options, root):
               "duplicate property identifier in verdicts")
         return result, {value["identifier"]: value for value in values}
 
+    if row["mode"] == "class-b":
+        # E97. Only this input may differ. Once native agrees, run the
+        # complete strict gate below before counting the row as equal.
+        check(row["origin_commit"] and not row["control_source"] and not row["source_diff"]
+              and row["origin_path"] == "regression/slang/m1-generate/mixed.sv"
+              and row["case"] == "m1-mixed-generate" and row["top"] == "main"
+              and not row["args"] and not row["shape_sha256"]
+              and row["staged_sha256"] ==
+              "c852cca9c3c65abd962d29707677d098837f187f3f1fa975edd911f46e1325a5",
+              "unrecognized class (b) control")
+        proved = (0, ["[main.p] always main.y: PROVED up to bound 2"])
+        refuted = (10, ["[main.p] always main.y: REFUTED"])
+        observations = {}
+        for mode in (NATIVE, SLANG, "slang"):
+            result = ebmc(mode, "mixed-case", "--bound", "2", ok=(0, 10))
+            check("using --frontend ebmc" not in result.stderr + result.stdout,
+                  "unexpected fallback on the mixed generate case")
+            observations[mode] = result.returncode, result_lines(result.stdout)
+        check(observations[NATIVE] in (refuted, proved)
+              and observations[SLANG] == observations["slang"] == proved,
+              f"verdict diff: unexpected mixed generate case results {observations}")
+        if observations[NATIVE] == refuted:
+            print("E97 class (b): native REFUTED, both slang routes PROVED up to bound 2")
+            return "class-b", False, 0
+
     if row["mode"] == "fallback":
+        if row["case"] == "m1-e98-automatic-local":
+            strict = ebmc(SLANG, "strict-gap", "--bound", "20", ok=(2,))
+            check("slang frontend: automatic local variable not supported" in strict.stderr
+                  and "using --frontend ebmc" not in strict.stderr + strict.stdout,
+                  "expected strict rejection of the automatic local")
         native, n_props = verdicts(NATIVE, "bmc", "--bound", "20")
         relaxed, s_props = verdicts("slang", "bmc", "--bound", "20")
+        if row["case"] == "m1-e98-automatic-local":
+            check("slang frontend: automatic local variable at " in relaxed.stderr,
+                  "wrong fallback reason for the automatic local")
         warning = "not supported; using --frontend ebmc for this design"
         check(relaxed.stderr.count(warning) == 1 and warning not in relaxed.stdout,
               "expected exactly one fallback warning on stderr")
@@ -627,12 +660,20 @@ def row_gate(row, options, root):
     frontend = SLANG
     native_dump = ebmc(NATIVE, "symbols", "--show-symbol-table")
     slang_dump = ebmc(SLANG, "symbols", "--show-symbol-table", ok=(0, 2))
+    approved = row["pedantic_diagnostic"]
+    check(not approved or slang_dump.returncode == 2, "expected strict diagnostic")
     if slang_dump.returncode != 0:
         diagnostics = slang_dump.stderr
-        approved = row["pedantic_diagnostic"]
         check(approved and approved in diagnostics, "strict elaboration failure")
         frontend = "slang"
         slang_dump = ebmc(frontend, "symbols-permissive", "--show-symbol-table")
+        if approved == "-Wunconnected-input-port":
+            ports = re.findall(r"warning: input port '([^']+)' has no connection",
+                               slang_dump.stderr)
+            check(sorted(ports) == ["clk", "d"], "expected one warning per input")
+            for mode in (NATIVE, frontend):
+                report = ebmc(mode, "undriven", "--undriven-report")
+                check("UNDRIVEN\tmain.u.d\t" in report.stdout, "missing free data input")
     for dump in (native_dump, slang_dump):
         check("using --frontend ebmc for this design" not in dump.stderr + dump.stdout,
               "unexpected whole-design fallback")
@@ -705,6 +746,10 @@ def row_gate(row, options, root):
         witnesses = {}
         for mode in (NATIVE, frontend):
             result, props = verdicts(mode, backend, *flags, empty=not properties)
+            if approved == "-Wunconnected-input-port" and backend == "bmc":
+                check("main.u.p: finite bad frame 0 " in result.stdout
+                      and "[main.u.p] always !main.u.d: REFUTED" in result.stdout,
+                      "expected frame-zero refutation on the floating input")
             check(sorted(props) == sorted(properties), f"{backend} property set changed")
             verdict.append((
                 result.returncode, {p: r["status"] for p, r in props.items()},
