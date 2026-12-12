@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`c744d682`][ebmc-revision]. Keep the manifest's origin commits available
+[`39735fc7`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -23,4 +23,4 @@ definition. The instance records and per-instance module records must match.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/c744d68271d1383e042e398493596c50d4bde559
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/39735fc7cc1721acc52b58dcab0baef0e2e87609
