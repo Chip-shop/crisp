@@ -435,6 +435,10 @@ run 3 certification-tags deep_pdr
 has 'tags.deep  unknown'
 has 'EBMC: INCONCLUSIVE: no-full-model-prefix'
 [[ ! -e crisp-out/certification-tags_deep_pdr/tags.deep.vcd ]]
+# The k-induction base finds the same counterexample and certifies it (frame 60).
+run 1 certification-tags deep_kind
+has 'tags.deep  refuted'
+[[ -s crisp-out/certification-tags_deep_kind/tags.deep.vcd ]]
 run 1 terminal-obligation one_allowed_word_bmc
 has 'tail.unreachable  refuted'
 has 'tail.match_trip  passed'
@@ -1225,6 +1229,10 @@ run 1 model aag
 has 'output0  refuted'
 has 'output1  proved'
 has '1 task, 1 proved, 0 passed, 1 refuted, 0 unknown; vacuity: 0 triggered, 0 not triggered, 0 never triggered, 0 unchecked'
+# A constraint that dead-ends after the bad frame does not hide the counterexample.
+run 1 model dead
+has 'reach_3  refuted'
+[[ -s crisp-out/model_dead/reach_3.vcd ]]
 # Only a justice property: EBMC's k-induction stops with its own message (exit 2).
 run 2 model justice
 has 'there is no property suitable for k-induction' err

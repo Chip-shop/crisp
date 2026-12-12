@@ -604,9 +604,10 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         } else {
             std::string reason;
             if (p.is_proved_with_bound()) reason = "no counterexample through depth " + std::to_string(p.bound);
-            else if (task.mode.value == Mode::kind && p.is_inconclusive() && messages.reason(p.name) != "out of memory")
+            else if (task.mode.value == Mode::kind && p.is_inconclusive() && messages.reason(p.name) != "out of memory") {
                 reason = "k-induction inconclusive at depth " + std::to_string(task.depth->value);
-            else {
+                if (const auto why = messages.reason(p.name)) reason += ": " + *why;
+            } else {
                 reason = "EBMC: " + p.status_as_string();
                 // A refutation whose witness EBMC could not certify.
                 if (p.is_inconclusive())
