@@ -14,7 +14,7 @@ CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
 FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
 APP_OBJECTS := build/main.o build/check/run.o $(FRONT_OBJECTS)
 
-.PHONY: crisp ebmc test test-front test-goto-vv test-smart deps smart smart-deps veval slang dist FORCE
+.PHONY: crisp clean ebmc test test-front test-goto-vv test-smart deps smart smart-deps veval slang dist FORCE
 # The default target: Crisp and the slang program that rtl-mode strict runs.
 crisp: build/crisp slang
 
@@ -41,8 +41,13 @@ build/version.h: FORCE
 	pin() { git rev-parse --short=12 HEAD:$$1 2>/dev/null || echo unknown; }; \
 	printf '#define CRISP_VERSION "%s"\n#define CRISP_COMMIT "%s"\n#define CRISP_PINS "EBMC %s\\nMALT %s\\nslang %s\\n"\n' \
 		'$(VERSION)' "$$c" "$$(pin $(HWCBMC))" "$$(pin $(SMART))" "$$(pin $(SLANG))" > $@.new; \
-	cmp -s $@.new $@ || cp $@.new $@
+	if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 FORCE:
+
+# Crisp's own outputs only; submodule builds and the release inputs in build/ stay.
+clean:
+	rm -rf build/crisp build/main.o build/main.d build/version.h build/version.h.new \
+		build/check build/front build/veval build/tests build/dist
 
 build/main.o build/check/run.o: build/version.h
 build/main.o build/check/run.o: CPPFLAGS += -Ibuild

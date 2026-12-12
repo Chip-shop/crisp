@@ -53,6 +53,41 @@ undriven and may appear only once per task. Nets connected through an `inout`
 port cannot be listed. Per-signal policies apply to native Verilog checks
 with SMART and veval off, outside `mode compose`.
 
+### Composed proofs (`mode compose`)
+
+`mode compose` proves the property named by `goal` from obligations, each a
+separate check on the task's design, clock and reset. Write each obligation as
+an `[obligation NAME]` section after `[options]`:
+
+```text
+[options]
+mode compose
+goal top.p_goal
+
+[obligation inv]
+mode kind
+depth 4
+property top.p_inv
+
+[obligation close]
+mode kind
+depth 1
+use inv
+cut u_core.state
+property top.p_goal
+```
+
+Each obligation takes `mode bmc`, `kind` or `pdr`, and exactly one `property`
+by its full name (no wildcards). `depth` defaults to 20 for `bmc` and `kind`.
+`cut NET...` frees the named nets as inputs in every cycle; the clock and
+reset cannot be cut. `use NAME...` assumes the properties of earlier
+obligations. `for PATTERN` repeats the obligation for each matching instance,
+with the property and cuts relative to that instance. The task is `proved`
+only when an obligation proves the goal with `kind` or `pdr` and every
+obligation it depends on through `use` is proved. Otherwise it is `unknown`
+and names the first failing obligation; a refuted obligation never refutes
+the goal. `mode compose` needs `frontend native`, `smart off` and `veval off`.
+
 ## RTL checks (`rtl-mode`)
 
 `rtl-mode relaxed` is the default. With `frontend native`, Crisp proceeds directly
@@ -108,7 +143,8 @@ design. SMART writes its checked assertions to
 `crisp-out/<salt-name>[_<task>]/smart_assertion.sv`. Set `top` explicitly if
 several modules are uninstantiated. SMART reads the design with the task's
 `[design] include` and `define`, as the proof does. Run `make test-smart` with Verilator, Icarus,
-and Python 3 to check the SMART integration.
+and Python 3 to check the SMART integration. Set `CRISP_SMART` to use a different
+SMART executable.
 
 ### veval
 

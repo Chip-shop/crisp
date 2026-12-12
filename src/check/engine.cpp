@@ -191,10 +191,6 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
                   "(allow-constant-oob-read)(coi)(coi-seed)") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
-    // In this fork --aig takes precedence over --k-induction and dispatches
-    // to bounded checking. It cannot implement the requested bit-level induction.
-    if (cmd.isset("aig") && cmd.isset("k-induction"))
-        throw std::runtime_error("EBMC does not support level bit for mode kind");
     return cmd;
 }
 
@@ -328,7 +324,6 @@ bool apply_cuts(transition_systemt& system, const front::Task& task, const std::
     // EBMC E47 cannot tell contract-generated symbols from design nets in a
     // compiled object, so a clock-gate-contract system is never cut. mode
     // compose requires frontend native, which excludes such tasks.
-    if (task.clock_gate_contract) throw std::logic_error("cut requested on a clock-gate-contract task");
     // The .salt clock and reset of every top-level module, by canonical name.
     std::vector<std::string> protected_names;
     const auto prefix = id2string(system.main_symbol->name) + ".";

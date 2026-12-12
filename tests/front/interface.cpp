@@ -349,7 +349,11 @@ const InvalidCase invalid[] = {
      "[options] clock-gate-contract: does not apply"},
     {"72-model-smart", MODEL "[options]\nsmart on\n", 4, "[options] smart on: does not apply"},
     {"73-model-veval", MODEL "[options]\nveval only\n", 4, "[options] veval only: does not apply"},
-    {"74-model-compose", MODEL "[options]\nmode compose\ngoal bad\n", 4, "[options] mode compose: does not apply"}
+    {"74-model-compose", MODEL "[options]\nmode compose\ngoal bad\n", 4, "[options] mode compose: does not apply"},
+    {"75-level-bit-mode-kind", "[files]\nrtl/fifo.sv\n[options]\nmode kind\ndepth 3\nlevel bit\n", 6,
+     "mode kind conflicts with level bit"},
+    {"76-compose-kind-level-bit", COMPOSE "level bit\n[obligation a]\nmode kind\nproperty fifo.p\n", 12,
+     "mode kind conflicts with the task's level bit"}
 };
 #undef MODEL
 #undef COMPOSE

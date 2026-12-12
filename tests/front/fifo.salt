@@ -1,5 +1,5 @@
 # fifo.salt
-# Run: crisp fifo.salt [prove | bmc | baseline]
+# Run: crisp fifo.salt [task1 | task2]
 
 [tasks]
 task1
