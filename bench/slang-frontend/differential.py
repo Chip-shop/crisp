@@ -639,8 +639,16 @@ def row_gate(row, options, root):
             return "class-b", False, 0
 
     if row["mode"] == "fallback":
+        if row["case"] == "m1-e98-automatic-local":
+            strict = ebmc(SLANG, "strict-gap", "--bound", "20", ok=(2,))
+            check("slang frontend: automatic local variable not supported" in strict.stderr
+                  and "using --frontend ebmc" not in strict.stderr + strict.stdout,
+                  "expected strict rejection of the automatic local")
         native, n_props = verdicts(NATIVE, "bmc", "--bound", "20")
         relaxed, s_props = verdicts("slang", "bmc", "--bound", "20")
+        if row["case"] == "m1-e98-automatic-local":
+            check("slang frontend: automatic local variable at " in relaxed.stderr,
+                  "wrong fallback reason for the automatic local")
         warning = "not supported; using --frontend ebmc for this design"
         check(relaxed.stderr.count(warning) == 1 and warning not in relaxed.stdout,
               "expected exactly one fallback warning on stderr")

@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`509cb0a6`][ebmc-revision]. Keep the manifest's origin commits available
+[`719bd535`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -26,7 +26,9 @@ The mixed-signed generate case is a separate class (b) control pending E97.
 At bound two the native frontend refutes the property and both slang modes
 prove it. Once native also proves it, the row must pass the full strict gate
 before it counts toward strict equality.
+The E98 automatic-local row checks strict rejection and one relaxed retry.
+It measures native parity only and is excluded from the strict count.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/509cb0a6a9179d7ef64b06f27b4b0bd3ea1057bb
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/719bd5351208f7ce8e8e4f8093a1b82f0878b040
