@@ -4,13 +4,16 @@ btor
 aag
 justice
 dead
+array
 
 [options]
 mode kind
 depth 5
+array: level word
 
 [files]
 btor: model.btor2
 aag: model.aag
 justice: model-justice.aag
 dead: model-dead.btor2
+array: model-array.btor2

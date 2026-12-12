@@ -1233,6 +1233,11 @@ has '1 task, 1 proved, 0 passed, 1 refuted, 0 unknown; vacuity: 0 triggered, 0 n
 run 1 model dead
 has 'reach_3  refuted'
 [[ -s crisp-out/model_dead/reach_3.vcd ]]
+# Schedule 2.23: a constant-array init runs on EBMC's SAT backend at level word, not Yices.
+run 1 model array
+has 'level word (MiniSAT: BTOR2 constant array)'
+has 'read_5  refuted'
+[[ $(grep '^#' crisp-out/model_array/read_5.vcd | tail -n 1) == '#1' ]]
 # Only a justice property: EBMC's k-induction stops with its own message (exit 2).
 run 2 model justice
 has 'there is no property suitable for k-induction' err
