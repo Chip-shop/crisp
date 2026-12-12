@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`39735fc7`][ebmc-revision]. Keep the manifest's origin commits available
+[`6fd01198`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -13,14 +13,16 @@ python3 bench/slang-frontend/differential.py \
 ```
 
 The TSV records the M0 corpus, token controls, and M1 procedural, legacy event,
-and hierarchy cases, including each input's origin and exact adaptations. It stages
+hierarchy, generate and loop cases, including each input's origin and exact adaptations. It stages
 inputs and evidence in the output directory. Each command records the ELF's SHA-256.
 The gate compares names, flags, attached annotations, the module hierarchy,
 RTL, property text, circuit equivalence and verdicts, and replays refutation
 witnesses. A native parser `$source` record for a selected definition must
 pair with a typed definition or with typed records at every instance of that
 definition. The instance records and per-instance module records must match.
+The empty-port control requires strict rejection, one relaxed warning per input,
+an undriven data input and the same frame-zero refutation as native.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/39735fc7cc1721acc52b58dcab0baef0e2e87609
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/6fd01198a46d69e61e551cf2ce5c032309520343

@@ -627,12 +627,20 @@ def row_gate(row, options, root):
     frontend = SLANG
     native_dump = ebmc(NATIVE, "symbols", "--show-symbol-table")
     slang_dump = ebmc(SLANG, "symbols", "--show-symbol-table", ok=(0, 2))
+    approved = row["pedantic_diagnostic"]
+    check(not approved or slang_dump.returncode == 2, "expected strict diagnostic")
     if slang_dump.returncode != 0:
         diagnostics = slang_dump.stderr
-        approved = row["pedantic_diagnostic"]
         check(approved and approved in diagnostics, "strict elaboration failure")
         frontend = "slang"
         slang_dump = ebmc(frontend, "symbols-permissive", "--show-symbol-table")
+        if approved == "-Wunconnected-input-port":
+            ports = re.findall(r"warning: input port '([^']+)' has no connection",
+                               slang_dump.stderr)
+            check(sorted(ports) == ["clk", "d"], "expected one warning per input")
+            for mode in (NATIVE, frontend):
+                report = ebmc(mode, "undriven", "--undriven-report")
+                check("UNDRIVEN\tmain.u.d\t" in report.stdout, "missing free data input")
     for dump in (native_dump, slang_dump):
         check("using --frontend ebmc for this design" not in dump.stderr + dump.stdout,
               "unexpected whole-design fallback")
@@ -705,6 +713,10 @@ def row_gate(row, options, root):
         witnesses = {}
         for mode in (NATIVE, frontend):
             result, props = verdicts(mode, backend, *flags, empty=not properties)
+            if approved == "-Wunconnected-input-port" and backend == "bmc":
+                check("main.u.p: finite bad frame 0 " in result.stdout
+                      and "[main.u.p] always !main.u.d: REFUTED" in result.stdout,
+                      "expected frame-zero refutation on the floating input")
             check(sorted(props) == sorted(properties), f"{backend} property set changed")
             verdict.append((
                 result.returncode, {p: r["status"] for p, r in props.items()},
