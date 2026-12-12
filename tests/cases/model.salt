@@ -3,6 +3,7 @@
 btor
 aag
 justice
+dead
 
 [options]
 mode kind
@@ -12,3 +13,4 @@ depth 5
 btor: model.btor2
 aag: model.aag
 justice: model-justice.aag
+dead: model-dead.btor2

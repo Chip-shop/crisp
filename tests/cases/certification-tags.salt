@@ -1,6 +1,7 @@
 # EBMC witness certification reason tags (docs/ref/ebmc-witness-certification-reasons.md).
 [tasks]
 deep_pdr
+deep_kind
 
 [files]
 certification-tags.sv
@@ -11,6 +12,8 @@ clock clk
 
 [options]
 mode pdr
+deep_kind: mode kind
+deep_kind: depth 64
 properties tags.deep
 
 [resource]

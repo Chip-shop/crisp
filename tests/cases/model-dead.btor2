@@ -1,0 +1,17 @@
+; A 3-bit counter under the constraint count != 5 reaches 3 at frame 3, and
+; the run dead-ends at 4. BTOR2 checks constraints only up to the bad frame,
+; so reach_3 is refuted at any bound from 3, also beyond the dead end.
+1 sort bitvec 1
+2 sort bitvec 3
+3 zero 2
+4 state 2 count
+5 init 2 4 3
+6 one 2
+7 add 2 4 6
+8 next 2 4 7
+9 constd 2 5
+10 neq 1 4 9
+11 constraint 10
+12 constd 2 3
+13 eq 1 4 12
+14 bad 13 reach_3
