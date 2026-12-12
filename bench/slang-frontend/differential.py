@@ -59,46 +59,71 @@ def typed_differences(native, slang, hierarchy):
         name for name, (typ, _, _) in table.items()
         if typ.splitlines()[0] == "    type:  module"
     }
-    check(modules(native) == modules(slang), "typed module record sets differ")
+    typed_modules = modules(native)
+    check(typed_modules == modules(slang), "typed module record sets differ")
     _, root, tree = hierarchy.partition("\n$root:\n")
     check(root, "missing native module hierarchy")
-    selected = {
-        line.split()[0] for line in tree.splitlines() if line.startswith("  ")
-    }
+    selected = {}
+    references = {}
+    per_path_modules = set()
+    for line in tree.splitlines():
+        if not line.startswith("  "):
+            continue
+        definition, path = line.split()
+        selected.setdefault(definition, []).append(path)
+        instance = native.get(f"Verilog::$root.{path}")
+        if instance and instance[0] == "    type:  verilog_module_instance":
+            fields = re.findall(r"(?m)^      \* module: (\S+)$", instance[1])
+            if len(fields) == 1:
+                references[path] = fields[0]
+                if fields[0] != f"Verilog::{definition}":
+                    per_path_modules.add(fields[0])
     check(selected, "empty native module hierarchy")
-    for name, (typ, _, _) in native.copy().items():
+    symbols = native.copy()
+    for name, (typ, _, _) in native.items():
         if name.startswith("Verilog::") and name.endswith("$source") and (
             typ.splitlines()[0] == "    type:  module_source"
             and re.search(r"(?m)^ +\* module_source: verilog_module$", typ)
         ):
             paired = name.removesuffix("$source")
-            if paired in native:
-                check(paired in modules(native), f"nonmodule source pair: {name}")
+            definition = paired.removeprefix("Verilog::")
+            if paired in typed_modules:
+                excluded.append(name)
+            elif definition in selected:
+                for path in selected[definition]:
+                    module = references.get(path)
+                    check(module == f"Verilog::$root.{path}$module" and module in typed_modules,
+                          f"unpaired selected parser source record: {name} at {path}")
+                    for table in (native, slang):
+                        stored = re.search(r"(?:^| )base_name=(\S+)", table[module][2])
+                        check(stored and stored[1] == definition,
+                              f"wrong definition name on {module} for {name} at {path}")
                 excluded.append(name)
             else:
-                check(paired.removeprefix("Verilog::") not in selected,
-                      f"unpaired selected parser source record: {name}")
+                check(paired not in native, f"nonmodule source pair: {name}")
                 unselected.append(name)
-            del native[name]
+            del symbols[name]
     print(f"Excluded parser source records ({len(excluded)}): {', '.join(excluded)}")
     print(f"Excluded unselected definitions ({len(unselected)}): {', '.join(unselected)}")
     check(not any(name.endswith("$source") or re.search(
         r"(?m)(^    type:  module_source$|^ +\* module_source:)",
         typ,
     ) for name, (typ, _, _) in slang.items()), "parser source record in slang IR")
-    check(native and native.keys() == slang.keys(),
-          f"typed symbol sets differ: {sorted(native.keys() ^ slang.keys())}")
+    check(symbols and symbols.keys() == slang.keys(),
+          f"typed symbol sets differ: {sorted(symbols.keys() ^ slang.keys())}")
     properties = []
     differences = []
-    for name, (typ, value, flags) in native.items():
+    for name, (typ, value, flags) in symbols.items():
         s_type, s_value, s_flags = slang[name]
         check((typ, flags) == (s_type, s_flags),
               f"type, flag or annotation difference on {name}:\n"
               + diff(typ + flags, s_type + s_flags))
         if value != s_value:
-            check(name in modules(native) and name != "Verilog::$root",
-                  f"opaque symbol value differs on {name}:\n" + diff(value, s_value))
-            check(declaration_shape(value, name, native) == declaration_shape(s_value, name),
+            check(
+                name in typed_modules and name not in per_path_modules and name != "Verilog::$root",
+                f"opaque symbol value differs on {name}:\n" + diff(value, s_value),
+            )
+            check(declaration_shape(value, name, symbols) == declaration_shape(s_value, name),
                   f"module-value typed payload or attached annotations differ on {name}:\n"
                   + diff(value, s_value))
             differences.append(f"{name}:\n" + diff(value, s_value))
@@ -331,8 +356,8 @@ class Aag:
                 # equal wire aliases in the native netlist variable map.
                 return bits(name.split("/", 1)[0], values)
             value = values.get(signal, "")
-            if value in ("", "0", "1", "true", "false"):
-                return int(value in ("1", "true"))
+            if value in ("", "true", "false"):
+                return int(value == "true")
             if re.fullmatch(r"-?\d+", value):
                 return (int(value) >> index) & 1
             m = re.fullmatch(r"\d+'s?[bB]([01_]+)", value)
@@ -611,10 +636,14 @@ def row_gate(row, options, root):
     for dump in (native_dump, slang_dump):
         check("using --frontend ebmc for this design" not in dump.stderr + dump.stdout,
               "unexpected whole-design fallback")
+    native_hierarchy = ebmc(NATIVE, "hierarchy", "--show-module-hierarchy").stdout
+    native_tree = model_output(native_hierarchy)
+    slang_tree = model_output(ebmc(frontend, "hierarchy", "--show-module-hierarchy").stdout)
+    check(native_tree == slang_tree, f"module hierarchy differs:\n{diff(native_tree, slang_tree)}")
     properties, value_differences = typed_differences(
         read_symbols(without_locations(native_dump.stdout)),
         read_symbols(without_locations(slang_dump.stdout)),
-        ebmc(NATIVE, "hierarchy", "--show-module-hierarchy").stdout,
+        native_hierarchy,
     )
     for switch in ("--show-rtl", "--show-properties"):
         native = model_output(ebmc(NATIVE, switch[2:], switch).stdout)
