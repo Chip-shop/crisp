@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`8bb08e4b`][ebmc-revision]. Keep the manifest's origin commits available
+[`be5bce1a`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -54,4 +54,4 @@ successor. A finite trace must fail the property at the final frame.
 Larger searches, nested array witnesses and array lassos fail closed.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/8bb08e4ba5632adbf34f367f480a5ba762c8e210
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/be5bce1a381152d8251890f99abc7951e7267f40
