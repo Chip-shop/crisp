@@ -1,0 +1,10 @@
+; A nested array can be refuted, but cannot be encoded in a BTOR2 witness.
+1 sort bitvec 1
+2 sort array 1 1
+3 sort array 1 2
+4 state 3 mem
+5 next 3 4 4
+6 zero 1
+7 read 2 4 6
+8 read 1 7 6
+9 bad 8 nested_read

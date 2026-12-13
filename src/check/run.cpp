@@ -439,6 +439,7 @@ struct TaskEvents {
     std::vector<std::string> resets;  // veval: "instance\tport on the net of [design] reset"
     std::vector<std::string> undriven;
     std::map<std::size_t, std::string> witness_unavailable;
+    std::map<std::size_t, std::string> hwmcc_unavailable; // spec 56
     std::string configuration; // the engine stopped before any check (missing tool)
     bool primary_complete = false;
     // Composed proofs (spec 47).
@@ -466,6 +467,8 @@ TaskEvents read_events(const std::string& events) {
             result.resets.push_back(detail);
         else if (status == "witness-unavailable")
             result.witness_unavailable.insert_or_assign(index, detail);
+        else if (status == "hwmcc-witness-unavailable")
+            result.hwmcc_unavailable.insert_or_assign(index, detail);
         else if (status == "primary-complete")
             result.primary_complete = true;
         else if (status == "configuration")
@@ -1792,6 +1795,27 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             auto dest = wave_path(task, p.name);
             if (publish_file(scratch.path / (std::to_string(i) + ".vcd"), dest, deadline)) {
                 p.detail = dest.string();
+                // Spec 56: <property>.cex next to the VCD, or the reason there is none.
+                if (front::model_task(task)) {
+                    const auto cex = scratch.path / (std::to_string(i) + ".cex");
+                    const auto published = fs::path(dest).replace_extension(".cex");
+                    const auto reason = reports.hwmcc_unavailable.find(i);
+                    std::string why = reason != reports.hwmcc_unavailable.end() ? reason->second : "";
+                    if (why.empty()) {
+                        try {
+                            if (!fs::is_regular_file(cex) || !publish_file(cex, published, deadline))
+                                why = "write-failed";
+                        } catch (const std::exception&) {
+                            why = "write-failed";
+                        }
+                    }
+                    if (!why.empty()) {
+                        std::error_code ignored;
+                        if (!fs::is_directory(fs::symlink_status(published, ignored)))
+                            fs::remove(published, ignored);
+                        p.detail += "; no HWMCC witness: " + why;
+                    }
+                }
                 if (lasso_json_enabled()) {
                     const auto from = scratch.path / (std::to_string(i) + ".witness.json");
                     const auto name = file_name(p.name) + "." + progress.artifact_tag() + ".witness.json";

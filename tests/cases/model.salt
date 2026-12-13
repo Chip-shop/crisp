@@ -5,6 +5,7 @@ aag
 justice
 dead
 array
+unavailable
 
 [options]
 mode kind
@@ -17,3 +18,4 @@ aag: model.aag
 justice: model-justice.aag
 dead: model-dead.btor2
 array: model-array.btor2
+unavailable: model-unavailable.btor2
