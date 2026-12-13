@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`be5bce1a`][ebmc-revision]. Keep the manifest's origin commits available
+[`1c60011b`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -13,8 +13,9 @@ python3 bench/slang-frontend/differential.py \
 ```
 
 The TSV records the M0 corpus, token controls, and M1 procedural, legacy event,
-hierarchy, generate, loop, subroutine, array and memory cases. It records input origins
-and exact adaptations, stages each input once for both frontends and records
+hierarchy, generate, loop, subroutine, array, memory, struct, union and enum
+cases. It records input origins and exact adaptations, stages each input
+once for both frontends and records
 the ELF's SHA-256 for every command.
 The gate compares names, flags, attached annotations, the module hierarchy,
 RTL, property text, circuit equivalence and verdicts, and replays refutation
@@ -41,6 +42,10 @@ priority claims must be refuted while the atomic-word property holds.
 The dual-port row passes `--initial-zero` to both routes and both exports.
 This narrows the initial state by zeroing both memory words and all history
 registers. Addresses, enables and data remain free on both ports.
+The aggregate cases check field order, overlapping views, partial updates
+and enum identity. The cast regression must refute `main.wrong` with `en=1`.
+The single-bit enum uses an explicit `[0:0]` range. Scalar enum printing
+and malformed aggregate VCDs remain separate native diagnostics.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
@@ -54,4 +59,4 @@ successor. A finite trace must fail the property at the final frame.
 Larger searches, nested array witnesses and array lassos fail closed.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/be5bce1a381152d8251890f99abc7951e7267f40
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/1c60011b8b6783e4a3525addef17a9bf3f72d3b3
