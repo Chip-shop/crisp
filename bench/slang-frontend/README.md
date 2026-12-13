@@ -92,7 +92,9 @@ assumption remains active and checks the AIGER bad and constraint names.
 ABC compares the retained model with the same outputs on the twin.
 Each hit requires both the original trace and the twin's independent
 refutation to replay on the dual bad output at the same frame.
-A miss holds only through the stated bound.
+Every consumed value must be concrete. Finite VCD samples must match JSON,
+and loop certificates must agree with the full waveform and the reported
+endpoint. A miss holds only through the stated bound.
 
 Without `--native-control`, both frontends must pass, including full typed
 and printed comparisons and ABC on both models. Strict slang still lacks

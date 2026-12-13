@@ -43,11 +43,22 @@ def check_twin(source, candidate, top):
     check(candidate == expected, "expected exactly the strong dual")
 
 
+def check_labels(text, assertions, assumptions):
+    symbols = text.partition("\nc\n")[0].splitlines()
+    for prefix, names in (("b", assertions), ("c", assumptions)):
+        labels = [line for line in symbols if line.startswith(prefix)]
+        check(labels == [f"{prefix}{i} {n}" for i, n in enumerate(names)],
+              f"AIGER {prefix} labels differ")
+
+
 def inspect_model(run, elf, mode, src, top, kinds, dual, out, bound):
     tag = mode + (".dual" if dual else ".original")
 
     def invoke(label, *args, ok=(0,)):
-        return run([elf, "--frontend", mode, "--top", top, src, *args], tag + "." + label, ok=ok)
+        result = run([elf, "--frontend", mode, "--top", top, src, *args], tag + "." + label, ok=ok)
+        check(mode != SLANG or "using --frontend ebmc" not in result.stdout + result.stderr,
+              "strict frontend fallback")
+        return result
 
     symbols = read_symbols(without_locations(invoke("symbols", "--show-symbol-table").stdout))
     hierarchy, rtl, text = [invoke(option, "--" + option).stdout for option in
@@ -72,9 +83,9 @@ def inspect_model(run, elf, mode, src, top, kinds, dual, out, bound):
         invoke(flag, *selection, "--" + flag, "--outfile", path)
     aag = out / (tag + ".aiger")
     model = Aag(aag, invoke("map", *selection, "--show-varmap").stdout, [], top)
-    constraints = re.findall(r"(?m)^c\d+ (\S+)$", aag.read_text())
-    check(list(model.properties) == assertions and constraints == assumptions
-          and len(model.constraints) == len(assumptions), f"{tag} AIGER property selection differs")
+    check_labels(aag.read_text(), assertions, assumptions)
+    check(list(model.properties) == assertions and len(model.constraints) == len(assumptions),
+          f"{tag} AIGER property selection differs")
     btor = (out / (tag + ".btor2")).read_text()
     check(re.findall(r"(?m)^\d+ bad \d+ (\S+)$", btor) == [n.removeprefix(ROOT) for n in assertions]
           and len(re.findall(r"(?m)^\d+ constraint ", btor)) == len(assumptions),
@@ -96,6 +107,20 @@ def inspect_model(run, elf, mode, src, top, kinds, dual, out, bound):
             lines, result.returncode), model, props
 
 
+def certificate(stdout, name, trace, wave, endpoint):
+    entries = re.findall(rf"(?m)^{re.escape(name)}: ((?:finite bad frame |witness loop ).+)$", stdout)
+    if "loop_start" in trace:
+        markers = re.findall(r"(?m)^\$comment witness loop (\d+) -> (\d+) \(equal endpoints\) \$end$",
+                             wave.read_text())
+        check(len(markers) == 1 and int(markers[0][0]) == trace["loop_start"],
+              "inconsistent witness loop")
+        start, end = markers[0]
+        expected = f"witness loop {start} -> {end} (equal endpoints), bad frame {endpoint}"
+    else:
+        expected = f"finite bad frame {endpoint} has an infinite extension by totality"
+    check(entries == [expected], "witness certificate differs from trace")
+
+
 def validate(out, mode, bound, kinds, selected, dual, original, other):
     """Replay both traces, including the original cover inputs at its own endpoint."""
     def replay(identifier, prop, suffix, model, hit=False):
@@ -106,10 +131,8 @@ def validate(out, mode, bound, kinds, selected, dual, original, other):
         name = identifier.removeprefix(ROOT)
         wave = out / (prefix + "." + name + ("_witness.vcd" if hit else "_counterexample.vcd"))
         stdout = (out / (prefix + ".bmc.stdout")).read_text()
-        frames = re.findall(rf"(?m)^{re.escape(name)}: (?:finite |witness loop .*?, )bad frame (\d+)\b",
-                            stdout)
-        check(frames == [str(endpoint)], "certificate and trace disagree on endpoint")
-        model.replay(identifier, trace, wave)
+        certificate(stdout, name, trace, wave, endpoint)
+        model.replay(identifier, trace, wave, concrete=True)
         return endpoint
 
     outcomes = {}

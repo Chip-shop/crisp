@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from cover_evidence import Aag, NATIVE, ROOT, check_twin, twin, validate
+from cover_evidence import Aag, NATIVE, ROOT, certificate, check_labels, check_twin, twin, validate
 
 
 SOURCE = """module main(input wire clk, go, stop);
@@ -45,10 +45,20 @@ c0 {PREFIX}guard
         self.other = copy.deepcopy(self.original)
         self.other[COVER]["status"] = "REFUTED"
 
+    wave = """$comment finite witness with proved total extension $end
+$scope module main $end
+$var wire 1 a go $end
+$var wire 1 b stop $end
+$upscope $end
+#0
+1a
+0b
+"""
+
     def validate(self):
         def receipt(path):
             if path.suffix == ".vcd":
-                return "$comment finite witness with proved total extension $end\n"
+                return self.wave
             return "main.reach: finite bad frame 0 has an infinite extension by totality\n"
 
         with patch.object(Path, "read_text", receipt), patch.object(Path, "exists", return_value=False):
@@ -67,13 +77,57 @@ c0 {PREFIX}guard
 
     def test_corrupt_original_only(self):
         self.original[COVER]["trace"]["states"][0][0]["value"] = "0"
-        with self.assertRaisesRegex(ValueError, "does not refute"):
+        with self.assertRaisesRegex(ValueError, "prefix"):
             self.validate()
 
     def test_corrupt_dual_only(self):
         self.other[COVER]["trace"]["states"][0][0]["value"] = "0"
-        with self.assertRaisesRegex(ValueError, "does not refute"):
+        with self.assertRaisesRegex(ValueError, "prefix"):
             self.validate()
+
+    def test_finite_wave(self):
+        original = self.wave
+        for self.wave in (original.partition("#0")[0], original.replace("1a", "0a")):
+            with self.assertRaises(ValueError):
+                self.validate()
+
+    def test_free_reset_must_be_concrete(self):
+        aag = Mock()
+        aag.read_text.return_value = f"""aag 1 0 1 0 0 2
+2 2 2
+0
+3
+l0 {PREFIX}stop
+b0 {PREFIX}keep
+b1 {COVER}
+"""
+        self.model = Aag(aag, "", [], "main")
+        self.validate()
+        for report in (self.original, self.other):
+            item = report[COVER]["trace"]["states"][0][1]
+            item["value"] = ""
+            with self.assertRaisesRegex(ValueError, "empty witness"):
+                self.validate()
+            item["value"] = "0"
+
+    def test_certificate(self):
+        wave = Mock()
+        wave.read_text.return_value = "$comment witness loop 2 -> 7 (equal endpoints) $end"
+        line = "main.reach: witness loop 2 -> 7 (equal endpoints), bad frame 1"
+        trace = {"loop_start": 2}
+        certificate(line, "main.reach", trace, wave, 1)
+        for bad in (line.replace("2 ->", "3 ->"), line.replace("7", "6"), line.replace("frame 1", "frame 0"),
+                    line + "\n" + line,
+                    "main.reach: finite bad frame 1 has an infinite extension by totality"):
+            with self.assertRaises(ValueError):
+                certificate(bad, "main.reach", trace, wave, 1)
+
+    def test_export_labels(self):
+        text = "b0 keep\nc0 guard\nc\nc0 comment\n"
+        check_labels(text, ["keep"], ["guard"])
+        for bad in ("b0 keep\nc\nc0 guard\n", text.replace("c0", "c1"), text.replace("b0 keep\n", "")):
+            with self.assertRaisesRegex(ValueError, "labels"):
+                check_labels(bad, ["keep"], ["guard"])
 
     def test_dropped_assumption(self):
         self.original[COVER]["trace"]["states"][0][1]["value"] = "1"
