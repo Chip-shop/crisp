@@ -255,6 +255,32 @@ def observed_wires(varmap, probes, top):
     return names
 
 
+def array_value(signal):
+    """EBMC prints array operands in storage order, low word first."""
+    shape = re.fullmatch(
+        r"(?:un)?packed array \[(\d+)\] of (?:bool|(?:signed )?\[(-?\d+):(-?\d+)\])",
+        signal["lhs_type"],
+    )
+    text = signal["value"].strip()
+    check(shape and text.startswith("{") and text.endswith("}"),
+          f"unsupported array witness for {signal['identifier']}")
+    count = int(shape[1])
+    width = abs(int(shape[2]) - int(shape[3])) + 1 if shape[2] else 1
+    words = text[1:-1].split(",")
+    check(count == len(words), "wrong array word count")
+    result = []
+    for word in words:
+        word = word.strip()
+        if not shape[2]:
+            check(word in ("0", "1", "true", "false"), "invalid Boolean array word")
+            result.append("1" if word in ("1", "true") else "0")
+            continue
+        digits = re.fullmatch(r"(\d+)'s?[bB]([01]+)", word)
+        check(digits and int(digits[1]) == len(digits[2]) == width, "invalid array word")
+        result.append(digits[2])
+    return f"{count * width}'b" + "".join(reversed(result))
+
+
 class Aag:
     def __init__(self, file, varmap, probes, top, identical_export=False):
         lines = iter(file.read_text().splitlines())
@@ -309,7 +335,7 @@ class Aag:
                 reachable.add(literal)
                 pending.extend(gates.get(literal, ()))
         unused = iter(f"$unused-nondet.{i}" for i in range(len(self.inputs)))
-        self.identical_pairings = 0
+        self.anonymous = []
 
         def input_label(literal):
             if literal in names:
@@ -319,11 +345,13 @@ class Aag:
             # Byte identity fixes both the function and the literal order.
             # Never guess a pairing between different AIGER exports.
             if identical_export:
-                self.identical_pairings += 1
+                self.anonymous.append(literal)
                 return f"$identical-aiger-input.{literal}"
             return None
 
         self.inputs = named("i", self.inputs, input_label)
+        self.identical_pairings = len(self.anonymous)
+        self.required = {lit for lit in self.inputs.values() if lit in reachable}
 
     def resets(self):
         return {
@@ -368,53 +396,96 @@ class Aag:
 
     def replay(self, identifier, trace, vcd):
         states = trace.get("states", [])
-        if trace.get("loop_start") is not None:
-            states = vcd_states(vcd, int(trace["loop_start"]))
+        arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
+        loop = trace.get("loop_start")
+        if loop is not None:
+            check(not arrays, "array lasso replay requires VCD word ordering")
+            states = vcd_states(vcd, int(loop))
         check(identifier in self.properties and states, f"incomplete trace: {identifier}")
 
-        def bits(name, values):
+        def bit_name(name):
+            # The native variable map may give a literal several equal wire aliases.
+            name = name.split("/", 1)[0]
             match = re.fullmatch(r"(.+?)\[(\d+)\]", name)
-            signal, index = (match[1], int(match[2])) if match else (name, 0)
-            if "/" in name:
-                # An unnamed AIGER nondeterministic input may have several
-                # equal wire aliases in the native netlist variable map.
-                return bits(name.split("/", 1)[0], values)
-            value = values.get(signal, "")
-            if value in ("", "true", "false"):
+            return (match[1], int(match[2])) if match else (name, 0)
+
+        widths = {}
+        for name in (*self.inputs, *self.states):
+            signal, index = bit_name(name)
+            widths[signal] = max(widths.get(signal, 0), index + 1)
+
+        def bits(name, values):
+            signal, index = bit_name(name)
+            item = values.get(signal, {})
+            check(isinstance(item.get("value"), str), f"missing witness signal or value {signal}")
+            value = item["value"]
+            width = widths[signal]
+            if "array [" in item.get("lhs_type", ""):
+                value = array_value(item)
+            if value == "":
+                check(not arrays, f"empty witness value {signal}")
+                return 0
+            if value in ("true", "false"):
+                check(width == 1, f"invalid Boolean width for {signal}")
                 return int(value == "true")
             if re.fullmatch(r"-?\d+", value):
-                return (int(value) >> index) & 1
-            m = re.fullmatch(r"\d+'s?[bB]([01_]+)", value)
-            check(m, f"unsupported witness value {signal}={value!r}")
-            return (int(m[1].replace("_", ""), 2) >> index) & 1
+                number = int(value)
+                signed = item.get("lhs_type", "").startswith("signed ")
+                limit = 1 << (width - int(signed))
+                check(not arrays or (-limit if signed else 0) <= number < limit,
+                      f"out-of-width witness value {signal}={value}")
+                return (number >> index) & 1
+            m = re.fullmatch(r"(\d+)'s?[bB]([01_]+)", value)
+            check(m and int(m[1]) == len(m[2].replace("_", "")) == width,
+                  f"unsupported witness value {signal}={value!r}")
+            return (int(m[2].replace("_", ""), 2) >> index) & 1
 
-        following = None
+        check(len(self.anonymous) <= 8, "too many anonymous AIGER inputs to replay")
         snapshots = []
-        seen_bad = False
         for state in states:
-            values = {signal["identifier"]: signal.get("value", "") for signal in state}
-            env = {0: 0, **{lit: bits(name, values) for name, lit in self.inputs.items()}}
-            for name, row in self.states.items():
-                current = bits(name, values)
-                expected = self.resets()[name] if following is None else following[name]
-                check(expected == "free" or expected == current, f"witness state mismatch on {name}")
-                env[row[0]] = current
-            snapshots.append(dict(env))
+            values = {s["identifier"]: s for s in state}
+            check(len(values) == len(state), "duplicate witness signal")
+            fixed = {lit: bits(name, values) for name, lit in self.inputs.items()
+                     if lit in self.required and lit not in self.anonymous}
+            fixed.update({row[0]: bits(name, values) for name, row in self.states.items()})
+            snapshots.append(fixed)
 
-            def value(lit):
-                plain = lit & ~1
-                if plain not in env:
-                    left, right = gates[plain]
-                    env[plain] = value(left) & value(right)
-                return env[plain] ^ (lit & 1)
+        for name, reset in self.resets().items():
+            check(reset == "free" or reset == snapshots[0][self.states[name][0]],
+                  f"witness reset mismatch on {name}")
 
-            gates = {out: (left, right) for out, left, right in self.gates}
-            check(all(value(c) for c in self.constraints), "witness violates a model constraint")
-            seen_bad |= bool(value(self.properties[identifier]))
-            following = {name: value(row[1]) for name, row in self.states.items()}
-        if trace.get("loop_start") is not None:
-            loop = int(trace["loop_start"])
-            check(loop < len(snapshots) - 1, "witness loop is incomplete")
+        gates = {out: (left, right) for out, left, right in self.gates}
+
+        def value(lit):
+            plain = lit & ~1
+            if plain not in env:
+                left, right = gates[plain]
+                env[plain] = value(left) & value(right)
+            return env[plain] ^ (lit & 1)
+
+        # Latches are fixed at every frame. Each anonymous choice must satisfy
+        # the constraints and the recorded successor in the same evaluation.
+        seen_bad = False
+        for frame, fixed in enumerate(snapshots):
+            last = frame + 1 == len(snapshots)
+            valid = False
+            for choice in range(1 << len(self.anonymous)):
+                env = {0: 0, **fixed}
+                env.update({lit: (choice >> i) & 1 for i, lit in enumerate(self.anonymous)})
+                if not all(value(c) for c in self.constraints):
+                    continue
+                if not last and any(value(row[1]) != snapshots[frame + 1][row[0]]
+                                    for row in self.states.values()):
+                    continue
+                valid = True
+                if (last or loop is not None) and value(self.properties[identifier]):
+                    seen_bad = True
+                if seen_bad or (not last and loop is None):
+                    break
+            check(valid, f"no consistent witness transition at frame {frame}")
+        if loop is not None:
+            loop = int(loop)
+            check(0 <= loop < len(snapshots) - 1, "witness loop is incomplete")
             check(all(snapshots[-1][row[0]] == snapshots[loop][row[0]]
                       for row in self.states.values()), "witness loop does not close")
         check(seen_bad, f"witness does not refute {identifier}")
