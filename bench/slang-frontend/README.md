@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`a495a4bf`][ebmc-revision]. Keep the manifest's origin commits available
+[`f27eb360`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -50,6 +50,11 @@ tristate release, both conflict outcomes and scalar inout aliases.
 The charge-conflict row drives opposite values in frame zero. In frame one
 both drivers release and the retained value must match the previous sample.
 The two fixed-winner claims must each fail at that frame.
+The policy rows compare sibling identities, read slices and per-cycle versus
+constant behavior. Attribute cases check opposite global policies, free
+initial values, disabled attributes and both anyseq/anyconst orders.
+Enabled wire attributes remain separate diagnostics because standalone
+native RTL display rejects their root-qualified overrides.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
@@ -111,4 +116,4 @@ the required SVA support. Neither invocation contributes to the RTL counts.
 Delayed and pending sequences are outside this Boolean scope.
 Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/a495a4bf47047d7c26aa25e139c770fad9984afd
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/f27eb360d6e70d54ef9c27e1ff57008d1f3c519f
