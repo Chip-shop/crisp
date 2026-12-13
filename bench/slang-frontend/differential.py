@@ -236,11 +236,13 @@ def diff(native, slang):
 def variable_map(text):
     names, entries = {}, {}
     for name, current, nxt, kind in re.findall(
-        r"(?m)^  (\S+?)=(\S+)->(\S+) \((wire|latch|input)\)$", text
+        r"(?m)^  (\S+?)=(\S+)->(\S+) \((wire|latch|input|output)\)$", text
     ):
         check(name not in entries, f"duplicate varmap entry {name}")
         entries[name] = current, nxt, kind
-        if name.startswith("Verilog::") and current.isdecimal():
+        # Outputs have their own AIGER names. Keep them as replay evidence
+        # without changing the ABC input or latch labels.
+        if kind != "output" and name.startswith("Verilog::") and current.isdecimal():
             names.setdefault(2 * (int(current) + 1), []).append(name)
     return {lit: "/".join(sorted(ids)) for lit, ids in names.items()}, entries
 
@@ -398,6 +400,73 @@ class Aag:
         ]
         file.write_text("\n".join(rows) + "\n")
 
+    def undriven_aliases(self, indices):
+        """Verify each physical bit of a free, constant-mode undriven range."""
+        held, covered, groups = {}, set(), set()
+        latches = {row[0]: (name.split("/"), row) for name, row in self.states.items()}
+        for name, (current, nxt, kind) in self.varmap.items():
+            if "::undriven_" not in name:
+                continue
+            hidden, bit = bit_name(name)
+            match = re.fullmatch(r"(Verilog::\$root\.[^:/]+)::undriven_(0|[1-9]\d*)", hidden)
+            check(match and name in (hidden, f"{hidden}[{bit}]") and kind == "latch"
+                  and current.isdecimal() and nxt == current,
+                  f"invalid undriven latch {name}")
+            word, offset = match[1], int(match[2])
+            index = offset + bit
+            wire = word if index == 0 and word in self.varmap else f"{word}[{index}]"
+            lit = 2 * (int(current) + 1)
+            labels, row = latches.get(lit, ([], ()))
+            check(row == (lit, lit, lit) and name in labels and wire in labels
+                  and self.varmap.get(wire) == (current, "false", "wire"),
+                  f"unmatched undriven bit {name}")
+            check(lit not in held and (word, index) not in covered,
+                  f"overlapping undriven range {name}")
+            groups.add(hidden)
+            held[lit] = name
+            covered.add((word, index))
+        for group in groups:
+            check(len(indices[group]) == max(indices[group]) + 1
+                  and (group not in self.varmap or indices[group] == {0}), f"incomplete range {group}")
+        for lit, (labels, row) in latches.items():
+            # Losing even the last bit of a range must not turn an unlabeled
+            # state into a plain wire sample.
+            kinds = {self.varmap[n][2] for n in labels if n in self.varmap}
+            if row == (lit, lit, lit) and "wire" in kinds:
+                check("latch" in kinds, "missing variable-map latch")
+        return held
+
+    def bind_held_outputs(self, held, bindings, constants):
+        # A scalar output has a [0] suffix only in the AIGER symbol table.
+        actual = {n: lit for n, lit in self.outputs.items() if not n.startswith("observe:")}
+        expected = {}
+        for name, (current, nxt, kind) in self.varmap.items():
+            if kind != "output":
+                continue
+            word, index = bit_name(name)
+            label = f"{word}[{index}]"
+            check(label not in expected and nxt == "false", f"ambiguous output {label}")
+            if current in ("false", "true"):
+                literal = int(current == "true")
+            else:
+                literal = 2 * (int(current.lstrip("!")) + 1) + current.startswith("!")
+            expected[label] = literal
+        words = {bit_name(n)[0] for table in (actual, expected)
+                 for n, lit in table.items() if (lit & ~1) in held}
+        for label in actual.keys() | expected.keys():
+            word, index = bit_name(label)
+            if word not in words:
+                continue
+            lit = expected.get(label)
+            check(lit is not None and actual.get(label) == lit
+                  and re.fullmatch(r"Verilog::\$root\.[^:]+", word),
+                  f"undriven output mismatch {label}")
+            if lit <= 1:
+                constants[word, index] = lit
+            else:
+                check(lit in held, f"unsupported mixed output {label}")
+                bindings[lit].append(label)
+
     def replay_bindings(self):
         """Keep the ABC interface intact. Map physical bits to recorded HDL samples."""
         wires, indices, constants, inverted = {}, {}, {}, {}
@@ -426,10 +495,16 @@ class Aag:
             else:
                 bindings[lit] = name.split("/")
 
+        held = self.undriven_aliases(indices)
         charge = None
         for name, row in self.states.items():
             hidden = re.fullmatch(r"(Verilog::\$root\.[^:]+)::charge", name)
-            if hidden:
+            if row[0] in held:
+                # Only the exact hidden state is absent from the witness.
+                bindings[row[0]] = [n for n in name.split("/") if n != held[row[0]]]
+                check(all(re.fullmatch(r"Verilog::\$root\.[^:]+", n) for n in bindings[row[0]]),
+                      "unknown hidden latch alias")
+            elif hidden:
                 q = hidden[1]
                 check(charge is None and indices.get(q) == {0} and q in bindings.get(row[1], ())
                       and q in wires.get(row[1], ())
@@ -443,6 +518,10 @@ class Aag:
                     re.fullmatch(r"Verilog::\$root\.[^:]+::drive\[\d+\]", n)
                     and self.varmap.get(n) == (str(row[0] // 2 - 1), "false", "wire")
                 )]
+        if held:
+            self.bind_held_outputs(held, bindings, constants)
+            for lit in held:
+                check(set(wires[lit]) <= set(bindings[lit]), "missing undriven wire alias")
         widths = {}
         for aliases in bindings.values():
             check(aliases, "missing named replay signal")
@@ -455,9 +534,9 @@ class Aag:
                   f"incomplete variable map for {signal}")
             widths[signal] = len(bits)
         for (signal, index), lit in inverted.items():
-            check(signal not in widths and lit not in generated_bits,
+            check(signal not in widths and lit not in generated_bits and lit not in held,
                   f"inverted driver alias {signal}[{index}]")
-        return bindings, widths, charge, constants
+        return bindings, widths, charge, constants, held
 
     def replay(self, identifier, trace, vcd, *, concrete=False):
         states = trace.get("states", [])
@@ -465,7 +544,9 @@ class Aag:
         arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
         loop = trace.get("loop_start")
         endpoint = len(states) - 1
-        bindings, widths, charge, constants = self.replay_bindings()
+        bindings, widths, charge, constants, held = self.replay_bindings()
+        if held:
+            concrete = True
         drivers = charge or any(n.startswith("convert::input") for n in self.inputs)
 
         resets = self.resets()
