@@ -746,14 +746,12 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def row_gate(row, options, root):
-    out = options.out / row["case"]
-    out.mkdir(exist_ok=True)
-    elf_sha = digest(options.ebmc)
+def command_runner(ebmc, out, root):
+    elf_sha = digest(ebmc)
 
     def run(cmd, tag, ok=(0,), cwd=root):
         cmd = list(map(str, cmd))
-        check(digest(options.ebmc) == elf_sha, "EBMC ELF changed during the gate")
+        check(digest(ebmc) == elf_sha, "EBMC ELF changed during the gate")
         with (out / "commands.log").open("a") as stream:
             stream.write(f"{elf_sha} {shlex.join(cmd)}\n")
         result = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=120)
@@ -763,6 +761,13 @@ def row_gate(row, options, root):
               f"{tag} exited {result.returncode}: {result.stderr.strip()}")
         return result
 
+    return run
+
+
+def row_gate(row, options, root):
+    out = options.out / row["case"]
+    out.mkdir(exist_ok=True)
+    run = command_runner(options.ebmc, out, root)
     if row.get("origin_commit") or row.get("control_source"):
         sources = options.out / "inputs"
         sources.mkdir(exist_ok=True)

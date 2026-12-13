@@ -72,4 +72,32 @@ The bad output must hold at the JSON endpoint and the full VCD must
 satisfy all transitions, constraints and loop closure, including charge.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
+## Boolean cover evidence
+
+Run the native control on a flat design with named, single-line clocked
+properties and at least one retained assertion. The output directory must
+be new. For example, use a cover such as
+`reach: cover property (@(posedge clk) age == 3'd2 && go);`.
+
+```sh
+python3 bench/slang-frontend/cover_evidence.py --native-control \
+  --ebmc /path/to/ebmc --source /path/to/design.sv --top main --bound 3 \
+  --out experiment/cover-control
+```
+
+The command writes the original, the `assert property (... not strong(s))`
+twin, their diff and the commands with executable hashes. Only assertion
+names are selected for the original exports. The checker verifies every
+assumption remains active and checks the AIGER bad and constraint names.
+ABC compares the retained model with the same outputs on the twin.
+Each hit requires both the original trace and the twin's independent
+refutation to replay on the dual bad output at the same frame.
+A miss holds only through the stated bound.
+
+Without `--native-control`, both frontends must pass, including full typed
+and printed comparisons and ABC on both models. Strict slang still lacks
+the required SVA support. Neither invocation contributes to the RTL counts.
+Delayed and pending sequences are outside this Boolean scope.
+Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
+
 [ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/a495a4bf47047d7c26aa25e139c770fad9984afd
