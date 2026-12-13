@@ -400,18 +400,20 @@ class Aag:
 
     def replay_bindings(self):
         """Keep the ABC interface intact. Map physical bits to recorded HDL samples."""
-        wires, widths, constants = {}, {}, {}
+        wires, indices, constants, inverted = {}, {}, {}, {}
         for name, (current, nxt, kind) in self.varmap.items():
             # Include constants and inverted bits when sizing a sparse input.
             signal, index = bit_name(name)
-            widths[signal] = max(widths.get(signal, 0), index + 1)
+            indices.setdefault(signal, set()).add(index)
             if kind == "wire" and nxt == "false" and re.fullmatch(r"Verilog::\$root\.[^:]+", name):
                 if current.isdecimal():
                     wires.setdefault(2 * (int(current) + 1), []).append(name)
                 elif current in ("true", "false"):
                     constants[signal, index] = int(current == "true")
+                elif current.startswith("!"):
+                    inverted[signal, index] = 2 * (int(current[1:]) + 1)
 
-        bindings = {}
+        bindings, generated_bits = {}, set()
         for name, lit in self.inputs.items():
             if lit not in self.required or lit in self.anonymous:
                 continue
@@ -420,6 +422,7 @@ class Aag:
                 check(self.varmap.get(generated[1]) == (str(lit // 2 - 1), "false", "input")
                       and lit in wires, f"unmapped generated input {name}")
                 bindings[lit] = wires[lit]
+                generated_bits.add(lit)
             else:
                 bindings[lit] = name.split("/")
 
@@ -428,7 +431,7 @@ class Aag:
             hidden = re.fullmatch(r"(Verilog::\$root\.[^:]+)::charge", name)
             if hidden:
                 q = hidden[1]
-                check(charge is None and widths.get(q) == 1 and q in bindings.get(row[1], ())
+                check(charge is None and indices.get(q) == {0} and q in bindings.get(row[1], ())
                       and q in wires.get(row[1], ())
                       and self.varmap.get(name) == (str(row[0] // 2 - 1), str(row[1] // 2 - 1), "latch"),
                       f"unsupported charge latch {name}")
@@ -440,11 +443,20 @@ class Aag:
                     re.fullmatch(r"Verilog::\$root\.[^:]+::drive\[\d+\]", n)
                     and self.varmap.get(n) == (str(row[0] // 2 - 1), "false", "wire")
                 )]
+        widths = {}
         for aliases in bindings.values():
             check(aliases, "missing named replay signal")
             for name in aliases:
                 signal, index = bit_name(name)
                 widths[signal] = max(widths.get(signal, 0), index + 1)
+        for signal in widths.keys() & indices.keys():
+            bits = indices[signal]
+            check(len(bits) == max(bits) + 1 and widths[signal] <= len(bits),
+                  f"incomplete variable map for {signal}")
+            widths[signal] = len(bits)
+        for (signal, index), lit in inverted.items():
+            check(signal not in widths and lit not in generated_bits,
+                  f"inverted driver alias {signal}[{index}]")
         return bindings, widths, charge, constants
 
     def replay(self, identifier, trace, vcd):
@@ -457,7 +469,8 @@ class Aag:
         drivers = charge or any(n.startswith("convert::input") for n in self.inputs)
 
         resets = self.resets()
-        free = {bit_name(n)[0] for n, reset in resets.items() if reset == "free"}
+        free = {bit_name(alias)[0] for n, reset in resets.items() if reset == "free"
+                for alias in bindings.get(self.states[n][0], ())}
 
         def sample(signal, values, initial):
             item = values.get(signal, {})
@@ -501,10 +514,11 @@ class Aag:
             return words
 
         samples = [snapshot(state, i == 0) for i, state in enumerate(states)]
+        check(loop is None or (type(loop) is int and vcd is not None), "invalid witness loop")
+        frames = vcd_states(vcd, loop) if vcd is not None else []
         if loop is not None:
             check(not arrays, "array lasso replay requires VCD word ordering")
-            loop = int(loop)
-            full = list(map(snapshot, vcd_states(vcd, loop)))
+            full = list(map(snapshot, frames))
             check(full[:len(samples)] == samples, "JSON and VCD witness prefixes differ")
             samples = full
             check(0 <= loop < len(samples) - 1, "witness loop is incomplete")
@@ -578,8 +592,18 @@ def vcd_states(path, loop):
     values = {}
     states = []
     time = None
-    end = None
-    for line in path.read_text().splitlines():
+    lines = path.read_text().splitlines()
+    markers = [s.strip() for s in lines
+               if s.lstrip().startswith(("$comment witness loop", "$comment finite witness"))]
+    check(len(markers) == 1, "missing or duplicate VCD witness marker")
+    if loop is None:
+        check(markers[0] == "$comment finite witness with proved total extension $end",
+              "missing JSON loop start")
+        return []
+    marker = re.fullmatch(r"\$comment witness loop (\d+) -> (\d+) \(equal endpoints\) \$end", markers[0])
+    check(marker and int(marker[1]) == loop, "JSON and VCD loop start differ")
+    end = int(marker[2])
+    for line in lines:
         fields = line.split()
         if not fields:
             continue
@@ -592,9 +616,6 @@ def vcd_states(path, loop):
             prefix = scopes[1:] if scopes and scopes[0] == "$root" else scopes
             check(code not in codes, f"duplicate VCD code {code}")
             codes[code] = "Verilog::$root." + ".".join([*prefix, name]), int(width)
-        elif fields[:3] == ["$comment", "witness", "loop"]:
-            check(int(fields[3]) == loop, "JSON and VCD loop start differ")
-            end = int(fields[5])
         elif fields[0].startswith("#"):
             if time is not None:
                 states.append(list(values.values()))

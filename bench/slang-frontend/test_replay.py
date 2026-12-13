@@ -137,7 +137,7 @@ b11 b
 
 
 class DriverReplayTest(unittest.TestCase):
-    def replay(self, circuit=DRIVER, mapping=MAP, vcd=VCD, q="1", copy="2'b11", prop="high"):
+    def replay(self, circuit=DRIVER, mapping=MAP, vcd=VCD, q="1", copy="2'b11", prop="high", loop=True):
         file, wave = Mock(), Mock()
         file.read_text.return_value = circuit
         wave.read_text.return_value = vcd
@@ -146,7 +146,10 @@ class DriverReplayTest(unittest.TestCase):
         self.assertEqual(model.anonymous, [])
         state = [{"identifier": "Verilog::$root.main.q", "value": q},
                  {"identifier": "Verilog::$root.main.copy", "value": copy}]
-        model.replay(prop, {"states": [state], "loop_start": 0}, wave)
+        trace = {"states": [state]}
+        if loop:
+            trace["loop_start"] = 0
+        model.replay(prop, trace, wave)
 
     def test_charge_reset(self):
         self.replay()
@@ -159,6 +162,19 @@ class DriverReplayTest(unittest.TestCase):
                          ("charge=1->0", "charge=1->1"), ("q::charge", "prior")):
             with self.subTest(new=new), self.assertRaises(ValueError):
                 self.replay(mapping=MAP.replace(old, new))
+
+    def test_sparse_alias(self):
+        for mapping in (MAP.replace("=true", "=!0"), MAP.replace("copy[1]", "copy[2]")):
+            with self.assertRaisesRegex(ValueError, "inverted|incomplete"):
+                self.replay(mapping=mapping)
+
+    def test_loop_metadata(self):
+        marker, rest = VCD.split("\n", 1)
+        for vcd in (rest, marker + "\n" + VCD, VCD.replace("loop 0", "loop 1")):
+            with self.assertRaisesRegex(ValueError, "VCD"):
+                self.replay(vcd=vcd)
+        with self.assertRaisesRegex(ValueError, "JSON"):
+            self.replay(loop=False)
 
     def test_required_samples(self):
         for value in ("", "1'b1", "2'b1z", "2'b01"):
