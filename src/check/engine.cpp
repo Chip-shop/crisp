@@ -10,6 +10,7 @@
 #include <ebmc/ebmc_error.h>
 #include <ebmc/ebmc_version.h>
 #include <ebmc/format_hooks.h>
+#include <ebmc/hwmcc_witness.h>
 #include <ebmc/property_checker.h>
 #include <ebmc/resident_session.h>
 #include <ebmc/witness_lasso.h>
@@ -591,6 +592,18 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             wave.exceptions(std::ios::badbit | std::ios::failbit);
             write_wave(*p.witness_trace, message, ns, wave);
             wave.close();
+            // Spec 56: the HWMCC witness of a model file, from the front end's
+            // own transition system. It is extra evidence, never a condition.
+            if (model_input) {
+                std::optional<std::string> why;
+                try {
+                    why = write_hwmcc_witness(model, p, (scratch / (std::to_string(index) + ".cex")).string());
+                } catch (...) {
+                    why = "write-failed";
+                }
+                if (why)
+                    reporter.send(index, "hwmcc-witness-unavailable", *why);
+            }
             reporter.send(index, "refuted");
         } else if (task.mode.value == Mode::bmc && (p.is_proved_with_bound() || p.is_proved())) {
             reporter.send(index, "passed", "bmc depth " + std::to_string(task.depth->value));

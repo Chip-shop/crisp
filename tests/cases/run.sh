@@ -1238,6 +1238,31 @@ run 1 model array
 has 'level word (MiniSAT: BTOR2 constant array)'
 has 'read_5  refuted'
 [[ $(grep '^#' crisp-out/model_array/read_5.vcd | tail -n 1) == '#1' ]]
+# Spec 56: a refuted model property also gets its HWMCC witness next to the VCD,
+# which replays on the unmodified file (when the simulator is on PATH).
+[[ -s crisp-out/model_aag/output0.cex && -s crisp-out/model_dead/reach_3.cex ]]
+if command -v aigsim >/dev/null; then aigsim -c -m "$root/tests/cases/model.aag" crisp-out/model_aag/output0.cex >/dev/null
+else echo 'note: aigsim is not on PATH; output0.cex not replayed'; fi
+if command -v btorsim >/dev/null; then btorsim -c "$root/tests/cases/model-dead.btor2" crisp-out/model_dead/reach_3.cex >/dev/null
+else echo 'note: btorsim is not on PATH; reach_3.cex not replayed'; fi
+# An unwritable optional witness destination cannot change a certified refutation.
+blocked=crisp-out/model_dead/reach_3.cex
+rm -- "$blocked"
+mkdir -- "$blocked"
+touch "$blocked/keep"
+run 1 model dead
+has 'reach_3  refuted'
+has 'no HWMCC witness: write-failed'
+[[ -s crisp-out/model_dead/reach_3.vcd && -f $blocked/keep ]]
+rm -- "$blocked/keep"
+rmdir -- "$blocked"
+# A reason from the worker removes a stale regular witness without hiding the refutation.
+mkdir -p crisp-out/model_unavailable
+printf 'stale witness\n' > crisp-out/model_unavailable/nested_read.cex
+run 1 model unavailable
+has 'nested_read  refuted'
+has 'no HWMCC witness: array-value-unsupported'
+[[ -s crisp-out/model_unavailable/nested_read.vcd && ! -e crisp-out/model_unavailable/nested_read.cex ]]
 # Only a justice property: EBMC's k-induction stops with its own message (exit 2).
 run 2 model justice
 has 'there is no property suitable for k-induction' err
@@ -1253,5 +1278,8 @@ for case in 'btor count_full stuck_set' 'aag output0 output1'; do
     has "$proved  proved"
 done
 
+# Verilog tasks write no HWMCC witness.
+[[ -z $(find crisp-out -name '*.cex' ! -path 'crisp-out/model_*') ]]
+
 python3 "$root/tests/cases/progress.py" "$root"
-echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, 47, and 50).'
+echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, 47, 50, and 56).'
