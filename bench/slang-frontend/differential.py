@@ -459,7 +459,7 @@ class Aag:
                   f"inverted driver alias {signal}[{index}]")
         return bindings, widths, charge, constants
 
-    def replay(self, identifier, trace, vcd):
+    def replay(self, identifier, trace, vcd, *, concrete=False):
         states = trace.get("states", [])
         check(identifier in self.properties and states, f"incomplete trace: {identifier}")
         arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
@@ -483,7 +483,8 @@ class Aag:
             if "array [" in item.get("lhs_type", ""):
                 value = array_value(item)
             if value == "":
-                check(initial and signal in free and not arrays and not drivers, f"empty witness value {signal}")
+                check(not concrete and initial and signal in free and not arrays and not drivers,
+                      f"empty witness value {signal}")
                 return 0
             if value in ("true", "false"):
                 check(width == 1, f"invalid Boolean width for {signal}")
@@ -515,13 +516,15 @@ class Aag:
 
         samples = [snapshot(state, i == 0) for i, state in enumerate(states)]
         check(loop is None or (type(loop) is int and vcd is not None), "invalid witness loop")
-        frames = vcd_states(vcd, loop) if vcd is not None else []
-        if loop is not None:
+        check(not concrete or vcd is not None, "missing concrete witness VCD")
+        frames = vcd_states(vcd, loop, endpoint if concrete else None) if vcd is not None else []
+        if loop is not None or concrete:
             check(not arrays, "array lasso replay requires VCD word ordering")
             full = list(map(snapshot, frames))
             check(full[:len(samples)] == samples, "JSON and VCD witness prefixes differ")
             samples = full
-            check(0 <= loop < len(samples) - 1, "witness loop is incomplete")
+            if loop is not None:
+                check(0 <= loop < len(samples) - 1, "witness loop is incomplete")
 
         snapshots = []
         for words in samples:
@@ -585,7 +588,7 @@ def bit_name(name):
     return (match[1], int(match[2])) if match else (name, 0)
 
 
-def vcd_states(path, loop):
+def vcd_states(path, loop, finite_endpoint=None):
     """Read the full lasso, since EBMC JSON stops at the first bad frame."""
     scopes = []
     codes = {}
@@ -599,10 +602,13 @@ def vcd_states(path, loop):
     if loop is None:
         check(markers[0] == "$comment finite witness with proved total extension $end",
               "missing JSON loop start")
-        return []
-    marker = re.fullmatch(r"\$comment witness loop (\d+) -> (\d+) \(equal endpoints\) \$end", markers[0])
-    check(marker and int(marker[1]) == loop, "JSON and VCD loop start differ")
-    end = int(marker[2])
+        if finite_endpoint is None:
+            return []
+        end = finite_endpoint
+    else:
+        marker = re.fullmatch(r"\$comment witness loop (\d+) -> (\d+) \(equal endpoints\) \$end", markers[0])
+        check(marker and int(marker[1]) == loop, "JSON and VCD loop start differ")
+        end = int(marker[2])
     for line in lines:
         fields = line.split()
         if not fields:
@@ -633,7 +639,7 @@ def vcd_states(path, loop):
                 values[code] = {"identifier": name, "value": value, "vcd_width": width}
     if time is not None:
         states.append(list(values.values()))
-    check(end == len(states) - 1, "VCD does not contain the full witness loop")
+    check(end == len(states) - 1, "wrong VCD witness length")
     return states
 
 
@@ -746,14 +752,12 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
-def row_gate(row, options, root):
-    out = options.out / row["case"]
-    out.mkdir(exist_ok=True)
-    elf_sha = digest(options.ebmc)
+def command_runner(ebmc, out, root):
+    elf_sha = digest(ebmc)
 
     def run(cmd, tag, ok=(0,), cwd=root):
         cmd = list(map(str, cmd))
-        check(digest(options.ebmc) == elf_sha, "EBMC ELF changed during the gate")
+        check(digest(ebmc) == elf_sha, "EBMC ELF changed during the gate")
         with (out / "commands.log").open("a") as stream:
             stream.write(f"{elf_sha} {shlex.join(cmd)}\n")
         result = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True, timeout=120)
@@ -763,6 +767,13 @@ def row_gate(row, options, root):
               f"{tag} exited {result.returncode}: {result.stderr.strip()}")
         return result
 
+    return run
+
+
+def row_gate(row, options, root):
+    out = options.out / row["case"]
+    out.mkdir(exist_ok=True)
+    run = command_runner(options.ebmc, out, root)
     if row.get("origin_commit") or row.get("control_source"):
         sources = options.out / "inputs"
         sources.mkdir(exist_ok=True)
