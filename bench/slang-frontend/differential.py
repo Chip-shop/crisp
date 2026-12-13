@@ -426,7 +426,8 @@ class Aag:
             held[lit] = name
             covered.add((word, index))
         for group in groups:
-            check(len(indices[group]) == max(indices[group]) + 1, f"incomplete range {group}")
+            check(len(indices[group]) == max(indices[group]) + 1
+                  and (group not in self.varmap or indices[group] == {0}), f"incomplete range {group}")
         for lit, (labels, row) in latches.items():
             # Losing even the last bit of a range must not turn an unlabeled
             # state into a plain wire sample.
@@ -434,6 +435,37 @@ class Aag:
             if row == (lit, lit, lit) and "wire" in kinds:
                 check("latch" in kinds, "missing variable-map latch")
         return held
+
+    def bind_held_outputs(self, held, bindings, constants):
+        # A scalar output has a [0] suffix only in the AIGER symbol table.
+        actual = {n: lit for n, lit in self.outputs.items() if not n.startswith("observe:")}
+        expected = {}
+        for name, (current, nxt, kind) in self.varmap.items():
+            if kind != "output":
+                continue
+            word, index = bit_name(name)
+            label = f"{word}[{index}]"
+            check(label not in expected and nxt == "false", f"ambiguous output {label}")
+            if current in ("false", "true"):
+                literal = int(current == "true")
+            else:
+                literal = 2 * (int(current.lstrip("!")) + 1) + current.startswith("!")
+            expected[label] = literal
+        words = {bit_name(n)[0] for table in (actual, expected)
+                 for n, lit in table.items() if (lit & ~1) in held}
+        for label in actual.keys() | expected.keys():
+            word, index = bit_name(label)
+            if word not in words:
+                continue
+            lit = expected.get(label)
+            check(lit is not None and actual.get(label) == lit
+                  and re.fullmatch(r"Verilog::\$root\.[^:]+", word),
+                  f"undriven output mismatch {label}")
+            if lit <= 1:
+                constants[word, index] = lit
+            else:
+                check(lit in held, f"unsupported mixed output {label}")
+                bindings[lit].append(label)
 
     def replay_bindings(self):
         """Keep the ABC interface intact. Map physical bits to recorded HDL samples."""
@@ -487,14 +519,7 @@ class Aag:
                     and self.varmap.get(n) == (str(row[0] // 2 - 1), "false", "wire")
                 )]
         if held:
-            for name, (current, nxt, kind) in self.varmap.items():
-                if kind == "output" and current.lstrip("!").isdecimal():
-                    lit = 2 * (int(current.lstrip("!")) + 1)
-                    if lit in held:
-                        check(current.isdecimal() and nxt == "false"
-                              and re.fullmatch(r"Verilog::\$root\.[^:]+", name),
-                              f"unsupported undriven output alias {name}")
-                        bindings[lit].append(name)
+            self.bind_held_outputs(held, bindings, constants)
             for lit in held:
                 check(set(wires[lit]) <= set(bindings[lit]), "missing undriven wire alias")
         widths = {}

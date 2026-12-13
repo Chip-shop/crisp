@@ -206,10 +206,12 @@ class DriverReplayTest(unittest.TestCase):
 
 # main.x[3:2] is undriven. The AIGER state stores both physical bits.
 # The high bit is also visible through a separate output.
-HELD = """aag 2 0 2 0 0 1
+HELD = """aag 2 0 2 1 0 1
 2 2 2
 4 4 4
 4
+4
+o0 Verilog::$root.main.y[0]
 b0 bad
 """
 RANGE = """  Verilog::$root.main.x[0]=true->false (wire)
@@ -230,12 +232,13 @@ class UndrivenReplayTest(unittest.TestCase):
         labels = dict(model.states)
         states = [[{"identifier": "Verilog::$root.main.x", "value": word},
                    {"identifier": "Verilog::$root.main.y", "value": y}] for word in words]
+        ywidth, sample = (2, f"b{y[3:]} b") if y.startswith("2'b") else (1, y + "b")
         wave.read_text.return_value = f"""$comment finite witness with proved total extension $end
 $scope module main $end
 $var wire {width} a x $end
-$var wire 1 b y $end
+$var wire {ywidth} b y $end
 $upscope $end
-""" + "".join(f"#{i}\nb{word[3:]} a\n{y}b\n" for i, word in enumerate(words))
+""" + "".join(f"#{i}\nb{word[3:]} a\n{sample}\n" for i, word in enumerate(words))
         model.replay("bad", {"states": states}, wave)
         self.assertEqual(labels, model.states)
         self.assertFalse(model.anonymous)
@@ -249,12 +252,29 @@ $upscope $end
   Verilog::$root.main.y=1->false (wire)
   Verilog::$root.main.y::undriven_0=1->1 (latch)
 """
-        self.replay(mapping=mapping, words=("1'b0",), width=1)
+        siblings = "aag 2 0 2 0 0 1\n2 2 2\n4 4 4\n4\nb0 bad\n"
+        self.replay(mapping=mapping, circuit=siblings, words=("1'b0",), width=1)
         swapped = mapping.replace("0->0", "1->1", 1).replace("y::undriven_0=1->1", "y::undriven_0=0->0")
         with self.assertRaisesRegex(ValueError, "unmatched"):
-            self.replay(mapping=swapped, words=("1'b0",), width=1)
+            self.replay(mapping=swapped, circuit=siblings, words=("1'b0",), width=1)
         with self.assertRaisesRegex(ValueError, "empty witness"):
-            self.replay(mapping=mapping, words=("",), width=1)
+            self.replay(mapping=mapping, circuit=siblings, words=("",), width=1)
+
+    def test_output_identity(self):
+        for mapping in (RANGE.split("  Verilog::$root.main.y")[0], RANGE.replace("y=1", "y=0")):
+            with self.assertRaisesRegex(ValueError, "output mismatch"):
+                self.replay(mapping=mapping, y="0")
+        for circuit in (HELD.replace("4\n4\no0", "2\n4\no0"), HELD.replace("y[0]", "z[0]")):
+            with self.assertRaisesRegex(ValueError, "output mismatch"):
+                self.replay(circuit=circuit)
+
+    def test_output_high_bit(self):
+        mapping = RANGE.replace("y=1", "y[0]=1") + "  Verilog::$root.main.y[1]=true->false (output)\n"
+        circuit = HELD.replace("2 1 0 1", "2 2 0 1").replace("4\n4\no0", "4\n1\n4\no0")
+        circuit = circuit.replace("b0 bad", "o1 Verilog::$root.main.y[1]\nb0 bad")
+        self.replay(mapping, circuit, y="2'b11")
+        with self.assertRaisesRegex(ValueError, "constant bit"):
+            self.replay(mapping, circuit, y="2'b01")
 
     def test_free_self_loop(self):
         for row in ("2 0 2", "2 2 0", "2 2", "2 2 1"):
@@ -264,7 +284,7 @@ $upscope $end
     def test_exact_range(self):
         for old, new in (("2[0]=0->0", "2[0]=0->1"), ("x[2]=0", "sibling[2]=0"),
                          ("undriven_2[1]", "undriven_4[0]"),
-                         ("undriven_2[0]", "undriven_1[1]"),
+                         ("undriven_2[0]", "undriven_1[1]"), ("undriven_2[0]", "undriven_2"),
                          ("x[3]=1", "x[3]=!1"), ("x[2]=0", "x[2]=1"),
                          ("::undriven_2", "::other_2")):
             with self.subTest(old=old), self.assertRaises(ValueError):
