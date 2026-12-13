@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`976b85be`][ebmc-revision]. Keep the manifest's origin commits available
+[`acfc4aae`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -28,7 +28,9 @@ At bound two the native frontend refutes the property and both slang modes
 prove it. Once native also proves it, the row must pass the full strict gate
 before it counts toward strict equality.
 The E98 automatic-local row checks strict rejection and one relaxed retry.
-It measures native parity only and is excluded from the strict count.
+Both native and relaxed must prove `follow` through bound 20 and refute
+`stable` with adjacent samples where the output follows the changing input.
+The row is excluded from the strict count.
 The subroutine rows check argument binding, per-call values, generated
 scopes, return order, bounded recursion and task copy-back. Early-return
 recursion is checked separately through the bridge API. The native RTL
@@ -36,4 +38,4 @@ builder can overflow the stack on that form, including on a relaxed retry.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/976b85be5bfe25ddafa7590cc087ef4cc985c93f
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/acfc4aae55032aebc9f6a15d216443dcbe26504a
