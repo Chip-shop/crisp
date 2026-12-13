@@ -102,32 +102,48 @@ SALT
 sed '/^defs.sv$/d' sample/mining.salt > sample/one-file.salt
 
 cat > ebmc-stub <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-case "${1:-}" in
-    --version) echo "EBMC test stub"; exit 0 ;;
-esac
-case "$EBMC_TEST_MODE" in
-    error) echo 'backend failure' >&2; exit 6 ;;
-    unknown|final-error)
-        for arg; do
-            case "$arg" in
-                *_check*.sv) echo 'final check failed' >&2; exit 6 ;;
-                */reachability_*.sv)
-                    printf '<result property="Verilog::$root.review_xor.__crisp_smart_property" status="PROVED up to bound 10"/>\n'
-                    exit 0 ;;
-                */safety_*.sv)
-                    if [[ "$EBMC_TEST_MODE" == unknown ]]; then
-                        printf '<result property="Verilog::$root.review_xor.__crisp_smart_property" status="INCONCLUSIVE"/>\n'
-                        exit 10
-                    fi
-                    printf '<result property="Verilog::$root.review_xor.__crisp_smart_property" status="PROVED up to bound 10"/>\n'
-                    exit 0 ;;
-            esac
-        done ;;
-esac
-echo 'unexpected EBMC test arguments' >&2
-exit 6
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+if sys.argv[1:] == ["--version"]:
+    print("EBMC test stub")
+    sys.exit(0)
+if sys.argv[1:] != ["--resident-worker"]:
+    sys.exit("unexpected EBMC test arguments")
+
+mode = os.environ["EBMC_TEST_MODE"]
+for line in sys.stdin:
+    req = json.loads(line)
+    op = req["op"]
+    reply = dict(id=req["id"], ok=True, worker_state="clean")
+    if op == "open_design":
+        reply.update(protocol=1, top="review_xor")
+    elif op == "check":
+        args = req["args"]
+        # Mining asks for a counterexample VCD; the final check uses k-induction
+        # without one. Reachability is bounded and needs no VCD.
+        mining = "--vcd" in args
+        unbounded = "--k-induction" in args
+        final = unbounded and not mining
+        if mode == "error" or (mode == "final-error" and final):
+            message = "backend failure" if mode == "error" else "final check failed"
+            reply.update(ok=False, exit_code=6, error=dict(kind="engine-error", message=message))
+        else:
+            [injection] = req["inject"]
+            label = injection["item"].split(":", 1)[0]
+            name = injection["module"] + "." + label
+            unknown = mode == "unknown" and unbounded and mining
+            status = ("INCONCLUSIVE" if unknown else
+                      "PROVED" if unbounded else "PROVED_WITH_BOUND")
+            reply.update(exit_code=10 if unknown else 0,
+                         properties=[dict(identifier="Verilog::$root." + name, status=status)])
+    elif op != "close":
+        sys.exit("unexpected resident operation")
+    print(json.dumps(reply), flush=True)
+    if op == "close":
+        break
 STUB
 chmod +x ebmc-stub
 touch non-executable
@@ -142,7 +158,7 @@ smart_args=(--no-discover-siblings --top review_xor sample/rtl.sv --simulator iv
             --cycles 2 --traces 1 --seed 1 --no-blockified -j 2 --keep-work)
 run 3 tool-error.log env SMART_EBMC="$work/ebmc-stub" EBMC_TEST_MODE=error \
     "$smart" "${smart_args[@]}" --workdir tool-error -o tool-error.sv
-grep -Fq 'EBMC exited with status 6' tool-error.log
+grep -Fq 'EBMC resident check failed: engine-error: backend failure' tool-error.log
 grep -Fq '"reason":"error"' tool-error/run-log.jsonl
 [[ ! -e tool-error.sv ]]
 run 2 salt-error.log env SMART_EBMC="$work/ebmc-stub" EBMC_TEST_MODE=error "$crisp" sample/mining.salt
@@ -157,8 +173,7 @@ if grep -Fq 'using EBMC counterexample' unknown/runtime/logs/core_*.log; then ex
 
 run 3 final-error.log env SMART_EBMC="$work/ebmc-stub" EBMC_TEST_MODE=final-error \
     "$smart" "${smart_args[@]}" --workdir final-error -o final-error.sv
-grep -Fq 'EBMC final check failed' final-error.log
-grep -Fq 'EBMC exited with status 6' final-error.log
+grep -Fq 'EBMC final check failed: engine-error: final check failed' final-error.log
 [[ ! -e final-error.sv ]]
 
 # Exercise the actual final check and validate every record it leaves behind.
