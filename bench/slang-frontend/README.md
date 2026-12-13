@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`6cdb99fa`][ebmc-revision]. Keep the manifest's origin commits available
+[`be5bce1a`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -13,7 +13,7 @@ python3 bench/slang-frontend/differential.py \
 ```
 
 The TSV records the M0 corpus, token controls, and M1 procedural, legacy event,
-hierarchy, generate, loop, function and task cases. It records input origins
+hierarchy, generate, loop, subroutine, array and memory cases. It records input origins
 and exact adaptations, stages each input once for both frontends and records
 the ELF's SHA-256 for every command.
 The gate compares names, flags, attached annotations, the module hierarchy,
@@ -35,6 +35,12 @@ The subroutine rows check argument binding, per-call values, generated
 scopes, return order, bounded recursion and task copy-back. Early-return
 recursion is checked separately through the bridge API. The native RTL
 builder can overflow the stack on that form, including on a relaxed retry.
+The memory cases check bounds, element and slice order, port connections,
+initialization, partial writes and same-address collisions. Both single-port
+priority claims must be refuted while the atomic-word property holds.
+The dual-port row passes `--initial-zero` to both routes and both exports.
+This narrows the initial state by zeroing both memory words and all history
+registers. Addresses, enables and data remain free on both ports.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
@@ -48,4 +54,4 @@ successor. A finite trace must fail the property at the final frame.
 Larger searches, nested array witnesses and array lassos fail closed.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/6cdb99fa855ac0aba7d1ab135da549b24dfaf362
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/be5bce1a381152d8251890f99abc7951e7267f40
