@@ -53,6 +53,17 @@ class ReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unnamed"):
             model(False)
 
+    def test_required_input(self):
+        for change in ({}, {"value": ""}, {"value": "2'b00"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.frames[0][0] = {"identifier": "addr", **change}
+                self.replay()
+
+    def test_address_width(self):
+        self.frames[1][0]["value"] = "3"
+        with self.assertRaisesRegex(ValueError, "out-of-width"):
+            self.replay()
+
     def test_address(self):
         self.frames[1][0]["value"] = "0"
         with self.assertRaisesRegex(ValueError, "does not refute"):

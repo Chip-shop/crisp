@@ -40,7 +40,8 @@ inputs can be paired by literal only when the exports are byte-identical.
 
 Finite replay decodes fixed arrays of Boolean or binary vector elements
 in EBMC storage order, with the first JSON word at the low end. It checks
-the element count and widths. Named inputs and latch values stay fixed.
+the element count and widths. Array traces require concrete, in-range values for all consumed named
+inputs and latches. Unused inputs such as an unsampled clock may be blank.
 For each frame the checker tries at most eight reachable anonymous input
 bits, requiring one choice to satisfy every constraint and the recorded
 successor. A finite trace must fail the property at the final frame.

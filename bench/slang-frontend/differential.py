@@ -261,7 +261,7 @@ def array_value(signal):
         r"(?:un)?packed array \[(\d+)\] of (?:bool|(?:signed )?\[(-?\d+):(-?\d+)\])",
         signal["lhs_type"],
     )
-    text = signal.get("value", "").strip()
+    text = signal["value"].strip()
     check(shape and text.startswith("{") and text.endswith("}"),
           f"unsupported array witness for {signal['identifier']}")
     count = int(shape[1])
@@ -396,35 +396,54 @@ class Aag:
 
     def replay(self, identifier, trace, vcd):
         states = trace.get("states", [])
+        arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
         loop = trace.get("loop_start")
         if loop is not None:
-            check(not any("array [" in s.get("lhs_type", "") for state in states for s in state),
-                  "array lasso replay requires VCD word ordering")
+            check(not arrays, "array lasso replay requires VCD word ordering")
             states = vcd_states(vcd, int(loop))
         check(identifier in self.properties and states, f"incomplete trace: {identifier}")
 
-        def bits(name, values):
+        def bit_name(name):
+            # The native variable map may give a literal several equal wire aliases.
+            name = name.split("/", 1)[0]
             match = re.fullmatch(r"(.+?)\[(\d+)\]", name)
-            signal, index = (match[1], int(match[2])) if match else (name, 0)
-            if "/" in name:
-                # An unnamed AIGER nondeterministic input may have several
-                # equal wire aliases in the native netlist variable map.
-                return bits(name.split("/", 1)[0], values)
-            check(signal in values, f"missing witness signal {signal}")
-            value = values[signal]
-            if value in ("", "true", "false"):
+            return (match[1], int(match[2])) if match else (name, 0)
+
+        widths = {}
+        for name in (*self.inputs, *self.states):
+            signal, index = bit_name(name)
+            widths[signal] = max(widths.get(signal, 0), index + 1)
+
+        def bits(name, values):
+            signal, index = bit_name(name)
+            item = values.get(signal, {})
+            check(isinstance(item.get("value"), str), f"missing witness signal or value {signal}")
+            value = item["value"]
+            width = widths[signal]
+            if "array [" in item.get("lhs_type", ""):
+                value = array_value(item)
+            if value == "":
+                check(not arrays, f"empty witness value {signal}")
+                return 0
+            if value in ("true", "false"):
+                check(width == 1, f"invalid Boolean width for {signal}")
                 return int(value == "true")
             if re.fullmatch(r"-?\d+", value):
-                return (int(value) >> index) & 1
-            m = re.fullmatch(r"\d+'s?[bB]([01_]+)", value)
-            check(m and index < len(m[1].replace("_", "")), f"unsupported witness value {signal}={value!r}")
-            return (int(m[1].replace("_", ""), 2) >> index) & 1
+                number = int(value)
+                signed = item.get("lhs_type", "").startswith("signed ")
+                limit = 1 << (width - int(signed))
+                check(not arrays or (-limit if signed else 0) <= number < limit,
+                      f"out-of-width witness value {signal}={value}")
+                return (number >> index) & 1
+            m = re.fullmatch(r"(\d+)'s?[bB]([01_]+)", value)
+            check(m and int(m[1]) == len(m[2].replace("_", "")) == width,
+                  f"unsupported witness value {signal}={value!r}")
+            return (int(m[2].replace("_", ""), 2) >> index) & 1
 
         check(len(self.anonymous) <= 8, "too many anonymous AIGER inputs to replay")
         snapshots = []
         for state in states:
-            values = {s["identifier"]: array_value(s) if "array [" in s.get("lhs_type", "")
-                      else s.get("value", "") for s in state}
+            values = {s["identifier"]: s for s in state}
             check(len(values) == len(state), "duplicate witness signal")
             fixed = {lit: bits(name, values) for name, lit in self.inputs.items()
                      if lit in self.required and lit not in self.anonymous}
