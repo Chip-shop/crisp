@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`1c60011b`][ebmc-revision]. Keep the manifest's origin commits available
+[`4edc1f3f`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -13,10 +13,9 @@ python3 bench/slang-frontend/differential.py \
 ```
 
 The TSV records the M0 corpus, token controls, and M1 procedural, legacy event,
-hierarchy, generate, loop, subroutine, array, memory, struct, union and enum
-cases. It records input origins and exact adaptations, stages each input
-once for both frontends and records
-the ELF's SHA-256 for every command.
+hierarchy, generate, loop, subroutine, array, memory, struct, union, enum,
+four-state and driver cases. It records input origins and exact adaptations,
+stages each input once for both frontends and records the ELF's SHA-256 for every command.
 The gate compares names, flags, attached annotations, the module hierarchy,
 RTL, property text, circuit equivalence and verdicts, and replays refutation
 witnesses. A native parser `$source` record for a selected definition must
@@ -46,6 +45,11 @@ The aggregate cases check field order, overlapping views, partial updates
 and enum identity. The cast regression must refute `main.wrong` with `en=1`.
 The single-bit enum uses an explicit `[0:0]` range. Scalar enum printing
 and malformed aggregate VCDs remain separate native diagnostics.
+The driver rows check X/Z sampling, signed extension, conditional merging,
+tristate release, both conflict outcomes and scalar inout aliases.
+The charge-conflict row drives opposite values in frame zero. In frame one
+both drivers release and the retained value must match the previous sample.
+The two fixed-winner claims must each fail at that frame.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
@@ -68,4 +72,4 @@ The bad output must hold at the JSON endpoint and the full VCD must
 satisfy all transitions, constraints and loop closure, including charge.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/1c60011b8b6783e4a3525addef17a9bf3f72d3b3
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/4edc1f3fe32c2afa8cb4325f62891e06fc7adf2f
