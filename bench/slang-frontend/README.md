@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`34b9e3b3`][ebmc-revision]. Keep the manifest's origin commits available
+[`c0a65208`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -55,6 +55,10 @@ constant behavior. Attribute cases check opposite global policies, free
 initial values, disabled attributes and both anyseq/anyconst orders.
 Enabled wire attributes remain separate diagnostics because standalone
 native RTL display rejects their root-qualified overrides.
+The first SVA rows cover module constraints, guarded procedural checks,
+immediate and deferred final assertions, labels and generated names.
+The same initialized register is checked with and without an assumption.
+Nonempty assertion actions and ambiguous else branches remain guarded.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
@@ -88,16 +92,23 @@ original latch labels.
 
 ## Boolean cover evidence
 
-Run the native control on a flat design with named, single-line clocked
-properties and at least one retained assertion. The output directory must
-be new. For example, use a cover such as
-`reach: cover property (@(posedge clk) age == 3'd2 && go);`.
+Run the paired checker on `regression/slang/m2-items/cover.sv` from
+[the pinned EBMC checkout][ebmc-revision]. Each output directory must
+be new. The fixture contains two retained assertions, an assumption and
+three labeled Boolean covers with explicit posedge events.
 
 ```sh
-python3 bench/slang-frontend/cover_evidence.py --native-control \
-  --ebmc /path/to/ebmc --source /path/to/design.sv --top main --bound 3 \
-  --out experiment/cover-control
+ebmc=/path/to/ebmc
+for bound in 3 4; do
+  python3 bench/slang-frontend/cover_evidence.py \
+    --ebmc "$ebmc/src/ebmc/ebmc" \
+    --source "$ebmc/regression/slang/m2-items/cover.sv" --bound "$bound" \
+    --out "experiment/cover-$bound"
+done
 ```
+
+Both routes must hit `reach` at frame 2. The `later` cover misses through
+bound 3 and hits at frame 4. The assumption blocks `blocked` at both bounds.
 
 The command writes the original, the `assert property (... not strong(s))`
 twin, their diff and the commands with executable hashes. Only assertion
@@ -111,9 +122,9 @@ and loop certificates must agree with the full waveform and the reported
 endpoint. A miss holds only through the stated bound.
 
 Without `--native-control`, both frontends must pass, including full typed
-and printed comparisons and ABC on both models. Strict slang still lacks
-the required SVA support. Neither invocation contributes to the RTL counts.
+and printed comparisons and ABC on both models. Use `--native-control` only for
+single-route diagnostics. The cover results stay separate from the TSV totals.
 Delayed and pending sequences are outside this Boolean scope.
 Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/34b9e3b37c695b944c9f9a5fb5abaa1e2c9ece1b
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/c0a65208c506eaf69746572beb2e19a85446ec18
