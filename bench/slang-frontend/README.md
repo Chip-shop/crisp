@@ -72,6 +72,15 @@ The bad output must hold at the JSON endpoint and the full VCD must
 satisfy all transitions, constraints and loop closure, including charge.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
+For a constant-mode undriven wire the JSON and VCD expose the wire
+while AIGER stores a hidden latch. Replay maps `x::undriven_N[k]` to
+physical bit `N+k` of the same visible wire only when the variable map
+gives both the same positive literal and the latch holds itself from a
+free reset. Scalar names omit the bit index. The checker rejects gaps,
+overlapping ranges and inconsistent samples. It requires concrete
+values for the entire visible word and its aliases. ABC retains the
+original latch labels.
+
 ## Boolean cover evidence
 
 Run the native control on a flat design with named, single-line clocked
