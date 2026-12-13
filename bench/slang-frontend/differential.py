@@ -4,6 +4,7 @@ import argparse
 import csv
 import difflib
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import re
@@ -233,12 +234,15 @@ def diff(native, slang):
 
 
 def variable_map(text):
-    names = {}
-    for name, current in re.findall(
-        r"(?m)^  (Verilog::[^=]+)=(\d+)->[^ ]+ \((?:latch|wire|input)\)$", text
+    names, entries = {}, {}
+    for name, current, nxt, kind in re.findall(
+        r"(?m)^  (\S+?)=(\S+)->(\S+) \((wire|latch|input)\)$", text
     ):
-        names.setdefault(2 * (int(current) + 1), []).append(name)
-    return {lit: "/".join(sorted(ids)) for lit, ids in names.items()}
+        check(name not in entries, f"duplicate varmap entry {name}")
+        entries[name] = current, nxt, kind
+        if name.startswith("Verilog::") and current.isdecimal():
+            names.setdefault(2 * (int(current) + 1), []).append(name)
+    return {lit: "/".join(sorted(ids)) for lit, ids in names.items()}, entries
 
 
 def observed_wires(varmap, probes, top):
@@ -313,7 +317,7 @@ class Aag:
                 result[name] = signal
             return result
 
-        names = variable_map(varmap)
+        names, self.varmap = variable_map(varmap)
         self.states = named("l", self.latches, lambda row: names.get(row[0]))
         self.outputs = named("o", self.ordinary)
         for name, literal in observed_wires(varmap, probes, top).items():
@@ -394,36 +398,79 @@ class Aag:
         ]
         file.write_text("\n".join(rows) + "\n")
 
-    def replay(self, identifier, trace, vcd):
-        states = trace.get("states", [])
-        arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
-        loop = trace.get("loop_start")
-        if loop is not None:
-            check(not arrays, "array lasso replay requires VCD word ordering")
-            states = vcd_states(vcd, int(loop))
-        check(identifier in self.properties and states, f"incomplete trace: {identifier}")
-
-        def bit_name(name):
-            # The native variable map may give a literal several equal wire aliases.
-            name = name.split("/", 1)[0]
-            match = re.fullmatch(r"(.+?)\[(\d+)\]", name)
-            return (match[1], int(match[2])) if match else (name, 0)
-
-        widths = {}
-        for name in (*self.inputs, *self.states):
+    def replay_bindings(self):
+        """Keep the ABC interface intact. Map physical bits to recorded HDL samples."""
+        wires, widths, constants = {}, {}, {}
+        for name, (current, nxt, kind) in self.varmap.items():
+            # Include constants and inverted bits when sizing a sparse input.
             signal, index = bit_name(name)
             widths[signal] = max(widths.get(signal, 0), index + 1)
+            if kind == "wire" and nxt == "false" and re.fullmatch(r"Verilog::\$root\.[^:]+", name):
+                if current.isdecimal():
+                    wires.setdefault(2 * (int(current) + 1), []).append(name)
+                elif current in ("true", "false"):
+                    constants[signal, index] = int(current == "true")
 
-        def bits(name, values):
-            signal, index = bit_name(name)
+        bindings = {}
+        for name, lit in self.inputs.items():
+            if lit not in self.required or lit in self.anonymous:
+                continue
+            generated = re.fullmatch(r"(convert::input\d+)\[0\]", name)
+            if generated:
+                check(self.varmap.get(generated[1]) == (str(lit // 2 - 1), "false", "input")
+                      and lit in wires, f"unmapped generated input {name}")
+                bindings[lit] = wires[lit]
+            else:
+                bindings[lit] = name.split("/")
+
+        charge = None
+        for name, row in self.states.items():
+            hidden = re.fullmatch(r"(Verilog::\$root\.[^:]+)::charge", name)
+            if hidden:
+                q = hidden[1]
+                check(charge is None and widths.get(q) == 1 and q in bindings.get(row[1], ())
+                      and q in wires.get(row[1], ())
+                      and self.varmap.get(name) == (str(row[0] // 2 - 1), str(row[1] // 2 - 1), "latch"),
+                      f"unsupported charge latch {name}")
+                charge = name
+            else:
+                # Generated drive-plane wires can share the current literal of
+                # a named latch. They are not extra HDL state variables.
+                bindings[row[0]] = [n for n in name.split("/") if not (
+                    re.fullmatch(r"Verilog::\$root\.[^:]+::drive\[\d+\]", n)
+                    and self.varmap.get(n) == (str(row[0] // 2 - 1), "false", "wire")
+                )]
+        for aliases in bindings.values():
+            check(aliases, "missing named replay signal")
+            for name in aliases:
+                signal, index = bit_name(name)
+                widths[signal] = max(widths.get(signal, 0), index + 1)
+        return bindings, widths, charge, constants
+
+    def replay(self, identifier, trace, vcd):
+        states = trace.get("states", [])
+        check(identifier in self.properties and states, f"incomplete trace: {identifier}")
+        arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
+        loop = trace.get("loop_start")
+        endpoint = len(states) - 1
+        bindings, widths, charge, constants = self.replay_bindings()
+        drivers = charge or any(n.startswith("convert::input") for n in self.inputs)
+
+        resets = self.resets()
+        free = {bit_name(n)[0] for n, reset in resets.items() if reset == "free"}
+
+        def sample(signal, values, initial):
             item = values.get(signal, {})
             check(isinstance(item.get("value"), str), f"missing witness signal or value {signal}")
             value = item["value"]
             width = widths[signal]
+            if "vcd_width" in item:
+                check(item["vcd_width"] == width and (width == 1 or "'" in value),
+                      f"wrong VCD width for {signal}")
             if "array [" in item.get("lhs_type", ""):
                 value = array_value(item)
             if value == "":
-                check(not arrays, f"empty witness value {signal}")
+                check(initial and signal in free and not arrays and not drivers, f"empty witness value {signal}")
                 return 0
             if value in ("true", "false"):
                 check(width == 1, f"invalid Boolean width for {signal}")
@@ -432,27 +479,60 @@ class Aag:
                 number = int(value)
                 signed = item.get("lhs_type", "").startswith("signed ")
                 limit = 1 << (width - int(signed))
-                check(not arrays or (-limit if signed else 0) <= number < limit,
+                check((-limit if signed else 0) <= number < limit,
                       f"out-of-width witness value {signal}={value}")
-                return (number >> index) & 1
+                return number % (1 << width)
             m = re.fullmatch(r"(\d+)'s?[bB]([01_]+)", value)
             check(m and int(m[1]) == len(m[2].replace("_", "")) == width,
                   f"unsupported witness value {signal}={value!r}")
-            return (int(m[2].replace("_", ""), 2) >> index) & 1
+            return int(m[2].replace("_", ""), 2)
 
         check(len(self.anonymous) <= 8, "too many anonymous AIGER inputs to replay")
-        snapshots = []
-        for state in states:
+
+        sources = {bit_name(name)[0] for names in bindings.values() for name in names}
+
+        def snapshot(state, initial=False):
             values = {s["identifier"]: s for s in state}
             check(len(values) == len(state), "duplicate witness signal")
-            fixed = {lit: bits(name, values) for name, lit in self.inputs.items()
-                     if lit in self.required and lit not in self.anonymous}
-            fixed.update({row[0]: bits(name, values) for name, row in self.states.items()})
+            words = {signal: sample(signal, values, initial) for signal in sources}
+            for (signal, index), bit in constants.items():
+                if signal in words:
+                    check((words[signal] >> index) & 1 == bit, f"wrong constant bit in {signal}")
+            return words
+
+        samples = [snapshot(state, i == 0) for i, state in enumerate(states)]
+        if loop is not None:
+            check(not arrays, "array lasso replay requires VCD word ordering")
+            loop = int(loop)
+            full = list(map(snapshot, vcd_states(vcd, loop)))
+            check(full[:len(samples)] == samples, "JSON and VCD witness prefixes differ")
+            samples = full
+            check(0 <= loop < len(samples) - 1, "witness loop is incomplete")
+
+        snapshots = []
+        for words in samples:
+            fixed = {}
+            for lit, aliases in bindings.items():
+                bits = {(words[s] >> i) & 1 for s, i in map(bit_name, aliases)}
+                check(len(bits) == 1, f"inconsistent aliases {aliases}")
+                fixed[lit] = bits.pop()
             snapshots.append(fixed)
 
-        for name, reset in self.resets().items():
-            check(reset == "free" or reset == snapshots[0][self.states[name][0]],
-                  f"witness reset mismatch on {name}")
+        for name, reset in resets.items():
+            if name != charge:
+                check(reset == "free" or reset == snapshots[0][self.states[name][0]],
+                      f"witness reset mismatch on {name}")
+
+        # The hidden trireg latch is not a fresh input. Its only possible
+        # freedom is at reset. Thereafter its value is the preceding q.
+        initial = [{}]
+        if charge:
+            latch, q = self.states[charge][:2]
+            for frame in range(1, len(snapshots)):
+                snapshots[frame][latch] = snapshots[frame - 1][q]
+            initial = [{latch: bit} for bit in (0, 1)
+                       if resets[charge] in ("free", bit)
+                       and (loop != 0 or snapshots[-1][latch] == bit)]
 
         gates = {out: (left, right) for out, left, right in self.gates}
 
@@ -463,32 +543,32 @@ class Aag:
                 env[plain] = value(left) & value(right)
             return env[plain] ^ (lit & 1)
 
-        # Latches are fixed at every frame. Each anonymous choice must satisfy
-        # the constraints and the recorded successor in the same evaluation.
-        seen_bad = False
         for frame, fixed in enumerate(snapshots):
-            last = frame + 1 == len(snapshots)
-            valid = False
-            for choice in range(1 << len(self.anonymous)):
-                env = {0: 0, **fixed}
+            choices = range(1 << len(self.anonymous))
+            for reset, choice in product(initial if frame == 0 else [{}], choices):
+                env = {0: 0, **fixed, **reset}
                 env.update({lit: (choice >> i) & 1 for i, lit in enumerate(self.anonymous)})
                 if not all(value(c) for c in self.constraints):
                     continue
-                if not last and any(value(row[1]) != snapshots[frame + 1][row[0]]
-                                    for row in self.states.values()):
+                if frame + 1 < len(snapshots) and any(
+                    value(row[1]) != snapshots[frame + 1][row[0]] for row in self.states.values()
+                ):
                     continue
-                valid = True
-                if (last or loop is not None) and value(self.properties[identifier]):
-                    seen_bad = True
-                if seen_bad or (not last and loop is None):
-                    break
-            check(valid, f"no consistent witness transition at frame {frame}")
+                if frame == endpoint and not value(self.properties[identifier]):
+                    continue
+                fixed.update(reset)
+                break
+            else:
+                check(frame != endpoint, f"witness does not refute {identifier}")
+                raise ValueError(f"no consistent witness transition at frame {frame}")
         if loop is not None:
-            loop = int(loop)
-            check(0 <= loop < len(snapshots) - 1, "witness loop is incomplete")
             check(all(snapshots[-1][row[0]] == snapshots[loop][row[0]]
                       for row in self.states.values()), "witness loop does not close")
-        check(seen_bad, f"witness does not refute {identifier}")
+
+
+def bit_name(name):
+    match = re.fullmatch(r"(.+?)\[(\d+)\]", name)
+    return (match[1], int(match[2])) if match else (name, 0)
 
 
 def vcd_states(path, loop):
@@ -508,9 +588,10 @@ def vcd_states(path, loop):
         elif fields[0] == "$upscope":
             scopes.pop()
         elif fields[0] == "$var":
-            _, _, _, code, name, *_ = fields
+            _, _, width, code, name, *_ = fields
             prefix = scopes[1:] if scopes and scopes[0] == "$root" else scopes
-            codes[code] = "Verilog::$root." + ".".join([*prefix, name])
+            check(code not in codes, f"duplicate VCD code {code}")
+            codes[code] = "Verilog::$root." + ".".join([*prefix, name]), int(width)
         elif fields[:3] == ["$comment", "witness", "loop"]:
             check(int(fields[3]) == loop, "JSON and VCD loop start differ")
             end = int(fields[5])
@@ -522,12 +603,13 @@ def vcd_states(path, loop):
         elif time is not None:
             if line[0] == "b":
                 bits, code = fields
-                binary = bits[1:].lower().replace("x", "0").replace("z", "0")
+                binary = bits[1:].lower()
                 value = f"{len(binary)}'b{binary}"
             else:
                 value, code = line[0], line[1:]
             if code in codes:
-                values[code] = {"identifier": codes[code], "value": value if value not in ("x", "z") else ""}
+                name, width = codes[code]
+                values[code] = {"identifier": name, "value": value, "vcd_width": width}
     if time is not None:
         states.append(list(values.values()))
     check(end == len(states) - 1, "VCD does not contain the full witness loop")

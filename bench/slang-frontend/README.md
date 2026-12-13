@@ -57,6 +57,15 @@ For each frame the checker tries at most eight reachable anonymous input
 bits, requiring one choice to satisfy every constraint and the recorded
 successor. A finite trace must fail the property at the final frame.
 Larger searches, nested array witnesses and array lassos fail closed.
+
+For driver witnesses the checker binds each reachable `convert::inputN`
+to concrete HDL wire samples at the same variable-map literal. All aliases
+must agree. The full map supplies widths, including constant bits.
+A scalar `q::charge` latch may use an allowed reset at frame zero only.
+Its next literal must be `q`, so each later frame holds the preceding sample.
+For a lasso, consumed samples in the JSON prefix must match the VCD.
+The bad output must hold at the JSON endpoint and the full VCD must
+satisfy all transitions, constraints and loop closure, including charge.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
 [ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/1c60011b8b6783e4a3525addef17a9bf3f72d3b3
