@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`08a5f6cc`][ebmc-revision]. Keep the manifest's origin commits available
+[`5845e63d`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -38,6 +38,9 @@ builder can overflow the stack on that form, including on a relaxed retry.
 The memory cases check bounds, element and slice order, port connections,
 initialization, partial writes and same-address collisions. Both single-port
 priority claims must be refuted while the atomic-word property holds.
+The dual-port row passes `--initial-zero` to both routes and both exports.
+This narrows the initial state by zeroing both memory words and all history
+registers. Addresses, enables and data remain free on both ports.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
@@ -51,4 +54,4 @@ successor. A finite trace must fail the property at the final frame.
 Larger searches, nested array witnesses and array lassos fail closed.
 Run the mutation tests with `python3 bench/slang-frontend/test_replay.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/08a5f6cc4dbb35cabd669f1daffdf6ad5ff59f7b
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/5845e63ddb1d1a4fc50fe2ba730ffea1293acb5d
