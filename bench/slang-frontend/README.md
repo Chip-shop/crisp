@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`75533757`][ebmc-revision]. Keep the manifest's origin commits available
+[`6cdb99fa`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -13,8 +13,9 @@ python3 bench/slang-frontend/differential.py \
 ```
 
 The TSV records the M0 corpus, token controls, and M1 procedural, legacy event,
-hierarchy, generate and loop cases, including each input's origin and exact adaptations. It stages
-inputs and evidence in the output directory. Each command records the ELF's SHA-256.
+hierarchy, generate, loop, function and task cases. It records input origins
+and exact adaptations, stages each input once for both frontends and records
+the ELF's SHA-256 for every command.
 The gate compares names, flags, attached annotations, the module hierarchy,
 RTL, property text, circuit equivalence and verdicts, and replays refutation
 witnesses. A native parser `$source` record for a selected definition must
@@ -27,8 +28,14 @@ At bound two the native frontend refutes the property and both slang modes
 prove it. Once native also proves it, the row must pass the full strict gate
 before it counts toward strict equality.
 The E98 automatic-local row checks strict rejection and one relaxed retry.
-It measures native parity only and is excluded from the strict count.
+Both native and relaxed must prove `follow` through bound 20 and refute
+`stable` with adjacent samples where the output follows the changing input.
+The row is excluded from the strict count.
+The subroutine rows check argument binding, per-call values, generated
+scopes, return order, bounded recursion and task copy-back. Early-return
+recursion is checked separately through the bridge API. The native RTL
+builder can overflow the stack on that form, including on a relaxed retry.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/7553375710f5ee91921f590c7a3b4e1b1dd198a3
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/6cdb99fa855ac0aba7d1ab135da549b24dfaf362

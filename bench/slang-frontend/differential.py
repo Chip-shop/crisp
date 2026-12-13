@@ -202,6 +202,30 @@ def result_lines(text):
     return [line for line in text.splitlines() if line.startswith("[")]
 
 
+def check_automatic_local(out, mode, result, props):
+    follow, stable = ("Verilog::$root.main." + name for name in ("follow", "stable"))
+    check({key: p["status"] for key, p in props.items()} ==
+          {follow: "PROVED up to bound 20", stable: "REFUTED"}
+          and result_lines(result.stdout) == [
+              "[main.follow] always main.y == main.a: PROVED up to bound 20",
+              "[main.stable] always (##1 $stable(main.y)): REFUTED"],
+          f"verdict diff: {mode} returned incorrect automatic-local verdicts")
+    check(not props[follow].get("trace")
+          and not (out / f"{mode}.bmc.main.follow_counterexample.vcd").exists()
+          and (out / f"{mode}.bmc.main.stable_counterexample.vcd").stat().st_size > 0,
+          f"{mode}: stale or missing automatic-local witness")
+    previous = None
+    for frame, state in enumerate(props[stable].get("trace", {}).get("states", [])):
+        values = {item.get("lhs"): item.get("value", "") for item in state}
+        a, y = values.get("main.a", ""), values.get("main.y", "")
+        current = int(a) if a == y and re.fullmatch(r"[0-9]+", a) and int(a) < 256 else None
+        if previous is not None and current is not None and previous != current:
+            print(f"{mode} frames {frame-1},{frame} with y == a at {previous},{current}")
+            return
+        previous = current
+    raise ValueError(f"{mode}: missing adjacent samples where y follows changing a")
+
+
 def diff(native, slang):
     return "\n".join(difflib.unified_diff(
         native.splitlines(), slang.splitlines(), NATIVE, SLANG, lineterm="",
@@ -640,6 +664,9 @@ def row_gate(row, options, root):
 
     if row["mode"] == "fallback":
         if row["case"] == "m1-e98-automatic-local":
+            check(row["control_source"] and row["staged_sha256"] ==
+                  "41eeeacc6e29f35deeb3d8f9445d7af86bb17e4a4ca3203e71591b7543944f8a",
+                  "unexpected automatic-local input")
             strict = ebmc(SLANG, "strict-gap", "--bound", "20", ok=(2,))
             check("slang frontend: automatic local variable not supported" in strict.stderr
                   and "using --frontend ebmc" not in strict.stderr + strict.stdout,
@@ -649,6 +676,8 @@ def row_gate(row, options, root):
         if row["case"] == "m1-e98-automatic-local":
             check("slang frontend: automatic local variable at " in relaxed.stderr,
                   "wrong fallback reason for the automatic local")
+            check_automatic_local(out, NATIVE, native, n_props)
+            check_automatic_local(out, "slang", relaxed, s_props)
         warning = "not supported; using --frontend ebmc for this design"
         check(relaxed.stderr.count(warning) == 1 and warning not in relaxed.stdout,
               "expected exactly one fallback warning on stderr")
