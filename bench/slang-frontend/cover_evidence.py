@@ -6,9 +6,8 @@ import json
 from pathlib import Path
 import re
 
-from differential import (Aag, NATIVE, SLANG, certificate, check, command_runner,
-                          compare_aiger,
-                          diff, digest, model_output, read_symbols, result_lines,
+from differential import (Aag, NATIVE, SLANG, certificate, check, check_labels, check_report,
+                          command_runner, compare_aiger, diff, digest, model_output, read_symbols,
                           typed_differences, without_locations)
 
 
@@ -42,14 +41,6 @@ def twin(source, top):
 def check_twin(source, candidate, top):
     expected, _ = twin(source, top)
     check(candidate == expected, "expected exactly the strong dual")
-
-
-def check_labels(text, assertions, assumptions):
-    symbols = text.partition("\nc\n")[0].splitlines()
-    for prefix, names in (("b", assertions), ("c", assumptions)):
-        labels = [line for line in symbols if line.startswith(prefix)]
-        check(labels == [f"{prefix}{i} {n}" for i, n in enumerate(names)],
-              f"AIGER {prefix} labels differ")
 
 
 def inspect_model(run, elf, mode, src, top, kinds, dual, out, bound):
@@ -99,11 +90,7 @@ def inspect_model(run, elf, mode, src, top, kinds, dual, out, bound):
     props = {p["identifier"]: p for p in entries}
     check(len(props) == len(entries) and props.keys() == kinds.keys(), f"{tag} missing or duplicate result")
     check(all(props[n]["status"] == "ASSUMED" for n in assumptions), "dropped assumption")
-    lines = result_lines(result.stdout)
-    check(len(lines) == len(props) and all(
-        any(line.startswith("[" + n.removeprefix(ROOT) + "] ") and
-            line.endswith(": " + p["status"]) for line in lines) for n, p in props.items()),
-        "printed verdicts and report disagree")
+    lines = check_report(result, props)
     return (symbols, hierarchy, model_output(rtl), model_output(text),
             lines, result.returncode), model, props
 

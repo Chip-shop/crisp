@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the Spec 55 differential gate inside the shared build scope."""
 import argparse
+from collections import Counter
 import csv
 import difflib
 import hashlib
@@ -13,6 +14,10 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 NATIVE, SLANG = "ebmc", "slang-strict"
+MONITOR = "::buechi_state"
+FUNCTIONAL = ["--buechi", "--new-ic3"]
+RAW_LIMITS = {"kind": "UNSUPPORTED: unsupported by k-induction",
+              "pdr": "FAILURE: property not supported by new IC3 engine"}
 SHAPE_CLASSES = {"declaration grouping", "SVA wrapper/cast"}
 DECLARATION_FORMS = {"declarator grouping", "native-only raw decl type and scope",
                      "native-only parameter declaration items"}
@@ -287,6 +292,14 @@ def array_value(signal):
     return f"{count * width}'b" + "".join(reversed(result))
 
 
+def check_labels(text, assertions, assumptions):
+    symbols = text.partition("\nc\n")[0].splitlines()
+    for prefix, names in (("b", assertions), ("c", assumptions)):
+        labels = [line for line in symbols if line.startswith(prefix)]
+        check(labels == [f"{prefix}{i} {n}" for i, n in enumerate(names)],
+              f"AIGER {prefix} labels differ")
+
+
 def certificate(stdout, name, trace, wave, endpoint):
     entries = re.findall(rf"(?m)^{re.escape(name)}: ((?:finite bad frame |witness loop ).+)$", stdout)
     if "loop_start" in trace:
@@ -336,6 +349,7 @@ class Aag:
 
         names, self.varmap = variable_map(varmap)
         self.history = self.history_latches(names)
+        self.monitors = {}
         self.states = named("l", self.latches, lambda row: names.get(row[0]))
         for name, (lit, *_) in self.states.items():
             if lit in self.history or "ebmc::" in name:
@@ -417,6 +431,51 @@ class Aag:
                           len(lanes[word]) == len(lanes[prev[0]]), f"broken history chain {word}")
         return history
 
+    def bind_monitors(self, aag, raw_map, assertions, assumptions):
+        """Check every physical input and latch before reconstructing a safety monitor."""
+        check_labels(aag, assertions, assumptions)
+        check(assertions and list(self.properties) == assertions and
+              len(self.constraints) == len(assumptions) and not self.outputs,
+              "wrong monitor outputs")
+        check(not self.history and not self.anonymous and
+              all(len(row) == 2 or (len(row) == 3 and row[2] in (0, 1)) for row in self.latches),
+              "nondeterministic monitor model")
+        _, raw = variable_map(raw_map)
+        ordinary = {n: k for n, (_, _, k) in self.varmap.items() if MONITOR not in n}
+        check(ordinary == {n: k for n, (_, _, k) in raw.items()} and
+              all(re.fullmatch(r"Verilog::\$root\.[^:/]+", n) for n in raw),
+              "monitor changed ordinary signals")
+        inputs, latches, lanes = {}, set(), {}
+        for name, (cur, nxt, kind) in self.varmap.items():
+            word, bit = bit_name(name)
+            if kind == "wire" and name in raw:
+                continue
+            check(cur.isdecimal(), f"invalid monitor map entry {name}")
+            lit = 2 * (int(cur) + 1)
+            if kind == "input" and name in raw:
+                label = f"{word}[{bit}]"
+                check(label not in inputs and nxt == "false", f"ambiguous input {name}")
+                inputs[label] = lit
+                continue
+            check(kind == "latch" and name in self.states and lit not in latches,
+                  f"unknown monitor latch {name}")
+            check(re.fullmatch(r"true|false|!?\d+", nxt), f"invalid next literal {name}")
+            successor = (int(nxt == "true") if nxt in ("true", "false") else
+                         2 * (int(nxt.lstrip("!")) + 1) + nxt.startswith("!"))
+            check(self.states[name][:2] == (lit, successor), f"monitor latch mismatch {name}")
+            latches.add(lit)
+            if name not in raw:
+                check(word.endswith(MONITOR) and word[:-len(MONITOR)] in assertions + assumptions
+                      and name in (word, f"{word}[{bit}]"), f"unowned monitor {name}")
+                lanes.setdefault(word, []).append(bit)
+                self.monitors[lit] = (name, successor)
+        check(self.monitors and inputs == self.inputs and len(latches) == len(self.latches)
+              and len(set(inputs.values()) | latches) == len(inputs) + len(latches),
+              "incomplete or aliased monitor interface")
+        for word, bits in lanes.items():
+            check(sorted(bits) == list(range(len(bits))) and
+                  (word not in self.varmap or bits == [0]), f"incomplete monitor {word}")
+
     def resets(self):
         return {
             name: (row[2] if len(row) == 3 and row[2] != row[0] else "free"
@@ -429,6 +488,7 @@ class Aag:
             left, right = getattr(self, key), getattr(other, key)
             check(left.keys() == right.keys(), f"AIGER {key} differ: {left.keys() ^ right.keys()}")
         check(self.resets() == other.resets(), "AIGER initialization differs")
+        check(self.monitors == other.monitors, "monitor state numbering differs")
         check(len(self.constraints) == len(other.constraints), "AIGER constraint counts differ")
 
     def save_for_abc(self, file, opened):
@@ -604,15 +664,18 @@ class Aag:
         endpoint = len(states) - 1
         bindings, widths, charge, constants, held = self.replay_bindings()
         history = {word for word, *_ in self.history.values()}
-        derive = self.history if word_bmc else {}
-        if history:
-            check(vcd is not None, "missing history VCD")
+        derive = {lit: row[3] for lit, row in self.history.items()} if word_bmc else {}
+        monitors = {bit_name(name)[0] for name, _ in self.monitors.values()}
+        if monitors and not any(MONITOR in s["identifier"] for frame in states for s in frame):
+            derive = {lit: nxt for lit, (_, nxt) in self.monitors.items()}
+        if history or monitors:
+            check(vcd is not None, "missing witness VCD")
             certificate(stdout, identifier.removeprefix("Verilog::$root."), trace, vcd, endpoint)
             check(not self.anonymous and not charge, "ambiguous history inputs")
             if derive:
                 for lit in derive:
                     del bindings[lit]
-        if held or history:
+        if held or history or monitors:
             concrete = True
         drivers = charge or any(n.startswith("convert::input") for n in self.inputs)
 
@@ -656,6 +719,9 @@ class Aag:
         def snapshot(state, initial=False):
             values = {s["identifier"]: s for s in state}
             check(len(values) == len(state), "duplicate witness signal")
+            if monitors:
+                check({s for s in values if MONITOR in s} == (set() if derive else monitors),
+                      "unexpected or incomplete monitor samples")
             if history:
                 expected = set() if derive else history
                 check({s for s in values if s.startswith("ebmc::")} == expected,
@@ -669,8 +735,10 @@ class Aag:
         samples = [snapshot(state, i == 0) for i, state in enumerate(states)]
         check(loop is None or (type(loop) is int and vcd is not None), "invalid witness loop")
         check(not concrete or vcd is not None, "missing concrete witness VCD")
-        frames = vcd_states(vcd, loop, endpoint if concrete else None,
-                            history if not derive else ()) if vcd is not None else []
+        frames = []
+        if vcd is not None:
+            frames = vcd_states(vcd, loop, endpoint if concrete else None,
+                                history if not derive else (), monitors if not derive else ())
         if loop is not None or concrete:
             check(not arrays, "array lasso replay requires VCD word ordering")
             full = list(map(snapshot, frames))
@@ -688,10 +756,11 @@ class Aag:
                 fixed[lit] = bits.pop()
             snapshots.append(fixed)
 
-        # Word BMC reads earlier frames directly. Reconstruct only the
-        # omitted instrumentation, using the same simultaneous AIG steps.
+        # Reconstruct only omitted instrumentation from the exported reset
+        # and the preceding frame's simultaneous next-state functions.
         if derive:
-            snapshots[0].update(dict.fromkeys(derive, 0))
+            snapshots[0].update({row[0]: resets[n] for n, row in self.states.items()
+                                 if row[0] in derive})
         for name, reset in resets.items():
             if name != charge:
                 check(reset == "free" or reset == snapshots[0][self.states[name][0]],
@@ -726,11 +795,13 @@ class Aag:
                     continue
                 if derive and frame + 1 < len(snapshots):
                     snapshots[frame + 1].update(
-                        (lit, value(row[3])) for lit, row in derive.items())
+                        (lit, value(nxt)) for lit, nxt in derive.items())
                 if frame + 1 < len(snapshots) and any(
                     value(row[1]) != snapshots[frame + 1][row[0]] for row in self.states.values()
                 ):
                     continue
+                if monitors and frame < endpoint:
+                    check(not value(self.properties[identifier]), "monitor failed before certified frame")
                 if frame == endpoint and not value(self.properties[identifier]):
                     continue
                 fixed.update(reset)
@@ -748,7 +819,7 @@ def bit_name(name):
     return (match[1], int(match[2])) if match else (name, 0)
 
 
-def vcd_states(path, loop, finite_endpoint=None, history=()):
+def vcd_states(path, loop, finite_endpoint=None, history=(), monitors=()):
     """Read the full lasso, since EBMC JSON stops at the first bad frame."""
     scopes = []
     codes = {}
@@ -783,7 +854,10 @@ def vcd_states(path, loop, finite_endpoint=None, history=()):
             check(not code.startswith("ebmc::"), "reserved history VCD code")
             prefix = scopes[1:] if scopes and scopes[0] == "$root" else scopes
             check(code not in codes, f"duplicate VCD code {code}")
-            codes[code] = "Verilog::$root." + ".".join([*prefix, name]), int(width)
+            signal = "Verilog::$root." + ".".join([*prefix, name])
+            if MONITOR in signal or MONITOR in code:
+                check(signal in monitors, f"unexpected monitor declaration {signal}")
+            codes[code] = signal, int(width)
         elif fields[0].startswith("#"):
             updates.clear()
             if time is not None:
@@ -797,6 +871,8 @@ def vcd_states(path, loop, finite_endpoint=None, history=()):
                 value = f"{len(binary)}'b{binary}"
             else:
                 value, code = line[0], line[1:]
+            if MONITOR in code:
+                check(code in codes and MONITOR in codes[code][0], "unbound monitor VCD code")
             if code.startswith("ebmc::"):
                 # Instrumented traces emit updates without $var declarations.
                 check(code in history and code not in updates, f"invalid history VCD code {code}")
@@ -805,6 +881,9 @@ def vcd_states(path, loop, finite_endpoint=None, history=()):
                 values[code] = {"identifier": code, "value": value, "vcd_width": width}
             elif code in codes:
                 name, width = codes[code]
+                if MONITOR in name:
+                    check(name not in updates, f"duplicate monitor update {name}")
+                    updates.add(name)
                 values[code] = {"identifier": name, "value": value, "vcd_width": width}
     if time is not None:
         states.append(list(values.values()))
@@ -939,10 +1018,50 @@ def command_runner(ebmc, out, root):
     return run
 
 
-def row_gate(row, options, root):
+def check_report(result, props, backend=None):
+    lines = result_lines(result.stdout)
+    check(len(lines) == len(props) and all(
+        any(line.startswith("[" + n.removeprefix("Verilog::$root.") + "] ") and
+            line.endswith(": " + p["status"]) for line in lines) for n, p in props.items()),
+        "printed verdicts and report disagree")
+    if backend:
+        failed = any(p["status"] not in ("PROVED", "PROVED up to bound 20", "ASSUMED")
+                     for p in props.values())
+        check(result.returncode == (10 if failed else 0), "monitor exit code differs from report")
+        if backend == "bmc":
+            check(all(1 <= len(p.get("trace", {}).get("states", [])) <= 21
+                      for p in props.values() if p["status"] == "REFUTED"),
+                  "missing or out-of-bound monitor witness")
+    return lines
+
+
+def monitor_roles(symbols, top, properties):
+    typed = re.findall(r"(?m)^      \d+: verilog_(assert|assume|restrict)_property\n"
+                       r"          \* identifier: (\S+)$", symbols["Verilog::" + top][1])
+    check(sorted(n for _, n in typed) == sorted(properties), "expected flat concurrent properties")
+    return ([n for k, n in typed if k == "assert"], [n for k, n in typed if k != "assert"])
+
+
+def raw_rejection(result, fmt, assertions, assumptions):
+    matches = re.findall(rf"(?m){fmt}: unsupported (property|assumption) '([^']+)' "
+                         r"\(expected always with a non-temporal operand\)$", result.stderr)
+    check(result.returncode == 6 and len(matches) == 1, f"unexpected {fmt} failure")
+    kind, name = matches[0]
+    check("Verilog::$root." + name in (assertions if kind == "property" else assumptions),
+          f"unexpected rejected {kind} {name}")
+    return kind, name
+
+
+def row_gate(row, options, root, counts=None):
     out = options.out / row["case"]
     out.mkdir(exist_ok=True)
     run = command_runner(options.ebmc, out, root)
+    monitor = row["mode"] == "monitor"
+    if monitor:
+        check((row.get("origin_commit") or row.get("control_source")) and row["staged_sha256"]
+              and not row["pedantic_diagnostic"] and not row.get("probes")
+              and all(re.fullmatch(r"-D\w+(?:=\d+)?|--initial-zero", a)
+                      for a in shlex.split(row["args"])), "invalid monitor options")
     if row.get("origin_commit") or row.get("control_source"):
         sources = options.out / "inputs"
         sources.mkdir(exist_ok=True)
@@ -974,8 +1093,11 @@ def row_gate(row, options, root):
     design += shlex.split(row["args"])
 
     def ebmc(mode, stage, *flags, ok=(0,)):
-        return run([options.ebmc, "--frontend", mode, *design, *flags],
-                   f"{mode}.{stage}", ok=ok)
+        result = run([options.ebmc, "--frontend", mode, *design, *flags],
+                     f"{mode}.{stage}", ok=ok)
+        if monitor:
+            check("using --frontend ebmc" not in result.stdout + result.stderr, "monitor fallback")
+        return result
 
     def verdicts(mode, stage, *args, empty=False):
         report = out / f"{mode}.{stage}.json"
@@ -1085,9 +1207,22 @@ def row_gate(row, options, root):
     identical_pairings = 0
     inputs = {}
     exported = {}
+    raw_maps, failures = {}, []
+    if monitor:
+        check(not shape_diff, "monitor requires exact module values")
+        roles = monitor_roles(read_symbols(without_locations(native_dump.stdout)), row["top"], properties)
     for mode in (NATIVE, frontend):
         model = out / f"{mode}.aag"
         result = ebmc(mode, "aiger", "--aiger", "--outfile", model, ok=(0, 2, 6, 10))
+        if monitor:
+            failures.append(raw_rejection(result, "AIGER", *roles))
+            btor = ebmc(mode, "btor2", "--btor2", "--outfile", out / f"{mode}.btor2", ok=(6,))
+            failures.append(raw_rejection(btor, "BTOR2", *roles))
+            raw_maps[mode] = ebmc(mode, "raw-map", "--show-varmap").stdout
+            model = out / f"{mode}.monitor.aag"
+            ebmc(mode, "monitor", *FUNCTIONAL, "--aiger", "--outfile", model)
+            inputs[mode] = model, ebmc(mode, "monitor-map", *FUNCTIONAL, "--show-varmap").stdout
+            continue
         if result.returncode == 0:
             varmap = ebmc(mode, "varmap", "--show-varmap").stdout
             inputs[mode] = model, varmap
@@ -1100,8 +1235,11 @@ def row_gate(row, options, root):
         for mode, (model, varmap) in inputs.items():
             aiger[mode] = Aag(
                 model, varmap, row.get("probes", "").split(","), row["top"],
-                identical_export=identical,
+                identical_export=identical and not monitor,
             )
+            if monitor:
+                check(len(set(failures)) == 1, "raw exporter rejections differ")
+                aiger[mode].bind_monitors(model.read_text(), raw_maps[mode], *roles)
         compare_aiger(aiger[NATIVE], aiger[frontend], run, out, options.abc, options.aigtoaig)
         identical_pairings = aiger[NATIVE].identical_pairings
     else:
@@ -1124,6 +1262,10 @@ def row_gate(row, options, root):
     engines = [("bmc", ["--bound", "20"]), ("kind", ["--k-induction", "--bound", "20"])]
     if len(aiger) == 2:
         engines.append(("pdr", ["--new-ic3"]))
+    if monitor:
+        engines.append(("functional", FUNCTIONAL))
+    unsupported = replays = 0
+    definitive, bounded = {}, set()
     for backend, flags in engines:
         verdict = []
         witnesses = {}
@@ -1134,6 +1276,8 @@ def row_gate(row, options, root):
                       and "[main.u.p] always !main.u.d: REFUTED" in result.stdout,
                       "expected frame-zero refutation on the floating input")
             check(sorted(props) == sorted(properties), f"{backend} property set changed")
+            if monitor:
+                check_report(result, props, backend)
             verdict.append((
                 result.returncode, {p: r["status"] for p, r in props.items()},
                 result_lines(result.stdout),
@@ -1142,12 +1286,36 @@ def row_gate(row, options, root):
         check(verdict[0] == verdict[1], f"verdict diff: {backend}: {verdict}")
         for mode, (props, stdout) in witnesses.items():
             for identifier, details in props.items():
+                status = details["status"]
+                if monitor:
+                    if backend in RAW_LIMITS and status == RAW_LIMITS[backend]:
+                        check(identifier in roles[0], "unsupported monitor assumption")
+                        unsupported += int(mode == NATIVE)
+                    elif identifier in roles[1]:
+                        check(status == "ASSUMED", "dropped monitor constraint")
+                    else:
+                        check(status in ("PROVED", "REFUTED") or
+                              (backend == "bmc" and status == "PROVED up to bound 20"),
+                              f"invalid {backend} monitor result {status}")
+                        if status in ("PROVED", "REFUTED"):
+                            check(definitive.setdefault(identifier, status) == status,
+                                  f"verdict diff: incompatible engines for {identifier}")
+                        if status == "PROVED up to bound 20":
+                            bounded.add(identifier)
+                        if status == "REFUTED" and identifier in bounded:
+                            check(len(details.get("trace", {}).get("states", [])) > 21,
+                                  f"verdict diff: refuted within BMC bound for {identifier}")
+                    if status != "REFUTED":
+                        stem = f"{mode}.{backend}." + identifier.removeprefix("Verilog::$root.")
+                        check("trace" not in details and not (out / (stem + "_counterexample.vcd")).exists(),
+                              "stale monitor evidence")
                 if details["status"].startswith("REFUTED"):
                     check(mode in aiger, "BTOR2 witness replay not available")
                     name = identifier.removeprefix("Verilog::$root.")
                     vcd = out / f"{mode}.{backend}.{name}_counterexample.vcd"
                     aiger[mode].replay(identifier, details.get("trace", {}), vcd,
                                        word_bmc=backend == "bmc", stdout=stdout)
+                    replays += 1
     if shape_diff:
         check(pin == fingerprint and classes and classes <= SHAPE_CLASSES
               and row.get("shape_reason")
@@ -1158,6 +1326,9 @@ def row_gate(row, options, root):
         check(len(aiger) == 2, "a pinned module shape requires ABC equivalence")
     else:
         check(not pin, "stale module shape allowance")
+    if counts is not None:
+        counts.update(cec=int(bool(aiger)), dsec=int(bool(aiger and aiger[NATIVE].states)),
+                      replays=replays, monitor_rows=int(monitor), raw_unsupported=unsupported)
     return ("strict" if frontend == SLANG else "pedantic", bool(shape_diff), identical_pairings)
 
 
@@ -1182,12 +1353,13 @@ def main():
     results = {}
     pinned = 0
     paired = 0
+    counts = Counter()
     for row in rows:
         for field in ("control_source", "source_diff"):
             row[field] = re.sub(r"\\([nrt\\])", lambda m: escape[m[1]], row.get(field) or "")
         print(row["case"], flush=True)
         try:
-            status, allowlisted, pairings = row_gate(row, options, options.ebmc_repo.resolve())
+            status, allowlisted, pairings = row_gate(row, options, options.ebmc_repo.resolve(), counts)
             pinned += allowlisted
             paired += pairings
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
@@ -1198,6 +1370,9 @@ def main():
                 return 1
         results[status] = results.get(status, 0) + 1
     print("status\tcount")
+    if counts["monitor_rows"]:
+        counts["total"] = sum(results.values())
+        results.update(counts)
     for status, count in sorted({**results, "allowlisted_rows": pinned,
                                  "identical_export_input_pairings": paired}.items()):
         print(f"{status}\t{count}")
