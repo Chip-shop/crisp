@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`50175cb1`][ebmc-revision]. Keep the manifest's origin commits available
+[`57eeb8e5`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -205,4 +205,4 @@ single-route diagnostics. The cover results stay separate from the TSV totals.
 Delayed and pending sequences are outside this Boolean scope.
 Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/50175cb146dbd688253415c17e5662d103922672
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/57eeb8e5625ca424656a98b7d8dfaf4971b541c7
