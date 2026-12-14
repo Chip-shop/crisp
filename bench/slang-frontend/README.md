@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`ff278a38`][ebmc-revision]. Keep the manifest's origin commits available
+[`4fba0815`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -106,6 +106,12 @@ names and widths can identify them. Both modes check the original
 bad frame against the printed certificate, subsequent transitions
 and loop closure.
 
+The bounded timing slice adds four direct cases and twelve monitor cases.
+It checks coincident and next-cycle consequences, both orders of multiple
+matches, delay ranges, zero-delay fusion and reset at and after a deadline.
+Timed followed-by remains outside admission because the native evaluator
+can refute a sequence before the last legal alternative.
+
 ## Deterministic safety monitors
 
 Use TSV mode `monitor` only for a flat safety case rejected by both raw
@@ -160,4 +166,4 @@ single-route diagnostics. The cover results stay separate from the TSV totals.
 Delayed and pending sequences are outside this Boolean scope.
 Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/ff278a382a5511418aa2419f9c7b52bfe378522c
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/4fba081583b4c2abf2613a09f573e501703fcb6b
