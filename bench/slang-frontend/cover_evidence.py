@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import re
 
-from differential import (Aag, NATIVE, SLANG, check, command_runner, compare_aiger,
+from differential import (Aag, NATIVE, SLANG, certificate, check, command_runner,
+                          compare_aiger,
                           diff, digest, model_output, read_symbols, result_lines,
                           typed_differences, without_locations)
 
@@ -105,20 +106,6 @@ def inspect_model(run, elf, mode, src, top, kinds, dual, out, bound):
         "printed verdicts and report disagree")
     return (symbols, hierarchy, model_output(rtl), model_output(text),
             lines, result.returncode), model, props
-
-
-def certificate(stdout, name, trace, wave, endpoint):
-    entries = re.findall(rf"(?m)^{re.escape(name)}: ((?:finite bad frame |witness loop ).+)$", stdout)
-    if "loop_start" in trace:
-        markers = re.findall(r"(?m)^\$comment witness loop (\d+) -> (\d+) \(equal endpoints\) \$end$",
-                             wave.read_text())
-        check(len(markers) == 1 and int(markers[0][0]) == trace["loop_start"],
-              "inconsistent witness loop")
-        start, end = markers[0]
-        expected = f"witness loop {start} -> {end} (equal endpoints), bad frame {endpoint}"
-    else:
-        expected = f"finite bad frame {endpoint} has an infinite extension by totality"
-    check(entries == [expected], "witness certificate differs from trace")
 
 
 def validate(out, mode, bound, kinds, selected, dual, original, other):

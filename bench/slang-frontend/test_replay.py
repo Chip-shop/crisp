@@ -320,7 +320,7 @@ PAST_MAP = """  Verilog::$root.main.d=0->false (input)
 
 class HistoryReplayTest(unittest.TestCase):
     def replay(self, mapping=PAST_MAP, circuit=PAST, *, word=False, samples=True,
-               previous="011", omit="", suffix="", loop=2):
+               previous="011", omit="", suffix="", loop=2, extend=False):
         file, wave = Mock(), Mock()
         file.read_text.return_value = circuit
         states = []
@@ -337,14 +337,19 @@ class HistoryReplayTest(unittest.TestCase):
                             vcd.append(bits[i] + name)
             states.append(state)
         wave.read_text.return_value = "\n".join([*vcd, "#3", suffix])
+        if extend:
+            states.append(states[-1])
+        evidence = f"bad: witness loop {loop} -> 3 (equal endpoints), bad frame 2"
         Aag(file, mapping, [], "main").replay(
-            "bad", {"states": states, "loop_start": loop}, wave, word_bmc=word)
+            "bad", {"states": states, "loop_start": loop}, wave, word_bmc=word, stdout=evidence)
 
     def test_two_depths(self):
         self.replay()
         self.replay(word=True, samples=False)
 
     def test_mapping(self):
+        with self.assertRaisesRegex(ValueError, "duplicate AIGER symbol"):
+            self.replay(circuit=PAST.replace("b0 bad", "l0 other\nl0 ebmc::$past1@1\nb0 bad"))
         for old, new in (("->!0", "->0"), ("@2", "@3"), ("past2", "past1"),
                          ("@2", "@2[1]"), ("=2->", "=1->"), ("$past", "$other")):
             with self.subTest(new=new), self.assertRaises(ValueError):
@@ -361,6 +366,9 @@ class HistoryReplayTest(unittest.TestCase):
                 self.replay(**changes)
 
     def test_word_endpoint_and_loop(self):
+        # The bad output remains true at frame 3, but only frame 2 was certified.
+        with self.assertRaisesRegex(ValueError, "certificate"):
+            self.replay(word=True, samples=False, extend=True)
         for changes in (dict(loop=1), dict(circuit=PAST.replace("\n6\ni0", "\n7\ni0"))):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.replay(word=True, samples=False, **changes)

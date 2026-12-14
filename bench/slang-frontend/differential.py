@@ -287,6 +287,20 @@ def array_value(signal):
     return f"{count * width}'b" + "".join(reversed(result))
 
 
+def certificate(stdout, name, trace, wave, endpoint):
+    entries = re.findall(rf"(?m)^{re.escape(name)}: ((?:finite bad frame |witness loop ).+)$", stdout)
+    if "loop_start" in trace:
+        markers = re.findall(r"(?m)^\$comment witness loop (\d+) -> (\d+) \(equal endpoints\) \$end$",
+                             wave.read_text())
+        check(len(markers) == 1 and int(markers[0][0]) == trace["loop_start"],
+              "inconsistent witness loop")
+        start, end = markers[0]
+        expected = f"witness loop {start} -> {end} (equal endpoints), bad frame {endpoint}"
+    else:
+        expected = f"finite bad frame {endpoint} has an infinite extension by totality"
+    check(entries == [expected], "witness certificate differs from trace")
+
+
 class Aag:
     def __init__(self, file, varmap, probes, top, identical_export=False):
         lines = iter(file.read_text().splitlines())
@@ -307,6 +321,7 @@ class Aag:
                 break
             key, sep, name = line.partition(" ")
             if sep:
+                check(key not in symbols, f"duplicate AIGER symbol {key}")
                 symbols[key] = name
 
         def named(prefix, signals, fallback=lambda _signal: None):
@@ -581,7 +596,7 @@ class Aag:
                   f"inverted driver alias {signal}[{index}]")
         return bindings, widths, charge, constants, held
 
-    def replay(self, identifier, trace, vcd, *, concrete=False, word_bmc=False):
+    def replay(self, identifier, trace, vcd, *, concrete=False, word_bmc=False, stdout=""):
         states = trace.get("states", [])
         check(identifier in self.properties and states, f"incomplete trace: {identifier}")
         arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
@@ -591,6 +606,8 @@ class Aag:
         history = {word for word, *_ in self.history.values()}
         derive = self.history if word_bmc else {}
         if history:
+            check(vcd is not None, "missing history VCD")
+            certificate(stdout, identifier.removeprefix("Verilog::$root."), trace, vcd, endpoint)
             check(not self.anonymous and not charge, "ambiguous history inputs")
             if derive:
                 for lit in derive:
@@ -1121,16 +1138,16 @@ def row_gate(row, options, root):
                 result.returncode, {p: r["status"] for p, r in props.items()},
                 result_lines(result.stdout),
             ))
-            witnesses[mode] = props
+            witnesses[mode] = props, result.stdout
         check(verdict[0] == verdict[1], f"verdict diff: {backend}: {verdict}")
-        for mode, props in witnesses.items():
+        for mode, (props, stdout) in witnesses.items():
             for identifier, details in props.items():
                 if details["status"].startswith("REFUTED"):
                     check(mode in aiger, "BTOR2 witness replay not available")
                     name = identifier.removeprefix("Verilog::$root.")
                     vcd = out / f"{mode}.{backend}.{name}_counterexample.vcd"
                     aiger[mode].replay(identifier, details.get("trace", {}), vcd,
-                                       word_bmc=backend == "bmc")
+                                       word_bmc=backend == "bmc", stdout=stdout)
     if shape_diff:
         check(pin == fingerprint and classes and classes <= SHAPE_CLASSES
               and row.get("shape_reason")

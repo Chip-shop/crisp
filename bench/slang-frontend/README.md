@@ -98,7 +98,8 @@ from reset and the preceding frame. Instrumented runs must supply
 every history word in JSON and matching updates in the VCD. EBMC emits
 these internal updates without declarations. Only verified history
 names and widths can identify them. Both modes check the original
-bad frame, subsequent transitions and loop closure.
+bad frame against the printed certificate, subsequent transitions
+and loop closure.
 
 ## Boolean cover evidence
 
