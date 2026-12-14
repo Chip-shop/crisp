@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`28d35fc2`][ebmc-revision]. Keep the manifest's origin commits available
+[`9373f82e`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -141,6 +141,12 @@ resets and simultaneous AIGER transitions. The summary includes these
 rows in the strict count and reports monitor rows separately. Each raw
 unsupported property counts once per engine across the matched pair.
 
+The temporal property slice checks Boolean composition, conditional
+branches, ordered case items, bounded nexttime and interval deadlines,
+abort guards and a negated assumption. Genuine liveness checks use
+certified lassos separately. They do not contribute to the strict totals.
+A later reported failure cannot replace an earlier monitor failure.
+
 ## Frozen assertion captures
 
 Use TSV mode `capture` only for a flat model with one captured assertion
@@ -205,4 +211,4 @@ single-route diagnostics. The cover results stay separate from the TSV totals.
 Delayed and pending sequences are outside this Boolean scope.
 Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/28d35fc287d68267b1a9e7b802d6e1d44a59c896
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/9373f82ea795e433fb3a859e06201a06d072c4d5
