@@ -124,9 +124,10 @@ $(SMART)/build: | $(SMART)/CMakeLists.txt
 $(SMART)/build $(VEVAL)/build:
 	@if test -L "$@"; then unlink "$@"; fi; mkdir -p "$@"
 
-smart: ebmc smart-deps | $(SMART)/build
+smart: ebmc slang smart-deps | $(SMART)/build
 	$(CMAKE) -S "$(SMART)" -B "$(SMART)/build" -DCMAKE_BUILD_TYPE=Release \
 		-DSMART_EXTERNAL_HWCBMC=ON -DSMART_HWCBMC_DIR="$(abspath $(HWCBMC))" \
+		-DSLANG_ROOT="$(abspath $(SLANG))" -DSLANG_BUILD_DIR="$(abspath $(SLANG)/build)" \
 		-DSMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" -DCVC5_ROOT="$(abspath $(CVC5_ROOT))"
 	$(CMAKE) --build "$(SMART)/build" --target smart --parallel "$(JOBS)"
 
