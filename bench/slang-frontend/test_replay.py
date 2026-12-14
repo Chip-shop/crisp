@@ -456,5 +456,121 @@ c0 {root}guard
             check_report(result, props, "bmc")
 
 
+class CaptureReplayTest(unittest.TestCase):
+    # q' = d & K and bad = q & K. The guard forces d, and K is fixed at reset.
+    root = "Verilog::$root.main."
+    circuit = f"""aag 6 2 2 0 2 2 1
+2
+4
+6 6 6
+8 10
+0
+12
+2
+10 2 6
+12 8 6
+i0 {root}d[0]
+i1 convert::input0[0]
+b0 {root}keep
+b1 {root}p
+c0 {root}guard
+"""
+    raw = f"""  {root}d=0->false (input)
+  {root}p.local=1->false (wire)
+  convert::input0=1->false (input)
+  {root}bus[0]=!0->false (wire)
+  {root}bus[1]=true->false (wire)
+"""
+    mapping = raw + f"""  {root}p::buechi_capture=2->2 (latch)
+  {root}p::buechi_state=3->4 (latch)
+"""
+
+    def model(self, circuit=circuit, mapping=mapping, raw=raw, owner="p"):
+        file = Mock()
+        file.read_text.return_value = circuit
+        model = Aag(file, mapping, [], "main")
+        model.bind_monitors(circuit, raw, [self.root + "keep", self.root + "p"],
+                            [self.root + "guard"], capture_owner=self.root + owner if owner else None,
+                            local_names={self.root + "p.local"})
+        return model
+
+    def replay(self, circuit=circuit, data="11", bus=None, monitor="", loop=None,
+               extra="", inject=False, endpoint=1):
+        model = self.model(circuit)
+        marker = ("finite witness with proved total extension" if loop is None else
+                  f"witness loop {loop} -> {len(data)-1} (equal endpoints)")
+        cert = (f"finite bad frame {endpoint} has an infinite extension by totality" if loop is None
+                else f"{marker}, bad frame {endpoint}")
+        wave = [f"$comment {marker} $end", "$scope module main $end",
+                "$var wire 1 a d $end", "$var wire 2 b bus $end"]
+        if monitor:
+            wave.append("$var reg 1 q p::buechi_state $end")
+        states = []
+        for i, d in enumerate(data):
+            bits = bus or ("10" if d == "1" else "11")
+            wave.extend([f"#{i}", d + "a", "b" + bits + " b"])
+            state = [{"identifier": self.root + "d", "value": d},
+                     {"identifier": self.root + "bus", "value": "2'b" + bits}]
+            if monitor:
+                wave.append(monitor[i] + "q")
+                state.append({"identifier": self.root + "p::buechi_state", "value": monitor[i]})
+            if inject:
+                state.append({"identifier": self.root + "p::buechi_capture", "value": "1"})
+            states.append(state)
+        vcd = Mock()
+        vcd.read_text.return_value = "\n".join(wave + [extra])
+        trace = {"states": states[:endpoint+1]}
+        if loop is not None:
+            trace["loop_start"] = loop
+        model.replay(self.root + "p", trace, vcd, stdout="main.p: " + cert)
+
+    def test_constant_word_and_full_loop(self):
+        self.replay()
+        self.replay(monitor="01")
+        self.replay(data="111", loop=1)
+        with self.assertRaisesRegex(ValueError, "no fixed capture"):
+            self.replay(data="111", loop=0)
+        with self.assertRaisesRegex(ValueError, "constraint"):
+            self.replay(data="110", loop=1)
+        with self.assertRaisesRegex(ValueError, "no fixed capture"):
+            self.replay(self.circuit.replace("12 8 6", "12 8 7"))
+
+    def test_earliest_across_words(self):
+        with self.assertRaisesRegex(ValueError, "before certified"):
+            self.replay(data="111", endpoint=2)
+        # K=0 fits the reported monitor and fails at 1. K=1 already fails at 0.
+        alt = self.circuit.replace("10 2 6", "10 2 7").replace("12 8 6", "12 9 7")
+        with self.assertRaisesRegex(ValueError, "before certified"):
+            self.replay(alt.replace("\n12\n", "\n13\n"), monitor="01")
+
+    def test_capture_evidence(self):
+        for bus in ("00", "11", "1x"):
+            with self.subTest(bus=bus), self.assertRaises(ValueError):
+                self.replay(bus=bus)
+        with self.assertRaises(ValueError):
+            self.replay(monitor="00")
+        with self.assertRaisesRegex(ValueError, "capture sample"):
+            self.replay(inject=True)
+        for text in ("$var reg 1 k p::buechi_capture $end", "1p::buechi_capture",
+                     "$var reg 1 p::buechi_capture x $end", "0a"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.replay(extra=text)
+
+    def test_capture_isolation(self):
+        for owner in (None, "keep", "missing"):
+            with self.assertRaises(ValueError):
+                self.model(owner=owner)
+        for old, new in (("6 6 6", "6 6 0"), ("6 6 6", "6 4 6"), ("8 10", "8 10 8"),
+                         ("10 2 6", "10 4 6"), ("\n0\n12", "\n6\n12"),
+                         ("12\n2\n", "12\n6\n"), ("12\n2\n", "2\n2\n")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                self.model(self.circuit.replace(old, new))
+        for old, new in (("capture=", "capture[1]="), ("capture=", "capture[4]="),
+                         ("capture=2->2", "capture=2->!2"), ("p::", "keep::"),
+                         ("local=1", "local=!1"), ("local=1", "local=0")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                self.model(mapping=self.mapping.replace(old, new))
+
+
 if __name__ == "__main__":
     unittest.main()

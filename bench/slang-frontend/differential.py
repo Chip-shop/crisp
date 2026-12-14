@@ -15,6 +15,7 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 NATIVE, SLANG = "ebmc", "slang-strict"
 MONITOR = "::buechi_state"
+CAPTURE = "::buechi_capture"
 FUNCTIONAL = ["--buechi", "--new-ic3"]
 RAW_LIMITS = {"kind": "UNSUPPORTED: unsupported by k-induction",
               "pdr": "FAILURE: property not supported by new IC3 engine"}
@@ -350,6 +351,9 @@ class Aag:
         names, self.varmap = variable_map(varmap)
         self.history = self.history_latches(names)
         self.monitors = {}
+        self.capture = {}
+        self.capture_wires = {}
+        self.capture_owner = None
         self.states = named("l", self.latches, lambda row: names.get(row[0]))
         for name, (lit, *_) in self.states.items():
             if lit in self.history or "ebmc::" in name:
@@ -431,19 +435,25 @@ class Aag:
                           len(lanes[word]) == len(lanes[prev[0]]), f"broken history chain {word}")
         return history
 
-    def bind_monitors(self, aag, raw_map, assertions, assumptions):
+    def bind_monitors(self, aag, raw_map, assertions, assumptions, *, capture_owner=None,
+                      local_names=()):
         """Check every physical input and latch before reconstructing a safety monitor."""
         check_labels(aag, assertions, assumptions)
         check(assertions and list(self.properties) == assertions and
               len(self.constraints) == len(assumptions) and not self.outputs,
               "wrong monitor outputs")
-        check(not self.history and not self.anonymous and
-              all(len(row) == 2 or (len(row) == 3 and row[2] in (0, 1)) for row in self.latches),
-              "nondeterministic monitor model")
         _, raw = variable_map(raw_map)
-        ordinary = {n: k for n, (_, _, k) in self.varmap.items() if MONITOR not in n}
+        if capture_owner is not None:
+            check(capture_owner in assertions and len(assertions) >= 2, "missing capture or invariant")
+            self.bind_capture(capture_owner, raw, local_names)
+        check(not self.history and not self.anonymous and
+              all(len(row) == 2 or (len(row) == 3 and row[2] in (0, 1)) or
+                  row[0] in self.capture for row in self.latches), "nondeterministic monitor model")
+        ordinary = {n: k for n, (_, _, k) in self.varmap.items()
+                    if MONITOR not in n and not (self.capture and CAPTURE in n)}
         check(ordinary == {n: k for n, (_, _, k) in raw.items()} and
-              all(re.fullmatch(r"Verilog::\$root\.[^:/]+", n) for n in raw),
+              all(re.fullmatch(r"Verilog::\$root\.[^:/]+", n) or
+                  (self.capture and re.fullmatch(r"convert::input\d+", n)) for n in raw),
               "monitor changed ordinary signals")
         inputs, latches, lanes = {}, set(), {}
         for name, (cur, nxt, kind) in self.varmap.items():
@@ -464,7 +474,7 @@ class Aag:
                          2 * (int(nxt.lstrip("!")) + 1) + nxt.startswith("!"))
             check(self.states[name][:2] == (lit, successor), f"monitor latch mismatch {name}")
             latches.add(lit)
-            if name not in raw:
+            if name not in raw and lit not in self.capture:
                 check(word.endswith(MONITOR) and word[:-len(MONITOR)] in assertions + assumptions
                       and name in (word, f"{word}[{bit}]"), f"unowned monitor {name}")
                 lanes.setdefault(word, []).append(bit)
@@ -475,6 +485,66 @@ class Aag:
         for word, bits in lanes.items():
             check(sorted(bits) == list(range(len(bits))) and
                   (word not in self.varmap or bits == [0]), f"incomplete monitor {word}")
+
+    def bind_capture(self, owner, raw, local_names):
+        """One fixed, universally quantified word for one assertion only."""
+        self.capture_owner = owner
+        word = owner + CAPTURE
+        for name, row in self.states.items():
+            if CAPTURE not in name:
+                continue
+            base, index = bit_name(name)
+            check(base == word and name in (word, f"{word}[{index}]") and
+                  row == (row[0],) * 3, "invalid capture latch")
+            self.capture[row[0]] = index
+        size = len(self.capture)
+        check(1 <= size <= 4 and sorted(self.capture.values()) == list(range(size))
+              and (word not in self.states or size == 1), "invalid capture lanes")
+
+        # Declaration-only locals appear as undriven wires. Require the same
+        # positive alias on both maps and no use anywhere in the exported AAG.
+        edges = {lhs: (a, b) for lhs, a, b in self.gates}
+        edges.update((lit, (nxt,)) for lit, nxt, *_ in self.latches)
+        used = {x & ~1 for args in edges.values() for x in args} | self.required
+
+        def aliases(table):
+            result = {}
+            for name, (cur, nxt, kind) in table.items():
+                if not name.startswith("convert::"):
+                    continue
+                check(kind == "input" and cur.isdecimal() and nxt == "false", "bad generated input")
+                wires = [n for n, entry in table.items() if entry == (cur, "false", "wire")]
+                check(len(wires) == 1 and not any(c == "!" + cur for c, _, _ in table.values()),
+                      "ambiguous declaration wire")
+                result[name] = wires[0]
+            return result
+
+        dead = aliases(self.varmap)
+        check(dead == aliases(raw), "changed declaration aliases")
+        for n, alias in dead.items():
+            check(bit_name(alias)[0] in local_names, "not an assertion local")
+            check(self.inputs.get(n + "[0]") not in used, "reachable declaration input")
+        for name, (cur, nxt, kind) in self.varmap.items():
+            if kind == "wire" and name not in dead.values():
+                check(nxt == "false" and re.fullmatch(r"true|false|!?\d+", cur), "bad visible wire")
+                self.capture_wires[name] = (int(cur == "true") if cur in ("true", "false") else
+                                            2 * (int(cur.lstrip("!")) + 1) + cur.startswith("!"))
+
+        def cone(roots):
+            seen, pending = set(), list(roots)
+            while pending:
+                node = pending.pop() & ~1
+                if node not in seen:
+                    seen.add(node)
+                    pending.extend(edges.get(node, ()))
+            return seen.intersection(self.capture)
+
+        other = [b for n, b in self.properties.items() if n != owner]
+        other += [row[1] for n, row in self.states.items()
+                  if row[0] not in self.capture and bit_name(n)[0] != owner + MONITOR]
+        check(cone([self.properties[owner]]) == self.capture.keys() and
+              not cone(other + self.constraints + list(self.capture_wires.values())),
+              "wrong capture dependency")
 
     def resets(self):
         return {
@@ -489,6 +559,8 @@ class Aag:
             check(left.keys() == right.keys(), f"AIGER {key} differ: {left.keys() ^ right.keys()}")
         check(self.resets() == other.resets(), "AIGER initialization differs")
         check(self.monitors == other.monitors, "monitor state numbering differs")
+        check(self.capture == other.capture and self.capture_owner == other.capture_owner,
+              "capture state numbering differs")
         check(len(self.constraints) == len(other.constraints), "AIGER constraint counts differ")
 
     def save_for_abc(self, file, opened):
@@ -602,7 +674,8 @@ class Aag:
 
         bindings, generated_bits = {}, set()
         for name, lit in self.inputs.items():
-            if lit not in self.required or lit in self.anonymous:
+            ordinary = self.capture and not (name.startswith("convert::") or name.endswith(".clk[0]"))
+            if (lit not in self.required and not ordinary) or lit in self.anonymous:
                 continue
             generated = re.fullmatch(r"(convert::input\d+)\[0\]", name)
             if generated:
@@ -640,19 +713,25 @@ class Aag:
             self.bind_held_outputs(held, bindings, constants)
             for lit in held:
                 check(set(wires[lit]) <= set(bindings[lit]), "missing undriven wire alias")
+        for lit in self.capture:
+            del bindings[lit]
         widths = {}
         for aliases in bindings.values():
             check(aliases, "missing named replay signal")
             for name in aliases:
                 signal, index = bit_name(name)
                 widths[signal] = max(widths.get(signal, 0), index + 1)
+        for name in self.capture_wires:
+            word, index = bit_name(name)
+            widths[word] = max(widths.get(word, 0), index + 1)
         for signal in widths.keys() & indices.keys():
             bits = indices[signal]
             check(len(bits) == max(bits) + 1 and widths[signal] <= len(bits),
                   f"incomplete variable map for {signal}")
             widths[signal] = len(bits)
         for (signal, index), lit in inverted.items():
-            check(signal not in widths and lit not in generated_bits and lit not in held,
+            check((bool(self.capture) or signal not in widths)
+                  and lit not in generated_bits and lit not in held,
                   f"inverted driver alias {signal}[{index}]")
         return bindings, widths, charge, constants, held
 
@@ -715,10 +794,13 @@ class Aag:
         check(len(self.anonymous) <= 8, "too many anonymous AIGER inputs to replay")
 
         sources = {bit_name(name)[0] for names in bindings.values() for name in names}
+        sources.update(bit_name(n)[0] for n in self.capture_wires)
 
         def snapshot(state, initial=False):
             values = {s["identifier"]: s for s in state}
             check(len(values) == len(state), "duplicate witness signal")
+            if self.capture:
+                check(not any(CAPTURE in n for n in values), "unexpected capture sample")
             if monitors:
                 check({s for s in values if MONITOR in s} == (set() if derive else monitors),
                       "unexpected or incomplete monitor samples")
@@ -738,7 +820,8 @@ class Aag:
         frames = []
         if vcd is not None:
             frames = vcd_states(vcd, loop, endpoint if concrete else None,
-                                history if not derive else (), monitors if not derive else ())
+                                history if not derive else (), monitors if not derive else (),
+                                capture=bool(self.capture))
         if loop is not None or concrete:
             check(not arrays, "array lasso replay requires VCD word ordering")
             full = list(map(snapshot, frames))
@@ -755,6 +838,10 @@ class Aag:
                 check(len(bits) == 1, f"inconsistent aliases {aliases}")
                 fixed[lit] = bits.pop()
             snapshots.append(fixed)
+
+        if self.capture:
+            self.replay_capture(identifier, snapshots, samples, endpoint, loop)
+            return
 
         # Reconstruct only omitted instrumentation from the exported reset
         # and the preceding frame's simultaneous next-state functions.
@@ -813,13 +900,53 @@ class Aag:
             check(all(snapshots[-1][row[0]] == snapshots[loop][row[0]]
                       for row in self.states.values()), "witness loop does not close")
 
+    def replay_capture(self, identifier, snapshots, samples, endpoint, loop):
+        """Find the earliest bad frame over all fixed words on this ordinary trace."""
+        check(identifier == self.capture_owner, "unexpected capture witness")
+        accepted = False
+        for word in range(1 << len(self.capture)):
+            state = {lit: (word >> self.capture[lit]) & 1 if lit in self.capture
+                     else (reset[0] if reset else 0) for lit, _, *reset in self.latches}
+            valid = True
+            for frame, fixed in enumerate(snapshots):
+                if frame == loop:
+                    start = state
+                # Supplied monitor samples can disqualify a completion, but
+                # cannot conceal an earlier failure under another word.
+                for lit, bit in state.items():
+                    if lit in fixed and fixed[lit] != bit:
+                        check(lit in self.monitors, "capture witness reset or transition mismatch")
+                        valid = False
+                env = {0: 0, **fixed, **state}
+
+                def value(lit):
+                    check((lit & ~1) in env, "unbound capture literal")
+                    return env[lit & ~1] ^ (lit & 1)
+
+                for lhs, x, y in self.gates:
+                    env[lhs] = value(x) & value(y)
+                for name, lit in self.capture_wires.items():
+                    signal, index = bit_name(name)
+                    check(value(lit) == (samples[frame][signal] >> index) & 1,
+                          f"wrong capture wire {name}")
+                check(all(value(c) for c in self.constraints), "capture constraint failure")
+                bad = value(self.properties[identifier])
+                check(not bad or frame >= endpoint, "capture failed before certified frame")
+                if frame == endpoint:
+                    valid &= bool(bad)
+                if frame == len(snapshots) - 1 and loop is not None:
+                    valid &= state == start
+                state = {lit: value(nxt) for lit, nxt, *_ in self.latches}
+            accepted |= valid
+        check(accepted, "no fixed capture word satisfies the full witness")
+
 
 def bit_name(name):
     match = re.fullmatch(r"(.+?)\[(\d+)\]", name)
     return (match[1], int(match[2])) if match else (name, 0)
 
 
-def vcd_states(path, loop, finite_endpoint=None, history=(), monitors=()):
+def vcd_states(path, loop, finite_endpoint=None, history=(), monitors=(), *, capture=False):
     """Read the full lasso, since EBMC JSON stops at the first bad frame."""
     scopes = []
     codes = {}
@@ -842,6 +969,8 @@ def vcd_states(path, loop, finite_endpoint=None, history=(), monitors=()):
         check(marker and int(marker[1]) == loop, "JSON and VCD loop start differ")
         end = int(marker[2])
     for line in lines:
+        if capture:
+            check(CAPTURE not in line, "unexpected capture VCD record")
         fields = line.split()
         if not fields:
             continue
@@ -881,10 +1010,12 @@ def vcd_states(path, loop, finite_endpoint=None, history=(), monitors=()):
                 values[code] = {"identifier": code, "value": value, "vcd_width": width}
             elif code in codes:
                 name, width = codes[code]
-                if MONITOR in name:
+                if capture or MONITOR in name:
                     check(name not in updates, f"duplicate monitor update {name}")
                     updates.add(name)
                 values[code] = {"identifier": name, "value": value, "vcd_width": width}
+            elif capture:
+                raise ValueError("unknown capture VCD code")
     if time is not None:
         states.append(list(values.values()))
     check(end == len(states) - 1, "wrong VCD witness length")
@@ -1042,6 +1173,13 @@ def monitor_roles(symbols, top, properties):
     return ([n for k, n in typed if k == "assert"], [n for k, n in typed if k != "assert"])
 
 
+def assertion_locals(symbols):
+    declarations = {name for name, (typ, _, _) in symbols.items()
+                    if typ.splitlines()[0].strip() in ("type:  verilog_sva_named_property",
+                                                       "type:  verilog_sva_named_sequence")}
+    return {n for n in symbols if n.rpartition(".")[0] in declarations}
+
+
 def raw_rejection(result, fmt, assertions, assumptions):
     matches = re.findall(rf"(?m){fmt}: unsupported (property|assumption) '([^']+)' "
                          r"\(expected always with a non-temporal operand\)$", result.stderr)
@@ -1056,7 +1194,10 @@ def row_gate(row, options, root, counts=None):
     out = options.out / row["case"]
     out.mkdir(exist_ok=True)
     run = command_runner(options.ebmc, out, root)
-    monitor = row["mode"] == "monitor"
+    capture = row["mode"] == "capture"
+    monitor = capture or row["mode"] == "monitor"
+    if capture:
+        check("--initial-zero" not in shlex.split(row["args"]), "capture reset override")
     if monitor:
         check((row.get("origin_commit") or row.get("control_source")) and row["staged_sha256"]
               and not row["pedantic_diagnostic"] and not row.get("probes")
@@ -1210,7 +1351,8 @@ def row_gate(row, options, root, counts=None):
     raw_maps, failures = {}, []
     if monitor:
         check(not shape_diff, "monitor requires exact module values")
-        roles = monitor_roles(read_symbols(without_locations(native_dump.stdout)), row["top"], properties)
+        symbols = read_symbols(without_locations(native_dump.stdout))
+        roles = monitor_roles(symbols, row["top"], properties)
     for mode in (NATIVE, frontend):
         model = out / f"{mode}.aag"
         result = ebmc(mode, "aiger", "--aiger", "--outfile", model, ok=(0, 2, 6, 10))
@@ -1239,7 +1381,10 @@ def row_gate(row, options, root, counts=None):
             )
             if monitor:
                 check(len(set(failures)) == 1, "raw exporter rejections differ")
-                aiger[mode].bind_monitors(model.read_text(), raw_maps[mode], *roles)
+                owner = "Verilog::$root." + failures[0][1] if capture else None
+                aiger[mode].bind_monitors(model.read_text(), raw_maps[mode], *roles,
+                                          capture_owner=owner,
+                                          local_names=assertion_locals(symbols) if capture else ())
         compare_aiger(aiger[NATIVE], aiger[frontend], run, out, options.abc, options.aigtoaig)
         identical_pairings = aiger[NATIVE].identical_pairings
     else:
@@ -1287,6 +1432,12 @@ def row_gate(row, options, root, counts=None):
         for mode, (props, stdout) in witnesses.items():
             for identifier, details in props.items():
                 status = details["status"]
+                if capture and identifier in roles[0]:
+                    if identifier != owner:
+                        check(status == ("PROVED up to bound 20" if backend == "bmc" else "PROVED"),
+                              "verdict diff: capture invariant did not prove")
+                    elif backend in RAW_LIMITS:
+                        check(status == RAW_LIMITS[backend], "unexpected raw capture result")
                 if monitor:
                     if backend in RAW_LIMITS and status == RAW_LIMITS[backend]:
                         check(identifier in roles[0], "unsupported monitor assumption")
@@ -1328,7 +1479,9 @@ def row_gate(row, options, root, counts=None):
         check(not pin, "stale module shape allowance")
     if counts is not None:
         counts.update(cec=int(bool(aiger)), dsec=int(bool(aiger and aiger[NATIVE].states)),
-                      replays=replays, monitor_rows=int(monitor), raw_unsupported=unsupported)
+                      replays=replays, monitor_rows=int(monitor and not capture), raw_unsupported=unsupported)
+        if capture:
+            counts.update(capture_rows=1, capture_raw_unsupported=unsupported)
     return ("strict" if frontend == SLANG else "pedantic", bool(shape_diff), identical_pairings)
 
 
@@ -1370,7 +1523,7 @@ def main():
                 return 1
         results[status] = results.get(status, 0) + 1
     print("status\tcount")
-    if counts["monitor_rows"]:
+    if counts["monitor_rows"] or counts["capture_rows"]:
         counts["total"] = sum(results.values())
         results.update(counts)
     for status, count in sorted({**results, "allowlisted_rows": pinned,

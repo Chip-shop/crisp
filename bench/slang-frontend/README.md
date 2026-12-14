@@ -141,6 +141,27 @@ resets and simultaneous AIGER transitions. The summary includes these
 rows in the strict count and reports monitor rows separately. Each raw
 unsupported property counts once per engine across the matched pair.
 
+## Frozen assertion captures
+
+Use TSV mode `capture` only for a flat model with one captured assertion
+and an independent invariant. Both raw exporters must reject that assertion
+by name. Induction and PDR must report their exact limitations for it and
+prove the invariant. Word BMC20, functional PDR and both ABC comparisons
+remain mandatory. Property selection and forced initial zero are excluded.
+
+The only free state is the assertion's `::buechi_capture` word of one to
+four bits. Every bit must be a self-loop used by that assertion alone.
+Generated inputs for declaration wires must have exact aliases and no
+fanout. Replay checks visible data and guards against the circuit, including
+constant and inverted lanes. The witness must omit the capture word.
+
+Replay tries every possible initial word, keeping it fixed for the whole
+trace. Any failure before the certified endpoint rejects the trace, even if
+another word fits the supplied monitor samples. At least one word must
+explain the endpoint, all transitions and any loop closure. The summary
+counts these strict rows separately as `capture_rows` and reports their
+share of `raw_unsupported` as `capture_raw_unsupported`.
+
 ## Boolean cover evidence
 
 Run the paired checker on `regression/slang/m2-items/cover.sv` from
