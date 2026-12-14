@@ -588,6 +588,20 @@ c0 {root}guard
             with self.subTest(new=new), self.assertRaises(ValueError):
                 self.model(mapping=self.mapping.replace(old, new))
 
+    def test_mixed_width_decoy(self):
+        # The scalar alone would match K, masking a truncated two-bit local.
+        circuit = self.circuit.replace("6 2 2", "8 4 2").replace("4\n6 6 6", "4\n14\n16\n6 6 6")
+        circuit += "i2 convert::input1[0]\ni3 convert::input2[0]\n"
+        extra = "".join(f"  {self.root}p.wide[{i}]={6+i}->false (wire)\n"
+                        f"  convert::input{i+1}={6+i}->false (input)\n" for i in range(2))
+        file = Mock()
+        file.read_text.return_value = circuit
+        model = Aag(file, self.mapping + extra, [], "main")
+        with self.assertRaisesRegex(ValueError, "capture width differs"):
+            model.bind_monitors(circuit, self.raw + extra, [self.root + "keep", self.root + "p"],
+                                [self.root + "guard"], capture_owner=self.root + "p",
+                                local_names={self.root + "p." + n for n in ("local", "wide[0]", "wide[1]")})
+
 
 if __name__ == "__main__":
     unittest.main()

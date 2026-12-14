@@ -500,8 +500,8 @@ class Aag:
         size = len(self.capture)
         check(1 <= size <= 4 and sorted(self.capture.values()) == list(range(size))
               and (word in self.states) == (size == 1), "invalid capture lanes")
-        check(size in Counter(bit_name(n)[0] for n in local_names).values(),
-              "capture width has no matching local")
+        check(set(Counter(bit_name(n)[0] for n in local_names).values()) == {size},
+              "capture width differs from a declared local")
 
         # Declaration-only locals appear as undriven wires. Require the same
         # positive alias on both maps and no use anywhere in the exported AAG.
