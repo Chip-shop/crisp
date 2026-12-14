@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`7b5e5be5`][ebmc-revision]. Keep the manifest's origin commits available
+[`50175cb1`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -162,6 +162,12 @@ explain the endpoint, all transitions and any loop closure. The summary
 counts these strict rows separately as `capture_rows` and reports their
 share of `raw_unsupported` as `capture_raw_unsupported`.
 
+The sixteen local-capture cases keep the invariant active beside the
+captured assertion. They distinguish initializer and match sampling,
+overlapping attempts, arithmetic and slice values, absent matches, and
+same-tick versus next-tick consequences. Multi-write and first-match
+cases without supported model exports stay separate from these counts.
+
 ## Boolean cover evidence
 
 Run the paired checker on `regression/slang/m2-items/cover.sv` from
@@ -199,4 +205,4 @@ single-route diagnostics. The cover results stay separate from the TSV totals.
 Delayed and pending sequences are outside this Boolean scope.
 Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/7b5e5be5655225ef1ff0b27ef85fd00663e24247
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/50175cb146dbd688253415c17e5662d103922672
