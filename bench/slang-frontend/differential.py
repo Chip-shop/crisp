@@ -437,7 +437,8 @@ class Aag:
         check(assertions and list(self.properties) == assertions and
               len(self.constraints) == len(assumptions) and not self.outputs,
               "wrong monitor outputs")
-        check(not self.history and not self.anonymous and "free" not in self.resets().values(),
+        check(not self.history and not self.anonymous and
+              all(len(row) == 2 or (len(row) == 3 and row[2] in (0, 1)) for row in self.latches),
               "nondeterministic monitor model")
         _, raw = variable_map(raw_map)
         ordinary = {n: k for n, (_, _, k) in self.varmap.items() if MONITOR not in n}
@@ -734,8 +735,10 @@ class Aag:
         samples = [snapshot(state, i == 0) for i, state in enumerate(states)]
         check(loop is None or (type(loop) is int and vcd is not None), "invalid witness loop")
         check(not concrete or vcd is not None, "missing concrete witness VCD")
-        frames = vcd_states(vcd, loop, endpoint if concrete else None,
-                            history if not derive else ()) if vcd is not None else []
+        frames = []
+        if vcd is not None:
+            frames = vcd_states(vcd, loop, endpoint if concrete else None,
+                                history if not derive else (), monitors if not derive else ())
         if loop is not None or concrete:
             check(not arrays, "array lasso replay requires VCD word ordering")
             full = list(map(snapshot, frames))
@@ -816,7 +819,7 @@ def bit_name(name):
     return (match[1], int(match[2])) if match else (name, 0)
 
 
-def vcd_states(path, loop, finite_endpoint=None, history=()):
+def vcd_states(path, loop, finite_endpoint=None, history=(), monitors=()):
     """Read the full lasso, since EBMC JSON stops at the first bad frame."""
     scopes = []
     codes = {}
@@ -851,7 +854,10 @@ def vcd_states(path, loop, finite_endpoint=None, history=()):
             check(not code.startswith("ebmc::"), "reserved history VCD code")
             prefix = scopes[1:] if scopes and scopes[0] == "$root" else scopes
             check(code not in codes, f"duplicate VCD code {code}")
-            codes[code] = "Verilog::$root." + ".".join([*prefix, name]), int(width)
+            signal = "Verilog::$root." + ".".join([*prefix, name])
+            if MONITOR in signal or MONITOR in code:
+                check(signal in monitors, f"unexpected monitor declaration {signal}")
+            codes[code] = signal, int(width)
         elif fields[0].startswith("#"):
             updates.clear()
             if time is not None:
@@ -875,6 +881,9 @@ def vcd_states(path, loop, finite_endpoint=None, history=()):
                 values[code] = {"identifier": code, "value": value, "vcd_width": width}
             elif code in codes:
                 name, width = codes[code]
+                if MONITOR in name:
+                    check(name not in updates, f"duplicate monitor update {name}")
+                    updates.add(name)
                 values[code] = {"identifier": name, "value": value, "vcd_width": width}
     if time is not None:
         states.append(list(values.values()))
@@ -1007,6 +1016,23 @@ def command_runner(ebmc, out, root):
         return result
 
     return run
+
+
+def check_report(result, props, backend=None):
+    lines = result_lines(result.stdout)
+    check(len(lines) == len(props) and all(
+        any(line.startswith("[" + n.removeprefix("Verilog::$root.") + "] ") and
+            line.endswith(": " + p["status"]) for line in lines) for n, p in props.items()),
+        "printed verdicts and report disagree")
+    if backend:
+        failed = any(p["status"] not in ("PROVED", "PROVED up to bound 20", "ASSUMED")
+                     for p in props.values())
+        check(result.returncode == (10 if failed else 0), "monitor exit code differs from report")
+        if backend == "bmc":
+            check(all(1 <= len(p.get("trace", {}).get("states", [])) <= 21
+                      for p in props.values() if p["status"] == "REFUTED"),
+                  "missing or out-of-bound monitor witness")
+    return lines
 
 
 def monitor_roles(symbols, top, properties):
@@ -1250,6 +1276,8 @@ def row_gate(row, options, root, counts=None):
                       and "[main.u.p] always !main.u.d: REFUTED" in result.stdout,
                       "expected frame-zero refutation on the floating input")
             check(sorted(props) == sorted(properties), f"{backend} property set changed")
+            if monitor:
+                check_report(result, props, backend)
             verdict.append((
                 result.returncode, {p: r["status"] for p, r in props.items()},
                 result_lines(result.stdout),

@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock
 
-from differential import Aag
+from differential import Aag, check_report
 
 
 # An anonymous write chooses 00 or 11 for the first word. Address 1
@@ -389,20 +389,23 @@ c0 {root}guard
     raw = f"  {root}d=0->false (input)\n"
     mapping = raw + f"  {root}p::buechi_state=1->!0 (latch)\n"
 
-    def replay(self, circuit=circuit, mapping=mapping, frames=2, hidden=None, data="1"):
+    def replay(self, circuit=circuit, mapping=mapping, frames=2, hidden=None, data="1",
+               duplicate=False):
         file, wave = Mock(), Mock()
         file.read_text.return_value = circuit
         model = Aag(file, mapping, [], "main")
         model.bind_monitors(circuit, self.raw, [self.root + "p"], [self.root + "guard"])
         vcd = ["$comment finite witness with proved total extension $end",
                "$scope module main $end", "$var wire 1 a d $end"]
-        if hidden:
+        if hidden is not None:
             vcd.append("$var reg 1 q p::buechi_state $end")
         states = []
         for i in range(frames):
             vcd.extend([f"#{i}", data + "a"])
             state = [{"identifier": self.root + "d", "value": data}]
             if hidden:
+                if duplicate and i == 0:
+                    vcd.append("0q")
                 vcd.append(hidden[i] + "q")
                 state.append({"identifier": self.root + "p::buechi_state", "value": hidden[i]})
             states.append(state)
@@ -413,6 +416,10 @@ c0 {root}guard
     def test_missing_and_reported(self):
         self.replay()
         self.replay(hidden="10")
+        with self.assertRaisesRegex(ValueError, "duplicate monitor update"):
+            self.replay(hidden="10", duplicate=True)
+        with self.assertRaisesRegex(ValueError, "unexpected monitor declaration"):
+            self.replay(hidden="")
         for data in ("00", "11"):
             with self.assertRaises(ValueError):
                 self.replay(hidden=data)
@@ -426,12 +433,27 @@ c0 {root}guard
             self.replay(data="")
 
     def test_reset_guard_and_first_bad(self):
-        for old, new in (("4 3 1", "4 3 4"), ("4 3 1", "4 3"), ("4 3", "4 2"),
+        for old, new in (("4 3 1", "4 3 4"), ("4 3 1", "4 3 0 0"), ("4 3 1", "4 3 2"),
+                         ("4 3 1", "4 3"), ("4 3", "4 2"),
                          ("guard", "p"), ("5\n2\n", "5\n3\n"), ("5\n2\n", "5\n4\n")):
             with self.subTest(new=new), self.assertRaises(ValueError):
                 self.replay(circuit=self.circuit.replace(old, new))
         with self.assertRaisesRegex(ValueError, "before certified"):
             self.replay(frames=3)
+
+    def test_result_evidence(self):
+        line = "[main.p] always p: REFUTED\n"
+        states = [{}] * 21
+        props = {self.root + "p": {"status": "REFUTED", "trace": {"states": states}}}
+        for text, rc in (("", 10), (2 * line, 10), (line.replace("p]", "x]"), 10),
+                         (line.replace("REFUTED", "PROVED"), 10), (line, 0)):
+            with self.subTest(text=text, rc=rc), self.assertRaises(ValueError):
+                check_report(Mock(stdout=text, returncode=rc), props, "bmc")
+        result = Mock(stdout=line, returncode=10)
+        check_report(result, props, "bmc")
+        states.append({})
+        with self.assertRaisesRegex(ValueError, "out-of-bound"):
+            check_report(result, props, "bmc")
 
 
 if __name__ == "__main__":
