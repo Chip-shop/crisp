@@ -1278,8 +1278,19 @@ for case in 'btor count_full stuck_set' 'aag output0 output1'; do
     has "$proved  proved"
 done
 
+# Spec 55 M3: opt-in frontend slang, keeping native as the omitted-key default.
+for fe_task in default_fe native_fe slang_relaxed; do
+    run 1 frontend-slang "$fe_task"
+    has 'frontend_slang.p_bound  passed'
+    has 'frontend_slang.p_never_two  refuted'
+    [[ -s "crisp-out/frontend-slang_${fe_task}/frontend_slang.p_never_two.vcd" ]]
+done
+has 'frontend slang' out
+run 2 frontend-slang slang_strict
+has 'unconnected-input-port' err
+
 # Verilog tasks write no HWMCC witness.
 [[ -z $(find crisp-out -name '*.cex' ! -path 'crisp-out/model_*') ]]
 
 python3 "$root/tests/cases/progress.py" "$root"
-echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, 47, 50, and 56).'
+echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, 47, 50, 55, and 56).'

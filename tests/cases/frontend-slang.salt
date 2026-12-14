@@ -1,0 +1,22 @@
+[tasks]
+default_fe
+native_fe
+slang_relaxed
+slang_strict
+
+[files]
+frontend-slang.sv
+
+[design]
+top frontend_slang
+clock clk
+reset rst high
+
+[options]
+mode bmc
+depth 4
+native_fe: frontend native
+slang_relaxed: frontend slang
+slang_relaxed: rtl-mode relaxed
+slang_strict: frontend slang
+slang_strict: rtl-mode strict

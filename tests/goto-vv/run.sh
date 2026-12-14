@@ -65,7 +65,7 @@ grep -Eq 'top.p_value  (passed|proved)' out
 sed 's/frontend goto-vv/frontend wrong/' reset.salt > wrong.salt
 run 2 wrong.salt
 grep -Fq ':2: [options]' err
-grep -Fq 'expected native, goto-vv' err
+grep -Fq 'expected native, slang, goto-vv' err
 for component in smart veval; do
     for option in on only; do
         sed "/^frontend/a$component $option" reset.salt > conflict.salt

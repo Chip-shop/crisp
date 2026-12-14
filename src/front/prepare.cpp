@@ -110,8 +110,8 @@ void merge(Task& task, const Task& common) {
 void check_options(Task& task) {
     if (!task.undriven_overrides.empty()) {
         const auto& source = task.undriven_overrides.front().source;
-        if (task.frontend.value != Frontend::native)
-            conflict(source, task.frontend.source, "per-signal undriven requires frontend native");
+        if (task.frontend.value == Frontend::goto_vv)
+            conflict(source, task.frontend.source, "per-signal undriven requires frontend native or slang");
         if (task.mode.value == Mode::compose)
             conflict(source, task.mode.source, "per-signal undriven does not apply to mode compose");
         if (task.smart.value != ToolUse::off)
@@ -265,8 +265,8 @@ void check_compose(Task& task) {
         conflict(mode, task.smart.source, "mode compose requires smart off");
     if (task.veval.value != ToolUse::off)
         conflict(mode, task.veval.source, "mode compose requires veval off");
-    if (task.frontend.value != Frontend::native)
-        conflict(mode, task.frontend.source, "mode compose requires frontend native");
+    if (task.frontend.value == Frontend::goto_vv)
+        conflict(mode, task.frontend.source, "mode compose requires frontend native or slang");
     if (task.depth)
         conflict(mode, task.depth->source, "mode compose takes depth per obligation, not per task");
     if (!task.properties.empty())
