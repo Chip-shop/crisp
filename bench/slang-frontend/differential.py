@@ -436,7 +436,7 @@ class Aag:
         return history
 
     def bind_monitors(self, aag, raw_map, assertions, assumptions, *, capture_owner=None,
-                      local_names=()):
+                      local_names=frozenset()):
         """Check every physical input and latch before reconstructing a safety monitor."""
         check_labels(aag, assertions, assumptions)
         check(assertions and list(self.properties) == assertions and
@@ -499,7 +499,9 @@ class Aag:
             self.capture[row[0]] = index
         size = len(self.capture)
         check(1 <= size <= 4 and sorted(self.capture.values()) == list(range(size))
-              and (word not in self.states or size == 1), "invalid capture lanes")
+              and (word in self.states) == (size == 1), "invalid capture lanes")
+        check(size in Counter(bit_name(n)[0] for n in local_names).values(),
+              "capture width has no matching local")
 
         # Declaration-only locals appear as undriven wires. Require the same
         # positive alias on both maps and no use anywhere in the exported AAG.
@@ -508,21 +510,23 @@ class Aag:
         used = {x & ~1 for args in edges.values() for x in args} | self.required
 
         def aliases(table):
+            users = Counter(int(cur.lstrip("!")) for cur, _, _ in table.values()
+                            if cur.lstrip("!").isdecimal())
             result = {}
             for name, (cur, nxt, kind) in table.items():
                 if not name.startswith("convert::"):
                     continue
                 check(kind == "input" and cur.isdecimal() and nxt == "false", "bad generated input")
                 wires = [n for n, entry in table.items() if entry == (cur, "false", "wire")]
-                check(len(wires) == 1 and not any(c == "!" + cur for c, _, _ in table.values()),
-                      "ambiguous declaration wire")
+                check(len(wires) == 1 and users[int(cur)] == 2, "ambiguous declaration wire")
                 result[name] = wires[0]
+            check(len(result) == len(local_names) and set(result.values()) == local_names,
+                  "incomplete or invalid declaration lanes")
             return result
 
         dead = aliases(self.varmap)
         check(dead == aliases(raw), "changed declaration aliases")
-        for n, alias in dead.items():
-            check(bit_name(alias)[0] in local_names, "not an assertion local")
+        for n in dead:
             check(self.inputs.get(n + "[0]") not in used, "reachable declaration input")
         for name, (cur, nxt, kind) in self.varmap.items():
             if kind == "wire" and name not in dead.values():
@@ -1177,7 +1181,21 @@ def assertion_locals(symbols):
     declarations = {name for name, (typ, _, _) in symbols.items()
                     if typ.splitlines()[0].strip() in ("type:  verilog_sva_named_property",
                                                        "type:  verilog_sva_named_sequence")}
-    return {n for n in symbols if n.rpartition(".")[0] in declarations}
+    lanes = set()
+    for name, (typ, _, _) in symbols.items():
+        if name.rpartition(".")[0] not in declarations:
+            continue
+        kind = typ.splitlines()[0].strip()
+        if kind == "type:  bool":
+            width = 1
+        else:
+            widths = re.findall(r"(?m)^      \* width: (\d+)$", typ)
+            check(kind in ("type:  unsignedbv", "type:  signedbv") and len(widths) == 1
+                  and widths[0] in ("1", "2", "3", "4"), "unsupported assertion local type")
+            width = int(widths[0])
+        # --show-varmap omits the subscript for a one-bit word.
+        lanes.update(name if width == 1 else f"{name}[{i}]" for i in range(width))
+    return lanes
 
 
 def raw_rejection(result, fmt, assertions, assumptions):

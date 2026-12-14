@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import Mock
 
-from differential import Aag, check_report
+from differential import Aag, assertion_locals, check_report
 
 
 # An anonymous write chooses 00 or 11 for the first word. Address 1
@@ -555,6 +555,23 @@ c0 {root}guard
                      "$var reg 1 p::buechi_capture x $end", "0a"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.replay(extra=text)
+
+    def test_typed_declaration_lanes(self):
+        parent = self.root + "p"
+        name = parent + ".local"
+        symbols = {parent: ("    type:  verilog_sva_named_property", "", ""),
+                   name: ("    type:  bool", "", "")}
+        self.assertEqual(assertion_locals(symbols), {name})
+        symbols[name] = ("    type:  unsignedbv\n      * width: 4", "", "")
+        self.assertEqual(assertion_locals(symbols), {f"{name}[{i}]" for i in range(4)})
+        for suffix in ("[0]", "[7]"):
+            with self.assertRaisesRegex(ValueError, "declaration lanes"):
+                self.model(mapping=self.mapping.replace(name, name + suffix),
+                           raw=self.raw.replace(name, name + suffix))
+        for lit in ("0", "!0"):
+            raw = self.raw.replace("local=1", "local=0").replace("input0=1", "input0=0")
+            with self.assertRaisesRegex(ValueError, "ambiguous declaration"):
+                self.model(raw=raw.replace("d=0", "d=" + lit))
 
     def test_capture_isolation(self):
         for owner in (None, "keep", "missing"):
