@@ -15,3 +15,4 @@ smart-work-*/
 __pycache__/
 /bench/*
 !/bench/hwmcc25/
+!/bench/large-lemma-miners/
