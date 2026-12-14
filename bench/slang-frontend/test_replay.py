@@ -303,5 +303,68 @@ $upscope $end
             self.replay(y="0")
 
 
+# The bad output is !d delayed twice. The first transition is inverted.
+PAST = """aag 3 1 2 0 0 1
+2
+4 3
+6 4
+6
+i0 Verilog::$root.main.d[0]
+b0 bad
+"""
+PAST_MAP = """  Verilog::$root.main.d=0->false (input)
+  ebmc::$past1@1=1->!0 (latch)
+  ebmc::$past2@2=2->1 (latch)
+"""
+
+
+class HistoryReplayTest(unittest.TestCase):
+    def replay(self, mapping=PAST_MAP, circuit=PAST, *, word=False, samples=True,
+               previous="011", omit="", suffix="", loop=2):
+        file, wave = Mock(), Mock()
+        file.read_text.return_value = circuit
+        states = []
+        vcd = [f"$comment witness loop {loop} -> 3 (equal endpoints) $end",
+               "$scope module main $end", "$var wire 1 a d $end", "$upscope $end"]
+        for i in range(3):
+            vcd.extend([f"#{i}", "0a"])
+            state = [{"identifier": "Verilog::$root.main.d", "value": "0"}]
+            if samples:
+                for name, bits in (("ebmc::$past1@1", previous), ("ebmc::$past2@2", "001")):
+                    if name != omit:
+                        state.append({"identifier": name, "value": bits[i]})
+                        if not i or bits[i] != bits[i - 1]:
+                            vcd.append(bits[i] + name)
+            states.append(state)
+        wave.read_text.return_value = "\n".join([*vcd, "#3", suffix])
+        Aag(file, mapping, [], "main").replay(
+            "bad", {"states": states, "loop_start": loop}, wave, word_bmc=word)
+
+    def test_two_depths(self):
+        self.replay()
+        self.replay(word=True, samples=False)
+
+    def test_mapping(self):
+        for old, new in (("->!0", "->0"), ("@2", "@3"), ("past2", "past1"),
+                         ("@2", "@2[1]"), ("=2->", "=1->"), ("$past", "$other")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                self.replay(mapping=PAST_MAP.replace(old, new))
+        for row in ("4 3 1", "4 3 4", "4 2"):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                self.replay(circuit=PAST.replace("4 3", row))
+
+    def test_instrumentation(self):
+        for changes in (dict(samples=False), dict(word=True), dict(omit="ebmc::$past1@1"),
+                        dict(previous="001"), dict(suffix="0ebmc::$past2@2"),
+                        dict(suffix="0ebmc::$past3@1"), dict(loop=0)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.replay(**changes)
+
+    def test_word_endpoint_and_loop(self):
+        for changes in (dict(loop=1), dict(circuit=PAST.replace("\n6\ni0", "\n7\ni0"))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.replay(word=True, samples=False, **changes)
+
+
 if __name__ == "__main__":
     unittest.main()

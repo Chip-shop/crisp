@@ -90,6 +90,16 @@ overlapping ranges and inconsistent samples. It requires concrete
 values for the entire visible word and its aliases. ABC retains the
 original latch labels.
 
+Sampled history uses the exact `ebmc::$pastN@D` names from the variable
+map. Each bit must match a zero-reset AIGER latch and its next literal,
+including inversion. Deeper samples must follow the preceding depth
+on the same lane. Word BMC omits this state, so replay computes it
+from reset and the preceding frame. Instrumented runs must supply
+every history word in JSON and matching updates in the VCD. EBMC emits
+these internal updates without declarations. Only verified history
+names and widths can identify them. Both modes check the original
+bad frame, subsequent transitions and loop closure.
+
 ## Boolean cover evidence
 
 Run the paired checker on `regression/slang/m2-items/cover.sv` from
