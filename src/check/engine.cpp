@@ -28,6 +28,9 @@
 #include <verilog/verilog_language.h>
 #include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_types.h>
+#ifdef HAVE_SLANG
+#include <slang-to-ebmc/slang_frontend.h>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -137,12 +140,23 @@ std::string reset_expression(const front::Reset& reset, const std::string& top) 
     return (reset.polarity == front::Polarity::low ? "!" : "") + top + "." + reset.signal;
 }
 
+std::string slang_frontend_arg(const front::Task& task) {
+    if (front::model_task(task) || task.frontend.value != front::Frontend::slang) return {};
+#ifdef HAVE_SLANG
+    return task.rtl_mode.value == front::RtlMode::strict ? "slang-strict" : "slang";
+#else
+    throw std::runtime_error("frontend slang requires a Crisp build with slang support");
+#endif
+}
+
 cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     std::vector<std::string> args{"crisp"};
     // Spec 50: EBMC reads a BTOR2 or AIGER model by its extension, as its CLI does.
     if (!front::model_task(task))
         args.insert(args.end(), {"--systemverilog", "--undriven",
                                  task.undriven.value == Undriven::constant ? "const" : "seq"});
+    if (const auto fe = slang_frontend_arg(task); !fe.empty())
+        args.insert(args.end(), {"--frontend", fe});
     for (const auto& dir : task.includes) args.insert(args.end(), {"-I", dir.value.string()});
     for (const auto& item : task.defines) {
         const auto& define = item.value;
@@ -189,7 +203,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     cmdlinet cmd;
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
-                  "(allow-constant-oob-read)(coi)(coi-seed)") ||
+                  "(allow-constant-oob-read)(coi)(coi-seed)(frontend):") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
     return cmd;
@@ -476,6 +490,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     CertificationNotes messages(cmd, "Crisp");
     messages.set_verbosity(messaget::M_WARNING);
     Verilog language(cmd, messages);
+#ifdef HAVE_SLANG
+    if (!slang_frontend_arg(task).empty()) language.typed_frontend = slang_elaborate;
+#endif
     const auto report_undriven = [&](const auto& undriven) {
         for (const auto& net : undriven)
             reporter.send(0, "undriven", "undriven " + net.name + " at " +
@@ -676,6 +693,14 @@ std::shared_ptr<Resident> open_resident(const front::Task& task) {
     options.prepare = [&](transition_systemt& system) {
         if (task.reset) Verilog(cmd, messages).apply_reset(task, system);
     };
+#ifdef HAVE_SLANG
+    if (const auto fe = slang_frontend_arg(task); !fe.empty()) {
+        const auto mode = fe == "slang-strict"
+            ? resident_sessiont::frontendt::SLANG_STRICT
+            : resident_sessiont::frontendt::SLANG;
+        return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages, mode))});
+    }
+#endif
     return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages))});
 }
 

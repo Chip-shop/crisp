@@ -8,6 +8,7 @@ VEVAL := src/components/veval
 HWCBMC := src/components/hw-cbmc
 CBMC := $(HWCBMC)/lib/cbmc
 SLANG := src/components/slang
+SLANG_PATCHED := build/goto-vv-slang
 # CalVer YY.M.D[.N] for releases (spec 49); source builds report dev.
 VERSION ?= dev
 CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
@@ -27,11 +28,20 @@ $(CBMC)/src/Makefile: | $(HWCBMC)/src/ebmc/Makefile
 $(CBMC)/minisat-2.2.1/minisat/core/Solver.h: | $(CBMC)/src/Makefile
 	$(MAKE) -C $(CBMC)/src minisat2-download
 
-ebmc: $(HWCBMC)/src/ebmc/Makefile $(CBMC)/src/Makefile $(CBMC)/minisat-2.2.1/minisat/core/Solver.h
-	+$(MAKE) -s -C $(HWCBMC)/src -j$(JOBS) ebmc.dir
+$(SLANG_PATCHED)/.patched: $(SLANG)/CMakeLists.txt $(HWCBMC)/src/ebmc/Makefile $(HWCBMC)/src/goto-vv/slang-v11-plena.patch
+	@mkdir -p "$(dir $@)"
+	rm -rf "$(SLANG_PATCHED)"
+	git clone --shared "$(SLANG)" "$(SLANG_PATCHED)"
+	git -C "$(SLANG_PATCHED)" checkout --detach "$$(git -C "$(SLANG)" rev-parse HEAD)"
+	git -C "$(SLANG_PATCHED)" apply "$(abspath $(HWCBMC)/src/goto-vv/slang-v11-plena.patch)"
+	touch "$@"
+
+ebmc: $(HWCBMC)/src/ebmc/Makefile $(CBMC)/src/Makefile $(CBMC)/minisat-2.2.1/minisat/core/Solver.h $(SLANG_PATCHED)/.patched
+	+$(MAKE) -s -C $(HWCBMC)/src -j$(JOBS) SLANG=1 SLANG_SOURCE="$(abspath $(SLANG_PATCHED))" CMAKE_ARGS=-DCMAKE_BUILD_TYPE=Release ebmc.dir
 
 build/crisp: $(APP_OBJECTS) ebmc
 	+$(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" \
+		SLANG=1 SLANG_SOURCE="$(abspath $(SLANG_PATCHED))" \
 		CRISP_ROOT="$(CURDIR)" CRISP_OBJECTS="$(abspath $(APP_OBJECTS))" "$(abspath $@)"
 
 # The version and the Crisp, EBMC, MALT and slang commits; replaced only when they change.
@@ -68,6 +78,7 @@ test-front: build/crisp slang build/tests/test-front
 
 test: test-front
 	+$(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" \
+		SLANG=1 SLANG_SOURCE="$(abspath $(SLANG_PATCHED))" \
 		CRISP_ROOT="$(CURDIR)" "$(abspath build/tests/test-witness)"
 	build/tests/test-witness
 	bash tests/cases/run.sh

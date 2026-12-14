@@ -212,7 +212,7 @@ veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scrat
 bool resident_allowed(const front::Task& local) {
     const char* setting = std::getenv("CRISP_RESIDENT");
     const auto mode = local.mode.value;
-    return !(setting && std::string_view(setting) == "off") && local.frontend.value == front::Frontend::native &&
+    return !(setting && std::string_view(setting) == "off") && local.frontend.value != front::Frontend::goto_vv &&
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 
@@ -1709,8 +1709,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             summary.error = true;
             return;
         }
-    } else if (task.rtl_mode.value == front::RtlMode::strict && !front::model_task(task) &&
-               !check_rtl(task, scratch.path, deadline)) {
+    } else if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
+               !front::model_task(task) && !check_rtl(task, scratch.path, deadline)) {
         summary.error = true;
         return;
     }

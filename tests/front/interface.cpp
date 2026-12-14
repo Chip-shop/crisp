@@ -163,6 +163,20 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
     origin(pair[0].frontend, salt, 6);
     origin(pair[1].frontend, salt, 5);
 
+    write(input, tasks + "[options]\nfrontend slang\ntask1: frontend native\n" + files);
+    pair = ready(input);
+    require(pair[0].frontend.value == Frontend::native && pair[1].frontend.value == Frontend::slang &&
+            spelling(pair[1].frontend.value) == "slang",
+            "frontend slang is accepted and overridable");
+    origin(pair[0].frontend, salt, 6);
+    origin(pair[1].frontend, salt, 5);
+
+    write(input, "[files]\nrtl/fifo.sv\n[options]\nfrontend slang\nundriven const fifo.en\n");
+    const auto slang_override = ready(input);
+    require(slang_override.size() == 1 && slang_override[0].frontend.value == Frontend::slang &&
+            slang_override[0].undriven_overrides.size() == 1,
+            "frontend slang accepts per-signal undriven overrides");
+
     write(input, tasks + "[options]\nfrontend goto-vv\nclock-gate-contract ./base.contract start-reset\n"
           "task1: clock-gate-contract task.contract\n" + files);
     pair = ready(input);
@@ -343,6 +357,7 @@ const InvalidCase invalid[] = {
     {"66-model-define", MODEL "[design]\ndefine X\n", 4, "[design] define: does not apply"},
     {"67-model-param", MODEL "[design]\nparam W 4\n", 4, "[design] param: does not apply"},
     {"68-model-frontend", MODEL "[options]\nfrontend native\n", 4, "[options] frontend: does not apply"},
+    {"68b-model-frontend-slang", MODEL "[options]\nfrontend slang\n", 4, "[options] frontend: does not apply"},
     {"69-model-rtl-mode", MODEL "[options]\nrtl-mode relaxed\n", 4, "[options] rtl-mode: does not apply"},
     {"70-model-undriven", MODEL "[options]\nundriven const\n", 4, "[options] undriven: does not apply"},
     {"71-model-contract", MODEL "[options]\nclock-gate-contract c.txt\n", 4,
