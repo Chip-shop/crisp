@@ -106,6 +106,23 @@ names and widths can identify them. Both modes check the original
 bad frame against the printed certificate, subsequent transitions
 and loop closure.
 
+## Deterministic safety monitors
+
+Use TSV mode `monitor` only for a flat safety case rejected by both raw
+exporters on both frontends. The gate requires the same rejected property
+or assumption, exact typed records and printed properties, and ABC on
+the actual `--buechi --new-ic3 --aiger` exports. Assertion and constraint
+labels must match the original items. New inputs and free resets fail.
+
+The raw BMC20, induction and PDR checks remain. Only the specific
+unsupported-property results from raw induction and PDR are permitted
+alongside decisive word BMC and functional PDR. Each refutation must
+replay at its own certified first bad frame with a complete loop when
+present. Only omitted monitor state is reconstructed, using verified
+resets and simultaneous AIGER transitions. The summary includes these
+rows in the strict count and reports monitor rows separately. Each raw
+unsupported property counts once per engine across the matched pair.
+
 ## Boolean cover evidence
 
 Run the paired checker on `regression/slang/m2-items/cover.sv` from

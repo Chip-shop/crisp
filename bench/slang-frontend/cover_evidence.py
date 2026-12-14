@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 import re
 
-from differential import (Aag, NATIVE, SLANG, certificate, check, command_runner,
-                          compare_aiger,
+from differential import (Aag, NATIVE, SLANG, certificate, check, check_labels,
+                          command_runner, compare_aiger,
                           diff, digest, model_output, read_symbols, result_lines,
                           typed_differences, without_locations)
 
@@ -42,14 +42,6 @@ def twin(source, top):
 def check_twin(source, candidate, top):
     expected, _ = twin(source, top)
     check(candidate == expected, "expected exactly the strong dual")
-
-
-def check_labels(text, assertions, assumptions):
-    symbols = text.partition("\nc\n")[0].splitlines()
-    for prefix, names in (("b", assertions), ("c", assumptions)):
-        labels = [line for line in symbols if line.startswith(prefix)]
-        check(labels == [f"{prefix}{i} {n}" for i, n in enumerate(names)],
-              f"AIGER {prefix} labels differ")
 
 
 def inspect_model(run, elf, mode, src, top, kinds, dual, out, bound):

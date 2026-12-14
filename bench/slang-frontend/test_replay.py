@@ -374,5 +374,65 @@ class HistoryReplayTest(unittest.TestCase):
                 self.replay(word=True, samples=False, **changes)
 
 
+class MonitorReplayTest(unittest.TestCase):
+    # d is constrained high. q starts at one and becomes !d, so !q first fails at 1.
+    root = "Verilog::$root.main."
+    circuit = f"""aag 2 1 1 0 0 1 1
+2
+4 3 1
+5
+2
+i0 {root}d[0]
+b0 {root}p
+c0 {root}guard
+"""
+    raw = f"  {root}d=0->false (input)\n"
+    mapping = raw + f"  {root}p::buechi_state=1->!0 (latch)\n"
+
+    def replay(self, circuit=circuit, mapping=mapping, frames=2, hidden=None, data="1"):
+        file, wave = Mock(), Mock()
+        file.read_text.return_value = circuit
+        model = Aag(file, mapping, [], "main")
+        model.bind_monitors(circuit, self.raw, [self.root + "p"], [self.root + "guard"])
+        vcd = ["$comment finite witness with proved total extension $end",
+               "$scope module main $end", "$var wire 1 a d $end"]
+        if hidden:
+            vcd.append("$var reg 1 q p::buechi_state $end")
+        states = []
+        for i in range(frames):
+            vcd.extend([f"#{i}", data + "a"])
+            state = [{"identifier": self.root + "d", "value": data}]
+            if hidden:
+                vcd.append(hidden[i] + "q")
+                state.append({"identifier": self.root + "p::buechi_state", "value": hidden[i]})
+            states.append(state)
+        wave.read_text.return_value = "\n".join(vcd)
+        line = f"main.p: finite bad frame {frames-1} has an infinite extension by totality"
+        model.replay(self.root + "p", {"states": states}, wave, stdout=line)
+
+    def test_missing_and_reported(self):
+        self.replay()
+        self.replay(hidden="10")
+        for data in ("00", "11"):
+            with self.assertRaises(ValueError):
+                self.replay(hidden=data)
+
+    def test_monitor_map(self):
+        for old, new in (("!0", "0"), ("=1->", "=2->"), ("p::", "other::"),
+                         ("buechi_state", "buechi_state[1]"), ("buechi_state", "choice")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                self.replay(mapping=self.mapping.replace(old, new))
+        with self.assertRaises(ValueError):
+            self.replay(data="")
+
+    def test_reset_guard_and_first_bad(self):
+        for old, new in (("4 3 1", "4 3 4"), ("4 3 1", "4 3"), ("4 3", "4 2"),
+                         ("guard", "p"), ("5\n2\n", "5\n3\n"), ("5\n2\n", "5\n4\n")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                self.replay(circuit=self.circuit.replace(old, new))
+        with self.assertRaisesRegex(ValueError, "before certified"):
+            self.replay(frames=3)
+
+
 if __name__ == "__main__":
     unittest.main()
