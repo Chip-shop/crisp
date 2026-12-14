@@ -287,6 +287,20 @@ def array_value(signal):
     return f"{count * width}'b" + "".join(reversed(result))
 
 
+def certificate(stdout, name, trace, wave, endpoint):
+    entries = re.findall(rf"(?m)^{re.escape(name)}: ((?:finite bad frame |witness loop ).+)$", stdout)
+    if "loop_start" in trace:
+        markers = re.findall(r"(?m)^\$comment witness loop (\d+) -> (\d+) \(equal endpoints\) \$end$",
+                             wave.read_text())
+        check(len(markers) == 1 and int(markers[0][0]) == trace["loop_start"],
+              "inconsistent witness loop")
+        start, end = markers[0]
+        expected = f"witness loop {start} -> {end} (equal endpoints), bad frame {endpoint}"
+    else:
+        expected = f"finite bad frame {endpoint} has an infinite extension by totality"
+    check(entries == [expected], "witness certificate differs from trace")
+
+
 class Aag:
     def __init__(self, file, varmap, probes, top, identical_export=False):
         lines = iter(file.read_text().splitlines())
@@ -307,6 +321,7 @@ class Aag:
                 break
             key, sep, name = line.partition(" ")
             if sep:
+                check(key not in symbols, f"duplicate AIGER symbol {key}")
                 symbols[key] = name
 
         def named(prefix, signals, fallback=lambda _signal: None):
@@ -320,7 +335,11 @@ class Aag:
             return result
 
         names, self.varmap = variable_map(varmap)
+        self.history = self.history_latches(names)
         self.states = named("l", self.latches, lambda row: names.get(row[0]))
+        for name, (lit, *_) in self.states.items():
+            if lit in self.history or "ebmc::" in name:
+                check(lit in self.history and names[lit] == name, "history label mismatch")
         self.outputs = named("o", self.ordinary)
         for name, literal in observed_wires(varmap, probes, top).items():
             self.outputs[f"observe:{name}"] = literal
@@ -358,6 +377,45 @@ class Aag:
         self.inputs = named("i", self.inputs, input_label)
         self.identical_pairings = len(self.anonymous)
         self.required = {lit for lit in self.inputs.values() if lit in reachable}
+
+    def history_latches(self, names):
+        """EBMC does not emit AIGER l-labels for instrumented history."""
+        rows = {r[0]: r for r in self.latches}
+        history, lanes, groups = {}, {}, {}
+        for name, (current, nxt, kind) in self.varmap.items():
+            if not name.startswith("ebmc::"):
+                continue
+            word, bit = bit_name(name)
+            match = re.fullmatch(r"ebmc::\$past([1-9]\d*)@([1-9]\d*)", word)
+            check(match and name in (word, f"{word}[{bit}]") and kind == "latch"
+                  and current.isdecimal() and re.fullmatch(r"!?\d+", nxt),
+                  f"invalid history bit {name}")
+            lit = 2 * (int(current) + 1)
+            successor = 2 * (int(nxt.lstrip("!")) + 1) + nxt.startswith("!")
+            check(rows.get(lit) in ((lit, successor), (lit, successor, 0))
+                  and lit not in names, f"history latch mismatch {name}")
+            names[lit] = name
+            depth = int(match[2])
+            check(groups.setdefault(match[1], word) == word, f"ambiguous history ID {word}")
+            lanes.setdefault(word, []).append(bit)
+            history[lit] = (word, bit, depth, successor)
+        if history:
+            check(len(rows) == len(self.latches), "duplicate latch literal")
+            ordinary = set(self.inputs) | rows.keys() | {g[0] for g in self.gates}
+            ordinary.difference_update(history)
+            for word, bits in lanes.items():
+                check(sorted(bits) == list(range(len(bits))) and
+                      (word not in self.varmap or bits == [0]), f"incomplete history {word}")
+            parents = {}
+            for word, bit, depth, successor in history.values():
+                if depth == 1:
+                    check((successor & ~1) in ordinary, "invalid first history step")
+                else:
+                    prev = history.get(successor)
+                    check(prev and prev[1:3] == (bit, depth - 1) and
+                          parents.setdefault(word, prev[0]) == prev[0] and
+                          len(lanes[word]) == len(lanes[prev[0]]), f"broken history chain {word}")
+        return history
 
     def resets(self):
         return {
@@ -538,14 +596,23 @@ class Aag:
                   f"inverted driver alias {signal}[{index}]")
         return bindings, widths, charge, constants, held
 
-    def replay(self, identifier, trace, vcd, *, concrete=False):
+    def replay(self, identifier, trace, vcd, *, concrete=False, word_bmc=False, stdout=""):
         states = trace.get("states", [])
         check(identifier in self.properties and states, f"incomplete trace: {identifier}")
         arrays = any("array [" in s.get("lhs_type", "") for state in states for s in state)
         loop = trace.get("loop_start")
         endpoint = len(states) - 1
         bindings, widths, charge, constants, held = self.replay_bindings()
-        if held:
+        history = {word for word, *_ in self.history.values()}
+        derive = self.history if word_bmc else {}
+        if history:
+            check(vcd is not None, "missing history VCD")
+            certificate(stdout, identifier.removeprefix("Verilog::$root."), trace, vcd, endpoint)
+            check(not self.anonymous and not charge, "ambiguous history inputs")
+            if derive:
+                for lit in derive:
+                    del bindings[lit]
+        if held or history:
             concrete = True
         drivers = charge or any(n.startswith("convert::input") for n in self.inputs)
 
@@ -589,6 +656,10 @@ class Aag:
         def snapshot(state, initial=False):
             values = {s["identifier"]: s for s in state}
             check(len(values) == len(state), "duplicate witness signal")
+            if history:
+                expected = set() if derive else history
+                check({s for s in values if s.startswith("ebmc::")} == expected,
+                      "unexpected or incomplete history samples")
             words = {signal: sample(signal, values, initial) for signal in sources}
             for (signal, index), bit in constants.items():
                 if signal in words:
@@ -598,7 +669,8 @@ class Aag:
         samples = [snapshot(state, i == 0) for i, state in enumerate(states)]
         check(loop is None or (type(loop) is int and vcd is not None), "invalid witness loop")
         check(not concrete or vcd is not None, "missing concrete witness VCD")
-        frames = vcd_states(vcd, loop, endpoint if concrete else None) if vcd is not None else []
+        frames = vcd_states(vcd, loop, endpoint if concrete else None,
+                            history if not derive else ()) if vcd is not None else []
         if loop is not None or concrete:
             check(not arrays, "array lasso replay requires VCD word ordering")
             full = list(map(snapshot, frames))
@@ -616,6 +688,10 @@ class Aag:
                 fixed[lit] = bits.pop()
             snapshots.append(fixed)
 
+        # Word BMC reads earlier frames directly. Reconstruct only the
+        # omitted instrumentation, using the same simultaneous AIG steps.
+        if derive:
+            snapshots[0].update(dict.fromkeys(derive, 0))
         for name, reset in resets.items():
             if name != charge:
                 check(reset == "free" or reset == snapshots[0][self.states[name][0]],
@@ -648,6 +724,9 @@ class Aag:
                 env.update({lit: (choice >> i) & 1 for i, lit in enumerate(self.anonymous)})
                 if not all(value(c) for c in self.constraints):
                     continue
+                if derive and frame + 1 < len(snapshots):
+                    snapshots[frame + 1].update(
+                        (lit, value(row[3])) for lit, row in derive.items())
                 if frame + 1 < len(snapshots) and any(
                     value(row[1]) != snapshots[frame + 1][row[0]] for row in self.states.values()
                 ):
@@ -669,13 +748,14 @@ def bit_name(name):
     return (match[1], int(match[2])) if match else (name, 0)
 
 
-def vcd_states(path, loop, finite_endpoint=None):
+def vcd_states(path, loop, finite_endpoint=None, history=()):
     """Read the full lasso, since EBMC JSON stops at the first bad frame."""
     scopes = []
     codes = {}
     values = {}
     states = []
     time = None
+    updates = set()
     lines = path.read_text().splitlines()
     markers = [s.strip() for s in lines
                if s.lstrip().startswith(("$comment witness loop", "$comment finite witness"))]
@@ -700,10 +780,12 @@ def vcd_states(path, loop, finite_endpoint=None):
             scopes.pop()
         elif fields[0] == "$var":
             _, _, width, code, name, *_ = fields
+            check(not code.startswith("ebmc::"), "reserved history VCD code")
             prefix = scopes[1:] if scopes and scopes[0] == "$root" else scopes
             check(code not in codes, f"duplicate VCD code {code}")
             codes[code] = "Verilog::$root." + ".".join([*prefix, name]), int(width)
         elif fields[0].startswith("#"):
+            updates.clear()
             if time is not None:
                 states.append(list(values.values()))
             time = int(fields[0][1:])
@@ -715,7 +797,13 @@ def vcd_states(path, loop, finite_endpoint=None):
                 value = f"{len(binary)}'b{binary}"
             else:
                 value, code = line[0], line[1:]
-            if code in codes:
+            if code.startswith("ebmc::"):
+                # Instrumented traces emit updates without $var declarations.
+                check(code in history and code not in updates, f"invalid history VCD code {code}")
+                updates.add(code)
+                width = len(binary) if line[0] == "b" else 1
+                values[code] = {"identifier": code, "value": value, "vcd_width": width}
+            elif code in codes:
                 name, width = codes[code]
                 values[code] = {"identifier": name, "value": value, "vcd_width": width}
     if time is not None:
@@ -1050,15 +1138,16 @@ def row_gate(row, options, root):
                 result.returncode, {p: r["status"] for p, r in props.items()},
                 result_lines(result.stdout),
             ))
-            witnesses[mode] = props
+            witnesses[mode] = props, result.stdout
         check(verdict[0] == verdict[1], f"verdict diff: {backend}: {verdict}")
-        for mode, props in witnesses.items():
+        for mode, (props, stdout) in witnesses.items():
             for identifier, details in props.items():
                 if details["status"].startswith("REFUTED"):
                     check(mode in aiger, "BTOR2 witness replay not available")
                     name = identifier.removeprefix("Verilog::$root.")
                     vcd = out / f"{mode}.{backend}.{name}_counterexample.vcd"
-                    aiger[mode].replay(identifier, details.get("trace", {}), vcd)
+                    aiger[mode].replay(identifier, details.get("trace", {}), vcd,
+                                       word_bmc=backend == "bmc", stdout=stdout)
     if shape_diff:
         check(pin == fingerprint and classes and classes <= SHAPE_CLASSES
               and row.get("shape_reason")
