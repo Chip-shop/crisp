@@ -1,7 +1,7 @@
 # Spec 55 differential gate
 
 Build the reference EBMC executable with `SLANG=1` at
-[`02deb261`][ebmc-revision]. Keep the manifest's origin commits available
+[`62666238`][ebmc-revision]. Keep the manifest's origin commits available
 in the EBMC Git checkout.
 Install Python 3, `patch`,
 `aigtoaig`, and ABC (`yosys-abc` by default). Run in the shared build scope:
@@ -59,6 +59,11 @@ The first SVA rows cover module constraints, guarded procedural checks,
 immediate and deferred final assertions, labels and generated names.
 The same initialized register is checked with and without an assumption.
 Nonempty assertion actions and ambiguous else branches remain guarded.
+The sampling rows exercise a single positive edge, empty clocking blocks,
+explicit and default disables, and two-state history. They compare the
+first active sample after reset with an independently updated register.
+Generated scopes with an inherited disable, resets changed on the sampling
+edge and four-state history remain separate native diagnostics.
 Only independently reviewed declaration shapes are pinned. Reachable anonymous AIGER
 inputs can be paired by literal only when the exports are byte-identical.
 
@@ -138,4 +143,4 @@ single-route diagnostics. The cover results stay separate from the TSV totals.
 Delayed and pending sequences are outside this Boolean scope.
 Run the failure controls with `python3 bench/slang-frontend/test_cover_evidence.py`.
 
-[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/02deb261091d1f30d20fcf0dbbc3a1c7069d7425
+[ebmc-revision]: https://github.com/Chip-shop/ebmc/commit/6266623832624ebb3a0bf7ec907e980cc02f52e8
