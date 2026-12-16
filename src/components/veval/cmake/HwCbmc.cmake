@@ -14,6 +14,7 @@ set(frontend_sources
     temporal-logic/hoa.cpp
     temporal-logic/ltl_sva_to_string.cpp
     temporal-logic/ltl_to_buechi.cpp
+    temporal-logic/nnf.cpp
     temporal-logic/normalize_property.cpp
     temporal-logic/rewrite_sva_sequence.cpp
     temporal-logic/sva_sequence_match.cpp
