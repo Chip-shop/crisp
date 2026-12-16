@@ -16,7 +16,9 @@
 #include <verilog/top_level_modules.h>
 #include <verilog/verilog_bind.h>
 #include <verilog/verilog_typecheck_base.h>
+#include <verilog/verilog_expr.h>
 
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -76,6 +78,39 @@ public:
         for (const auto& entry : symbols.symbols)
             if (entry.second.type.id() == ID_module_source)
                 sources.push_back(entry.first);
+        // 1800-2017 6.20.1: a body localparam, or a body parameter of a module
+        // with a nonempty parameter port list, cannot be overridden. Only the
+        // sources say which ones; mark them file-local, as enum names are, so
+        // that local specs do not pass them in #(...).
+        // Known limit (the AST hides both): port-list localparams, body parameters under #().
+        std::map<irep_idt, std::vector<irep_idt>> localParameters;
+        for (const auto& source : sources) {
+            const auto& symbol = symbols.lookup_ref(source);
+            const auto& module = to_verilog_module_source(symbol.type.find(ID_module_source));
+            auto& names = localParameters[symbol.base_name];
+            const bool portList = !module.parameter_port_decls().empty();
+            for (const auto& item : module.module_items()) {
+                if (item.id() == ID_local_parameter_decl)
+                    for (const auto& declarator : to_verilog_local_parameter_decl(item).declarators())
+                        names.push_back(declarator.base_name());
+                else if (portList && item.id() == ID_parameter_decl)
+                    for (const auto& declarator : to_verilog_parameter_decl(item).declarators())
+                        names.push_back(declarator.base_name());
+            }
+        }
+        std::vector<irep_idt> local;
+        for (const auto& entry : symbols.symbols) {
+            if (entry.second.type.id() != ID_verilog_module_instance) continue;
+            const auto* copy = symbols.lookup(entry.second.value.get(ID_module));
+            if (copy == nullptr) continue;
+            const auto names = localParameters.find(copy->base_name);
+            if (names == localParameters.end()) continue;
+            const auto prefix = "Verilog::$root." + displayName(id2string(entry.first)) + '.';
+            for (const auto& name : names->second) local.push_back(prefix + id2string(name));
+        }
+        for (const auto& name : local)
+            if (auto* parameter = symbols.get_writeable(name); parameter && parameter->is_macro)
+                parameter->is_file_local = true;
         for (const auto& source : sources) symbols.remove(source);
 
         profile::Phase synthesis("frontend.synthesis");

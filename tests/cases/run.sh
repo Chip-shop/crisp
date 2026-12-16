@@ -1073,6 +1073,9 @@ has '1 task, 0 proved, 0 passed, 0 refuted, 2 unknown'
 [[ $(grep -c 'local counterexample in alias_top.u_mid.u_leaf ' out) == 2 ]]
 run 0 veval unconnected
 has 'proved in unreset_top.u_child (veval); checked without reset: no input of unreset_top.u_child is connected to rst'
+# Body parameters are local (1800-2017 6.20.1): the local spec passes W only, which slang accepts.
+run 0 veval localparam
+has 'proved in localparam_top.u_child (veval)'
 # Without ltl2tgba on PATH, a veval task stops before any check.
 mkdir -p no-spot
 status=0
