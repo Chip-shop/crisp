@@ -24,6 +24,7 @@ unconnected
 aliases
 aliases_no_reset
 resident
+localparam
 
 [files]
 assumed: veval-assumed.sv
@@ -51,6 +52,7 @@ unconnected: veval-unreset.sv
 aliases: veval-reset.sv
 aliases_no_reset: veval-reset.sv
 resident: veval-resident.sv
+localparam: veval-localparam.sv
 
 [design]
 assumed: top assumed_top
@@ -87,6 +89,7 @@ aliases: top alias_top
 aliases_no_reset: top alias_top
 aliases: reset board_rst high
 resident: top resident_top
+localparam: top localparam_top
 
 [options]
 veval only
@@ -101,3 +104,4 @@ spurious_on: veval on
 bug_on: veval on
 selected: properties two_top.u_child.p_one
 unreadable: rtl-mode relaxed
+localparam: frontend slang
