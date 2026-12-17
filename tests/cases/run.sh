@@ -754,24 +754,31 @@ for mode in local also_top; do
 done
 
 # A property the slang frontend marks unsupported keeps that status. With veval off, the whole-design bounded check
-# with a vacuity probe (boolean_arrow) once encoded the placeholders of captured, overlap and next_cycle and stopped on
-# an EBMC precondition (word level: instantiate_word_level.cpp:263; bit level: prop_conv_solver.cpp:192), losing all
-# four verdicts.
+# with a vacuity probe (boolean_arrow) once encoded the placeholder of an unsupported property and stopped on an EBMC
+# precondition (word level: instantiate_word_level.cpp:263; bit level: prop_conv_solver.cpp:192), losing every verdict.
+cat > slang-unsupported.sv <<'SV'
+module guarded_child(input bit clk, blocked, value);
+    boolean_arrow: assert property (@(posedge clk) (blocked -> value));
+    overlap: assert property (@(posedge clk) blocked |-> value);
+    onehot_prop: assert property (@(posedge clk) blocked |-> $onehot0({value, 1'b1}));
+endmodule
+
+module guarded_top(input bit clk, req, value);
+    idle: assume property (@(posedge clk) !req);
+    guarded_child child(.clk(clk), .blocked(req), .value(value));
+endmodule
+SV
 for veval in off on bit; do
     level=$([[ $veval == bit ]] && echo bit || echo auto)
-    sed -e "s@^vacuity-local.sv\$@$root/tests/cases/vacuity-local.sv@" -e "s/^mode bmc\$/mode bmc\nfrontend slang\nlevel $level/" \
+    sed -e "s@^vacuity-local.sv\$@slang-unsupported.sv@" -e "s/^mode bmc\$/mode bmc\nfrontend slang\nlevel $level/" \
         -e "s/^also_top: veval on\$/also_top: veval ${veval/bit/off}/" "$root/tests/cases/vacuity-local.salt" > slang-unsupported.salt
     status=0
     timeout 11 "$root/build/crisp" slang-unsupported.salt also_top >out 2>err || status=$?
     if [[ $status != 2 ]] || grep -Eq 'Invariant check failed|Reason: (Precondition|Unreachable)' out err; then
         cat out err >&2; echo "slang-unsupported veval $veval: exit $status" >&2; exit 1
     fi
-    if [[ $veval == on ]]; then passed='overlap boolean_arrow' unsupported='captured next_cycle'
-    else passed='boolean_arrow' unsupported='captured overlap next_cycle'; fi
-    for name in $passed; do has "guarded_top.child.$name  passed"; done
-    for name in $unsupported; do
-        grep -Eq "^  guarded_top\.child\.$name  unknown .*UNSUPPORTED" out || { cat out >&2; echo "missing: $name unsupported" >&2; exit 1; }
-    done
+    for name in boolean_arrow overlap; do has "guarded_top.child.$name  passed"; done
+    grep -Eq '^  guarded_top\.child\.onehot_prop  unknown .*UNSUPPORTED' out || { cat out >&2; echo "missing: onehot_prop unsupported" >&2; exit 1; }
 done
 
 # Inject an error or a timeout after the primary assertion has passed.
