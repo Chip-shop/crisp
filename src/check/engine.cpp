@@ -19,6 +19,7 @@
 #include <util/arith_tools.h>
 #include <util/config.h>
 #include <util/exception_utils.h>
+#include <util/format_expr.h>
 #include <util/ui_message.h>
 #include <verilog/clock_gate_contract.h>
 #include <verilog/cutpoints.h>
@@ -33,6 +34,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -40,6 +42,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -94,6 +97,7 @@ public:
     }
     // EBMC reported an error, e.g. an SMT2 query out of memory (spec 52: a resident answer is then not used).
     bool failed() const { return failed_; }
+    const std::vector<std::string>& warnings() const { return warnings_; }
 
 protected:
     void print(unsigned level, const std::string& message) override {
@@ -108,6 +112,7 @@ protected:
 private:
     void note(unsigned level, const std::string& message) {
         if (level == messaget::M_ERROR) failed_ = true;
+        if (level == messaget::M_WARNING) warnings_.push_back(message);
         static constexpr std::string_view marker = ": witness-certification: inconclusive reason=";
         if (level != messaget::M_STATUS) return;
         // EBMC's shared BMC solve (bmc.cpp, e.g. the k-induction base) names no property.
@@ -125,6 +130,7 @@ private:
     }
 
     std::map<std::string, std::string> tags_;
+    std::vector<std::string> warnings_;
     bool failed_ = false, shared_out_of_memory_ = false;
 };
 
@@ -529,6 +535,22 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (!task.properties.empty()) select_properties(task, properties);
     for (auto& p : properties.properties)
         if (!p.is_assumption() && skip.count(id2string(p.name))) p.disable();
+    // CRISP_DUMP_DIR=<dir> is a hidden switch for gate rows that compare EBMC pins: one file per EBMC run with the
+    // options, the frontend asked for, EBMC's warnings (a whole-design fallback names its reason there), every
+    // property with its status and lowered expression, and the transition system.
+    if (const char* dir = std::getenv("CRISP_DUMP_DIR")) {
+        static std::atomic<unsigned> runs{0};
+        std::ostringstream out; // written whole at the end, so a failure leaves no partial file
+        const auto frontend = slang_frontend_arg(task);
+        out << "options: " << shown << "\nfrontend: " << (frontend.empty() ? "native" : frontend) << '\n';
+        for (const auto& warning : messages.warnings()) out << "warning: " << warning << '\n';
+        // status_as_string() has no text for DISABLED; for the others it includes the failure reason.
+        for (const auto& p : properties.properties)
+            out << p.name << ": " << (p.is_disabled() ? std::string("DISABLED") : p.status_as_string()) << "\n  "
+                << format(p.normalized_expr) << '\n';
+        system->output(out);
+        std::ofstream(fs::path(dir) / (std::to_string(getpid()) + "-" + std::to_string(runs++) + ".txt")) << out.str();
+    }
     // Certification and the vacuity check lower temporal assumptions through
     // Spot in every mode. check_options already requires it for kind and pdr.
     if (task.mode.value != Mode::kind && task.mode.value != Mode::pdr && !on_path("ltl2tgba"))
