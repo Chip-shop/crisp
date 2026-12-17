@@ -314,7 +314,8 @@ struct UndrivenError {};
 // Spec 47 rule 4: a proved lemma holds on every chip trace, so the using
 // obligation assumes it. EBMC keeps an assertion's condition as its value and
 // an assumption's as sva_assume(condition), with the same normalized form.
-// Returns the lemma names that are not assertions of the elaborated design.
+// Returns why each lemma that cannot be assumed is refused: it is not an assertion of the elaborated design, or
+// EBMC marked it unsupported (its expression is then a placeholder).
 std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::vector<std::string>& lemmas) {
     std::vector<std::string> missing;
     std::set<std::string> injected;
@@ -324,7 +325,11 @@ std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::
             return !p.is_assumption() && id2string(p.name) == name;
         });
         if (found == properties.properties.end()) {
-            missing.push_back(name);
+            missing.push_back(name + " is not an assertion of the elaborated design");
+            continue;
+        }
+        if (!found->is_unknown()) {
+            missing.push_back(name + ": " + found->status_as_string());
             continue;
         }
         found->original_expr = sva_assume_exprt{found->original_expr};
@@ -528,8 +533,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (operation == EngineRun::validate_reset) return;
     auto properties = built ? std::move(built->properties) : ebmc_propertiest::from_command_line(cmd, *system, messages);
     properties.properties.remove_if([](const auto& p) { return p.is_exists_path(); });
-    for (const auto& name : assume_lemmas(properties, obligation.assume)) {
-        reporter.send(0, "unsupported", "lemma " + name + " is not an assertion of the elaborated design");
+    for (const auto& why : assume_lemmas(properties, obligation.assume)) {
+        reporter.send(0, "unsupported", "lemma " + why);
         return;
     }
     if (!task.properties.empty()) select_properties(task, properties);

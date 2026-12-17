@@ -18,10 +18,12 @@ namespace {
 using Property = ebmc_propertiest::propertyt;
 using Batch = std::vector<Property*>;
 
+// Like EBMC's BMC, only assertions still to be checked; a property the frontend marked unsupported
+// keeps that status and has no obligations.
 Batch active(ebmc_propertiest& assertions) {
     Batch batch;
     for (auto& p : assertions.properties)
-        if (!p.is_disabled() && !p.is_assumption() && !p.is_failure()) batch.push_back(&p);
+        if (!p.is_assumption() && p.is_unknown()) batch.push_back(&p);
     return batch;
 }
 
@@ -36,7 +38,7 @@ void word_checks(const cmdlinet& cmd, const transition_systemt& system, ebmc_pro
 
     bool lasso = false;
     auto encode = [&](Property& p, bool probe) {
-        if (p.is_failure()) return;
+        if (p.is_failure() || p.is_unsupported()) return;
         if (!bmc_supports_property(p.normalized_expr)) {
             p.failure("property not supported by BMC engine");
             return;
@@ -118,6 +120,9 @@ void bit_checks(const cmdlinet& cmd, transition_systemt& system, ebmc_properties
                 Probes& probes, std::size_t bound, const AfterAssertions& after, const ExactResult& resolved,
                 message_handlert& messages) {
     auto encoded = assertions;
+    // EBMC's property checker sets frontend-unsupported properties aside before any engine; the netlist skips disabled ones.
+    for (auto& p : encoded.properties)
+        if (p.is_unsupported()) p.disable();
     for (const auto& entry : probes) encoded.properties.push_back(entry.second);
     const auto netlist = make_netlist(system, encoded, cmd, messages);
     satcheck_no_simplifiert solver(messages);
@@ -147,6 +152,10 @@ void bit_checks(const cmdlinet& cmd, transition_systemt& system, ebmc_properties
 void bounded_checks(const cmdlinet& cmd, transition_systemt& system, ebmc_propertiest& assertions,
                     Probes& probes, std::size_t bound, const AfterAssertions& after, const ExactResult& resolved,
                     message_handlert& messages) {
+    // An assumption that cannot be encoded would leave refutations unconstrained.
+    for (const auto& p : assertions.properties)
+        if (p.is_assumption() && (p.is_unsupported() || p.is_failure()))
+            throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
     if (cmd.isset("aig")) bit_checks(cmd, system, assertions, probes, bound, after, resolved, messages);
     else word_checks(cmd, system, assertions, probes, bound, after, resolved, messages);
 }
