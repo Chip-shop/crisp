@@ -124,7 +124,8 @@ Antecedents prepare_antecedents(const transition_systemt& system, const ebmc_pro
     const namespacet ns(system.symbol_table);
     Antecedents out;
     for (const auto& p : batch.properties) {
-        if (p.is_disabled() || p.is_assumption() || !selected.count(p.identifier)) continue;
+        if (p.is_disabled() || p.is_assumption() || p.is_unsupported() || p.is_failure() || !selected.count(p.identifier))
+            continue;
         exprt::operandst disabled;
         const auto body = implication(p.original_expr, disabled);
         if (!body) continue;
