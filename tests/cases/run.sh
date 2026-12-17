@@ -1097,6 +1097,13 @@ has 'proved in unreset_top.u_child (veval); checked without reset: no input of u
 # Body parameters are local (1800-2017 6.20.1): the local spec passes W only, which slang accepts.
 run 0 veval localparam
 has 'proved in localparam_top.u_child (veval)'
+# A landing whose EBMC run fails reports EBMC's error line, not its caret line, and relays the whole log to stderr.
+run 3 veval drivers
+has "drivers_top.u_child.p_child  unknown"
+has "drivers_top.u_child: no local conclusion (EBMC failed: "
+has "error: cannot have multiple continuous assignments to variable 'v'"
+has 'crisp: EBMC failed for drivers_top.u_child:' err
+[[ $(grep -c 'cannot have multiple continuous assignments' err) == 1 ]]
 # Without ltl2tgba on PATH, a veval task stops before any check.
 mkdir -p no-spot
 status=0

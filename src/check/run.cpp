@@ -893,12 +893,21 @@ std::vector<VevalJob> read_products(const fs::path& dir) {
     return jobs;
 }
 
-std::string last_diagnostic(const fs::path& file) {
+// A per-run EBMC failure: the whole log goes to stderr, and the detail is its last error line (slang ends a diagnostic
+// with source and caret lines), else its last line.
+std::string ebmc_failed(const fs::path& file, const std::string& run) {
     std::ifstream in(file);
-    std::string latest;
-    for (std::string line; std::getline(in, line);)
-        if (!line.empty()) latest = std::move(line);
-    return latest;
+    std::string log, latest, error;
+    for (std::string line; std::getline(in, line);) {
+        log += line + '\n';
+        if (line.empty()) continue;
+        if (line.find("error") != std::string::npos) error = line;
+        latest = std::move(line);
+    }
+    static std::set<std::string> relayed; // one landing fails once per property; print each log once
+    if (!log.empty() && relayed.insert(run + '\n' + log).second)
+        std::cerr << "crisp: EBMC failed for " + run + ":\n" + log;
+    return "EBMC failed: " + (error.empty() ? latest : error);
 }
 
 struct LocalVacuity {
@@ -1080,7 +1089,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         }
         if (!has_result && (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0)) {
             status = "error";
-            detail = "EBMC failed: " + last_diagnostic(dir / "diagnostics.log");
+            detail = ebmc_failed(dir / "diagnostics.log", job.instance);
         }
         if (status == "proved") {
             decided[job.property] = {job.property, "proved", "proved in " + job.instance + " (veval)" + context};
@@ -1280,7 +1289,7 @@ private:
             return std::nullopt;
         }
         if (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0) {
-            why = "EBMC failed: " + last_diagnostic(dir / "diagnostics.log");
+            why = ebmc_failed(dir / "diagnostics.log", o.property->value);
             return std::nullopt;
         }
         return listed.instances;
@@ -1329,7 +1338,7 @@ private:
             result.detail = timeout_;
         } else {
             result.status = "error";
-            result.detail = "EBMC failed: " + last_diagnostic(dir / "diagnostics.log");
+            result.detail = ebmc_failed(dir / "diagnostics.log", label);
         }
         if (result.status == "refuted") {
             // An obligation's counterexample is its own evidence; it never refutes the goal (rule 5).

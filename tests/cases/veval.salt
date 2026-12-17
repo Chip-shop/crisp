@@ -21,6 +21,7 @@ reset_agree
 reset_conflict
 no_reset
 unconnected
+drivers
 aliases
 aliases_no_reset
 resident
@@ -49,6 +50,7 @@ reset_agree: veval-reset.sv
 reset_conflict: veval-reset.sv
 no_reset: veval-reset.sv
 unconnected: veval-unreset.sv
+drivers: veval-drivers.sv
 aliases: veval-reset.sv
 aliases_no_reset: veval-reset.sv
 resident: veval-resident.sv
@@ -85,6 +87,7 @@ no_reset: top reset_top
 no_reset: define NO_CONTRACT
 unconnected: top unreset_top
 unconnected: reset rst high
+drivers: top drivers_top
 aliases: top alias_top
 aliases_no_reset: top alias_top
 aliases: reset board_rst high
@@ -104,4 +107,5 @@ spurious_on: veval on
 bug_on: veval on
 selected: properties two_top.u_child.p_one
 unreadable: rtl-mode relaxed
+drivers: frontend slang
 localparam: frontend slang
