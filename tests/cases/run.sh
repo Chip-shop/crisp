@@ -1104,6 +1104,21 @@ has 'proved in unreset_top.u_child (veval); checked without reset: no input of u
 # Body parameters are local (1800-2017 6.20.1): the local spec passes W only, which slang accepts.
 run 0 veval localparam
 has 'proved in localparam_top.u_child (veval)'
+# $rose lowers to a bit-0 select: the local spec reads a scalar as itself and keeps v[0] on a vector. On slang, a sampled
+# value in a module with an instance is not supported yet: p_rose may be proved or unknown as UNSUPPORTED, nothing else.
+for task in rose_native rose_vector_native; do
+    run 0 veval "$task"
+    [[ $(grep -c '^  rose_top\.p_[a-z]*  proved .*proved in rose_top\.u_child (veval)' out) == 2 ]]
+done
+for task in rose rose_vector; do
+    timeout 11 "$root/build/crisp" "$root/tests/cases/veval.salt" "$task" >out 2>err || :
+    [[ $(grep -c '^  rose_top\.p_plain  proved .*proved in rose_top\.u_child (veval)' out) == 1 ]]
+    # Allow-list: proved/passed, or unknown with UNSUPPORTED. A refutation, another unknown, or a failed local run fails.
+    [[ $(grep -c '^  rose_top\.p_rose  ' out) == 1 ]]
+    [[ $(grep -Ec '^  rose_top\.p_rose  (proved|passed)  |^  rose_top\.p_rose  unknown  .*UNSUPPORTED' out) == 1 ]]
+    [[ $(grep -c '^  rose_top\.p_rose  .*EBMC failed' out) == 0 ]]
+    [[ $(cat out err | grep -c 'cannot be indexed') == 0 ]]
+done
 # A landing whose EBMC run fails reports EBMC's error line, not its caret line, and relays the whole log to stderr.
 run 3 veval drivers
 has "drivers_top.u_child.p_child  unknown"

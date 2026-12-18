@@ -26,6 +26,10 @@ aliases
 aliases_no_reset
 resident
 localparam
+rose
+rose_native
+rose_vector
+rose_vector_native
 
 [files]
 assumed: veval-assumed.sv
@@ -55,6 +59,10 @@ aliases: veval-reset.sv
 aliases_no_reset: veval-reset.sv
 resident: veval-resident.sv
 localparam: veval-localparam.sv
+rose: veval-rose.sv
+rose_native: veval-rose.sv
+rose_vector: veval-rose.sv
+rose_vector_native: veval-rose.sv
 
 [design]
 assumed: top assumed_top
@@ -93,6 +101,12 @@ aliases_no_reset: top alias_top
 aliases: reset board_rst high
 resident: top resident_top
 localparam: top localparam_top
+rose: top rose_top
+rose_native: top rose_top
+rose_vector: top rose_top
+rose_vector: define VECTOR
+rose_vector_native: top rose_top
+rose_vector_native: define VECTOR
 
 [options]
 veval only
@@ -109,3 +123,5 @@ selected: properties two_top.u_child.p_one
 unreadable: rtl-mode relaxed
 drivers: frontend slang
 localparam: frontend slang
+rose: frontend slang
+rose_vector: frontend slang
