@@ -173,6 +173,16 @@ exprt bare(exprt expr, const std::string& instanceDisplay,
         return expr;
     }
     for (auto& op : expr.operands()) op = bare(std::move(op), instanceDisplay, ns);
+    // EBMC lowers $rose/$fell to a select of bit 0 (1800-2017 16.9.3). A 1-bit
+    // operand is that bit, and a scalar cannot be indexed in the written spec.
+    if (expr.id() == ID_extractbit && expr.operands().size() == 2 &&
+        expr.operands()[1].is_zero()) {
+        const auto& type = expr.operands()[0].type();
+        if (type.id() == ID_bool ||
+            (can_cast_type<bitvector_typet>(type) &&
+             to_bitvector_type(type).get_width() == 1))
+            return expr.operands()[0];
+    }
     // Internal objects, and elements or members of aggregate ports, retain
     // declared ranges (only plain vector ports are declared [W-1:0]); cast
     // selects to a zero-based vector so the printed bit position reads as one.
