@@ -156,13 +156,6 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
     pair = ready(input);
     require(pair[0].frontend.value == Frontend::native && !pair[0].frontend.source,
             "the frontend defaults to native");
-    write(input, tasks + "[options]\nfrontend goto-vv\ntask1: frontend native\n" + files);
-    pair = ready(input);
-    require(pair[0].frontend.value == Frontend::native && pair[1].frontend.value == Frontend::goto_vv,
-            "a task can override the common frontend");
-    origin(pair[0].frontend, salt, 6);
-    origin(pair[1].frontend, salt, 5);
-
     write(input, tasks + "[options]\nfrontend slang\ntask1: frontend native\n" + files);
     pair = ready(input);
     require(pair[0].frontend.value == Frontend::native && pair[1].frontend.value == Frontend::slang &&
@@ -177,7 +170,7 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
             slang_override[0].undriven_overrides.size() == 1,
             "frontend slang accepts per-signal undriven overrides");
 
-    write(input, tasks + "[options]\nfrontend goto-vv\nclock-gate-contract ./base.contract start-reset\n"
+    write(input, tasks + "[options]\nfrontend slang\nclock-gate-contract ./base.contract start-reset\n"
           "task1: clock-gate-contract task.contract\n" + files);
     pair = ready(input);
     const auto& first_contract = pair[0].clock_gate_contract.value();
@@ -344,9 +337,9 @@ const InvalidCase invalid[] = {
      "property fifo.*: expected an exact property name"},
     {"58-compose-cut-reset-absolute", COMPOSE "[obligation a]\nmode kind\ncut fifo.rst_*\nproperty fifo.p\n", 12,
      "cut 'fifo.rst_*' frees the task's reset rst_n"},
-    // EBMC E47 never cuts a clock-gate-contract system; compose excludes goto-vv.
-    {"59-compose-goto-vv", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p\nfrontend goto-vv\n"
-     "[obligation a]\nmode kind\nproperty fifo.p\n", 6, "mode compose requires frontend native"},
+    {"59-compose-contract", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p\nfrontend slang\n"
+     "clock-gate-contract c.txt\n[obligation a]\nmode kind\nproperty fifo.p\n", 7,
+     "mode compose conflicts with clock-gate-contract"},
     // Spec 50: a BTOR2 or AIGER model is its task's only file; Verilog-only keys do not apply.
     {"60-model-mixed", "[files]\nrtl/fifo.sv\nm.btor2\n", 3, "a BTOR2 or AIGER model must be the only file"},
     {"61-model-two", "[files]\nm.btor2\nm.aag\n", 3, "a BTOR2 or AIGER model must be the only file"},
@@ -368,7 +361,17 @@ const InvalidCase invalid[] = {
     {"75-level-bit-mode-kind", "[files]\nrtl/fifo.sv\n[options]\nmode kind\ndepth 3\nlevel bit\n", 6,
      "mode kind conflicts with level bit"},
     {"76-compose-kind-level-bit", COMPOSE "level bit\n[obligation a]\nmode kind\nproperty fifo.p\n", 12,
-     "mode kind conflicts with the task's level bit"}
+     "mode kind conflicts with the task's level bit"},
+    {"77-frontend", "[options]\nfrontend wrong\n", 2, "expected native, slang"},
+    {"78-contract-native", "[options]\nclock-gate-contract c.txt\n", 2, "clock-gate-contract requires frontend slang"},
+    {"79-contract-reset", "[options]\nfrontend slang\nclock-gate-contract c.txt\n[design]\nreset reset high\n",
+     5, "clock-gate-contract conflicts with reset"},
+    {"80-contract-syntax", "[options]\nfrontend slang\nclock-gate-contract c.txt invalid\n",
+     3, "expected clock-gate-contract FILE [start-reset]"},
+    {"81-contract-smart", "[options]\nfrontend slang\nclock-gate-contract c.txt\nsmart on\n",
+     4, "clock-gate-contract requires smart off"},
+    {"82-contract-veval", "[options]\nfrontend slang\nclock-gate-contract c.txt\nveval only\n",
+     4, "clock-gate-contract requires veval off"}
 };
 #undef MODEL
 #undef COMPOSE

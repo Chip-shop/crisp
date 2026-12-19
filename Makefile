@@ -8,14 +8,14 @@ VEVAL := src/components/veval
 HWCBMC := src/components/hw-cbmc
 CBMC := $(HWCBMC)/lib/cbmc
 SLANG := src/components/slang
-SLANG_PATCHED := build/goto-vv-slang
+SLANG_PATCHED := build/slang-patched
 # CalVer YY.M.D[.N] for releases (spec 49); source builds report dev.
 VERSION ?= dev
 CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
 FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
 APP_OBJECTS := build/main.o build/check/run.o $(FRONT_OBJECTS)
 
-.PHONY: crisp clean ebmc test test-front test-goto-vv test-smart deps smart smart-deps veval slang dist FORCE
+.PHONY: crisp clean ebmc test test-front test-witness test-smart deps smart smart-deps veval slang dist FORCE
 # The default target: Crisp and the slang program that rtl-mode strict runs.
 crisp: build/crisp slang
 
@@ -28,12 +28,12 @@ $(CBMC)/src/Makefile: | $(HWCBMC)/src/ebmc/Makefile
 $(CBMC)/minisat-2.2.1/minisat/core/Solver.h: | $(CBMC)/src/Makefile
 	$(MAKE) -C $(CBMC)/src minisat2-download
 
-$(SLANG_PATCHED)/.patched: $(SLANG)/CMakeLists.txt $(HWCBMC)/src/ebmc/Makefile $(HWCBMC)/src/goto-vv/slang-v11-plena.patch
+$(SLANG_PATCHED)/.patched: $(SLANG)/CMakeLists.txt $(HWCBMC)/src/ebmc/Makefile $(HWCBMC)/src/slang-to-ebmc/slang-v11-plena.patch
 	@mkdir -p "$(dir $@)"
 	rm -rf "$(SLANG_PATCHED)"
 	git clone --shared "$(SLANG)" "$(SLANG_PATCHED)"
 	git -C "$(SLANG_PATCHED)" checkout --detach "$$(git -C "$(SLANG)" rev-parse HEAD)"
-	git -C "$(SLANG_PATCHED)" apply "$(abspath $(HWCBMC)/src/goto-vv/slang-v11-plena.patch)"
+	git -C "$(SLANG_PATCHED)" apply "$(abspath $(HWCBMC)/src/slang-to-ebmc/slang-v11-plena.patch)"
 	touch "$@"
 
 ebmc: $(HWCBMC)/src/ebmc/Makefile $(CBMC)/src/Makefile $(CBMC)/minisat-2.2.1/minisat/core/Solver.h $(SLANG_PATCHED)/.patched
@@ -76,15 +76,14 @@ build/tests/test-front: build/tests/front.o $(FRONT_OBJECTS)
 test-front: build/crisp slang build/tests/test-front
 	bash tests/front/run.sh
 
-test: test-front
+test-witness: build/crisp
 	+$(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" \
 		SLANG=1 SLANG_SOURCE="$(abspath $(SLANG_PATCHED))" \
 		CRISP_ROOT="$(CURDIR)" "$(abspath build/tests/test-witness)"
 	build/tests/test-witness
-	bash tests/cases/run.sh
 
-test-goto-vv: build/crisp
-	bash tests/goto-vv/run.sh
+test: test-front test-witness
+	bash tests/cases/run.sh
 
 $(SLANG)/CMakeLists.txt:
 	git submodule update --init -- $(SLANG)
@@ -95,9 +94,8 @@ slang: $(SLANG)/CMakeLists.txt
 		-DSLANG_INCLUDE_TESTS=OFF -DSLANG_INCLUDE_INSTALL=OFF -DSLANG_INCLUDE_PYLIB=OFF -DSLANG_INCLUDE_DOCS=OFF
 	$(CMAKE) --build "$(SLANG)/build" --target slang_driver --parallel "$(JOBS)"
 
-# The release archive (spec 49). release/build.sh builds goto-vv and the solvers in the release container.
+# The release archive (spec 49). release/build.sh builds the solvers in the release container.
 BUNDLE_SOLVERS ?= on
-GOTO_VV := $(HWCBMC)/src/goto-vv/build/goto-vv
 SOLVERS := $(if $(filter on,$(BUNDLE_SOLVERS)),build/solvers/bin/yices-smt2 build/solvers/bin/ltl2tgba)
 DIST := build/dist/crisp-$(VERSION)-linux-x86_64
 EXAMPLES := $(addprefix tests/cases/,level-word.salt counter.sv ram-word.sv factor.sv \
@@ -108,10 +106,10 @@ $(error make dist: VERSION '$(VERSION)' is not CalVer YY.M.D[.N])
 endif
 endif
 dist: crisp smart
-	@for f in $(GOTO_VV) $(SOLVERS); do test -x $$f || { echo "make dist: $$f is missing; see release/build.sh" >&2; exit 2; }; done
+	@for f in $(SOLVERS); do test -x $$f || { echo "make dist: $$f is missing; see release/build.sh" >&2; exit 2; }; done
 	rm -rf $(DIST)
 	mkdir -p $(DIST)/bin $(DIST)/share/crisp/examples
-	install -m755 build/crisp $(HWCBMC)/src/ebmc/ebmc $(SLANG)/build/bin/slang $(GOTO_VV) $(SMART)/build/smart $(SOLVERS) $(DIST)/bin/
+	install -m755 build/crisp $(HWCBMC)/src/ebmc/ebmc $(SLANG)/build/bin/slang $(SMART)/build/smart $(SOLVERS) $(DIST)/bin/
 	cp -r examples/token $(DIST)/share/crisp/examples/
 	cp $(EXAMPLES) $(DIST)/share/crisp/examples/
 	cp -r LICENSE THIRD_PARTY_NOTICES.md licenses release/README-binary.md $(DIST)/

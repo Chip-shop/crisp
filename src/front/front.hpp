@@ -27,7 +27,7 @@ enum class Level { automatic, word, bit };
 enum class ToolUse { on, off, only };
 enum class Undriven { seq, constant, error };
 enum class RtlMode { strict, relaxed };
-enum class Frontend { native, slang, goto_vv };
+enum class Frontend { native, slang };
 enum class Polarity { low, high };
 
 std::string_view spelling(Mode);

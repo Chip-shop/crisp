@@ -46,5 +46,5 @@ Beyond the basic engines:
 - `smart on` mines extra assertions with SMART ([Chip-shop/malt](https://github.com/Chip-shop/malt)).
 - `veval on` splits the check hierarchically with veval ([Chip-shop/slice](https://github.com/Chip-shop/slice)).
 
-Everything else (task-file details, `rtl-mode`, the goto-vv frontend, optional components and their tests,
+Everything else (task-file details, `rtl-mode`, the slang frontend, optional components and their tests,
 lasso certificates, environment variables) is in [docs/usage.md](docs/usage.md).

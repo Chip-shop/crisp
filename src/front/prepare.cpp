@@ -110,8 +110,6 @@ void merge(Task& task, const Task& common) {
 void check_options(Task& task) {
     if (!task.undriven_overrides.empty()) {
         const auto& source = task.undriven_overrides.front().source;
-        if (task.frontend.value == Frontend::goto_vv)
-            conflict(source, task.frontend.source, "per-signal undriven requires frontend native or slang");
         if (task.mode.value == Mode::compose)
             conflict(source, task.mode.source, "per-signal undriven does not apply to mode compose");
         if (task.smart.value != ToolUse::off)
@@ -125,18 +123,14 @@ void check_options(Task& task) {
     }
     if (task.clock_gate_contract) {
         const auto& source = task.clock_gate_contract->source;
-        if (task.frontend.value != Frontend::goto_vv)
-            conflict(source, task.frontend.source, "clock-gate-contract requires frontend goto-vv");
+        if (task.frontend.value != Frontend::slang)
+            conflict(source, task.frontend.source, "clock-gate-contract requires frontend slang");
         if (task.reset)
             conflict(source, task.reset->source, "clock-gate-contract conflicts with reset");
-    }
-    if (task.frontend.value == Frontend::goto_vv) {
         if (task.smart.value != ToolUse::off)
-            conflict(task.frontend.source, task.smart.source, "frontend goto-vv conflicts with smart " +
-                     std::string(spelling(task.smart.value)) + "; expected smart off");
+            conflict(source, task.smart.source, "clock-gate-contract requires smart off");
         if (task.veval.value != ToolUse::off)
-            conflict(task.frontend.source, task.veval.source, "frontend goto-vv conflicts with veval " +
-                     std::string(spelling(task.veval.value)) + "; expected veval off");
+            conflict(source, task.veval.source, "clock-gate-contract requires veval off");
     }
     const auto mode = task.mode.value;
     // level word uses EBMC's word-level SMT, which only BMC and k-induction
@@ -265,8 +259,8 @@ void check_compose(Task& task) {
         conflict(mode, task.smart.source, "mode compose requires smart off");
     if (task.veval.value != ToolUse::off)
         conflict(mode, task.veval.source, "mode compose requires veval off");
-    if (task.frontend.value == Frontend::goto_vv)
-        conflict(mode, task.frontend.source, "mode compose requires frontend native or slang");
+    if (task.clock_gate_contract)
+        conflict(mode, task.clock_gate_contract->source, "mode compose conflicts with clock-gate-contract");
     if (task.depth)
         conflict(mode, task.depth->source, "mode compose takes depth per obligation, not per task");
     if (!task.properties.empty())

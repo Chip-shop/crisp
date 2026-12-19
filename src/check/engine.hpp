@@ -43,7 +43,7 @@ std::shared_ptr<Resident> open_resident(const front::Task&);
 // resident session, the task's design comes from the session, and inject
 // holds module items (clamps) for its top.
 bool run_engine(const front::Task&, const std::filesystem::path& scratch, Reporter, EngineRun, Deadline,
-                const std::set<std::string>& skip = {}, const std::filesystem::path& compiled = {},
+                const std::set<std::string>& skip = {},
                 const ObligationInputs& obligation = {}, Resident* resident = nullptr,
                 const std::vector<std::string>& inject = {});
 

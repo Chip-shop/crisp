@@ -19,7 +19,7 @@ using Words = std::vector<std::string>;
 constexpr std::string_view mode_names[]{"auto", "bdd", "bmc", "kind", "pdr", "compose"};
 constexpr std::string_view undriven_names[]{"seq", "const", "error"};
 constexpr std::string_view rtl_mode_names[]{"strict", "relaxed"};
-constexpr std::string_view frontend_names[]{"native", "slang", "goto-vv"};
+constexpr std::string_view frontend_names[]{"native", "slang"};
 constexpr std::string_view level_names[]{"auto", "word", "bit"};
 constexpr std::string_view tool_names[]{"on", "off", "only"};
 constexpr std::string_view whitespace = " \t\r\n\f\v";
