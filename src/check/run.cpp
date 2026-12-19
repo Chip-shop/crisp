@@ -58,48 +58,6 @@ struct Scratch {
     }
 };
 
-// Keep the object in the run's filesystem without a directory entry. The
-// compiler and engine inherit its descriptor, so even a killed parent leaves
-// no object behind once the last process holding it exits.
-class CompiledVv {
-public:
-    explicit CompiledVv(const fs::path& directory) {
-#ifdef __linux__
-        fd_ = ::open(directory.c_str(), O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
-        if (fd_ < 0) throw os_error("create temporary goto-vv object");
-#else
-        auto name = (directory / ".goto-vv.XXXXXX").string();
-        fd_ = ::mkstemp(name.data());
-        if (fd_ < 0) throw os_error("create temporary goto-vv object");
-        if (::unlink(name.c_str()) < 0) {
-            const auto error = os_error("unlink temporary goto-vv object");
-            ::close(fd_);
-            throw error;
-        }
-#endif
-        std::string error;
-        if (!veval::util::moveAboveStandardDescriptors(fd_, error, "goto-vv object")) {
-            ::close(fd_);
-            throw std::runtime_error(error);
-        }
-    }
-    ~CompiledVv() { ::close(fd_); }
-    CompiledVv(const CompiledVv&) = delete;
-    CompiledVv& operator=(const CompiledVv&) = delete;
-
-    int fd() const { return fd_; }
-    fs::path path() const {
-#ifdef __linux__
-        return fs::path("/proc/self/fd") / std::to_string(fd_);
-#else
-        return fs::path("/dev/fd") / std::to_string(fd_);
-#endif
-    }
-
-private:
-    int fd_;
-};
-
 void enter_solver_tmp(const fs::path& directory) {
     fs::current_path(directory);
     if (::setenv("TMPDIR", directory.c_str(), 1) < 0) throw os_error("set TMPDIR for EBMC");
@@ -156,12 +114,12 @@ void enter_worker(const front::Task& task, const fs::path& scratch, const fs::pa
 }
 
 [[noreturn]] void worker(const front::Task& task, const fs::path& scratch, const fs::path& tmp, Reporter reporter,
-                         EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled,
+                         EngineRun operation, Deadline deadline, const std::set<std::string>& skip,
                          const ObligationInputs& obligation) {
     int status = 2;
     try {
         enter_worker(task, scratch, tmp);
-        if (run_engine(task, scratch, reporter, operation, deadline, skip, compiled, obligation)) status = 0;
+        if (run_engine(task, scratch, reporter, operation, deadline, skip, obligation)) status = 0;
     } catch (const std::bad_alloc&) {
         std::fputs("EBMC exhausted available memory\n", stderr);
     } catch (const std::exception& error) {
@@ -177,7 +135,7 @@ void enter_worker(const front::Task& task, const fs::path& scratch, const fs::pa
 
 veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scratch,
                                  Clock::time_point deadline, std::string& events, EngineRun operation,
-                                 const std::set<std::string>& skip = {}, const fs::path& compiled = {},
+                                 const std::set<std::string>& skip = {},
                                  const ObligationInputs& obligation = {}) {
     // The supervising process removes TMPDIR and any relative solver dumps
     // after reaping the group, even when the worker cannot run its destructors.
@@ -193,7 +151,7 @@ veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scrat
     if (pid < 0) throw os_error("start EBMC");
     if (pid == 0) {
         pipe.close_end(0);
-        worker(task, scratch, tmp.path, {pipe.fd[1]}, operation, deadline, skip, compiled, obligation);
+        worker(task, scratch, tmp.path, {pipe.fd[1]}, operation, deadline, skip, obligation);
     }
     pipe.close_end(1);
     const auto wait = veval::util::waitForProofContext(pid, deadline, std::chrono::milliseconds(5),
@@ -212,7 +170,7 @@ veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scrat
 bool resident_allowed(const front::Task& local) {
     const char* setting = std::getenv("CRISP_RESIDENT");
     const auto mode = local.mode.value;
-    return !(setting && std::string_view(setting) == "off") && local.frontend.value != front::Frontend::goto_vv &&
+    return !(setting && std::string_view(setting) == "off") && !local.clock_gate_contract &&
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 
@@ -245,7 +203,7 @@ bool resident_allowed(const front::Task& local) {
                 redirect_diagnostics(dir);
                 auto local = task;
                 local.properties = {{property, task.properties.front().source}};
-                answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, {}, {},
+                answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, {},
                                       session.get(), inject);
             }
         } catch (const std::exception& error) {
@@ -711,75 +669,6 @@ bool constant_oob_rejected(const front::Task& task, const fs::path& diagnostics)
               << " constant out-of-range read (EBMC range-oob); write rtl-mode relaxed to read the extra bits as x\n"
               << log.str();
     return true;
-}
-
-bool compile_vv(const front::Task& task, const fs::path& scratch, const CompiledVv& object, Deadline deadline) {
-    const auto executable = component_executable("CRISP_GOTO_VV", "goto-vv", "src/components/hw-cbmc/src/goto-vv/build/goto-vv");
-    const auto& source = *task.frontend.source;
-    const auto failure = [&] {
-        std::cerr << "crisp: " << source.file.string() << ':' << source.line << ": goto-vv failed\n";
-    };
-
-    std::vector<std::string> args{executable.string(), "compile", object.path().string(), "-mfcu"};
-    if (task.top) args.insert(args.end(), {"--top", task.top->value});
-    if (task.clock_gate_contract)
-        args.insert(args.end(), {"--clock-gate-contract", task.clock_gate_contract->value.file.string()});
-    for (const auto& dir : task.includes) args.insert(args.end(), {"-I", dir.value.string()});
-    for (const auto& define : task.defines)
-        args.insert(args.end(), {"-D", define.value.name + (define.value.value ? "=" + *define.value.value : "")});
-    if (task.rtl_mode.value == front::RtlMode::relaxed)
-        args.insert(args.end(), {"--allow-enum-literal-width-mismatch", "--allow-use-before-declare",
-                                 "--allow-initial-always-ff-drivers"});
-    for (const auto& file : task.files) args.push_back(file.value.string());
-
-    std::vector<char*> argv;
-    for (auto& arg : args) argv.push_back(arg.data());
-    argv.push_back(nullptr);
-
-    Pipe diagnostics;
-    std::string error;
-    for (int& fd : diagnostics.fd)
-        if (!veval::util::moveAboveStandardDescriptors(fd, error, "goto-vv diagnostics")) throw std::runtime_error(error);
-    if (::fcntl(diagnostics.fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure goto-vv diagnostics");
-    std::cout.flush();
-    std::cerr.flush();
-    const auto pid = veval::util::forkProofContext();
-    if (pid < 0) throw os_error("start goto-vv");
-    if (pid == 0) {
-        diagnostics.close_end(0);
-#ifndef __APPLE__
-        if (::setpgid(0, 0) < 0) ::_exit(126);
-#endif
-        if (::dup2(diagnostics.fd[1], STDERR_FILENO) < 0) ::_exit(126);
-        diagnostics.close_end(1);
-        try {
-            if (::fcntl(object.fd(), F_SETFD, 0) < 0) throw os_error("pass goto-vv object to compiler");
-            if (::setenv("TMPDIR", scratch.c_str(), 1) < 0) throw os_error("set goto-vv TMPDIR");
-            if (task.ram_mib) set_memory_limit(task.ram_mib->value);
-            if (::chdir(task.salt_file.parent_path().c_str()) < 0) throw os_error("enter the .salt directory");
-            ::execv(executable.c_str(), argv.data());
-            std::perror("exec goto-vv");
-        } catch (const std::exception& exception) {
-            std::fprintf(stderr, "%s\n", exception.what());
-        }
-        ::_exit(126);
-    }
-
-    diagnostics.close_end(1);
-    std::string log;
-    const auto drain = [&] { diagnostics.drain(log); };
-    const auto wait = veval::util::waitForProofContext(pid, deadline, std::chrono::milliseconds(5), drain);
-    drain();
-    if (!wait.error.empty()) throw std::runtime_error(wait.error);
-    if (!wait.timedOut && WIFEXITED(wait.status) && WEXITSTATUS(wait.status) == 0) {
-        std::cerr << log;
-        return true;
-    }
-    failure();
-    std::cerr << log;
-    if (wait.timedOut) std::cerr << "goto-vv exceeded the task timeout\n";
-    else if (WIFSIGNALED(wait.status)) std::cerr << "goto-vv terminated by signal " << WTERMSIG(wait.status) << '\n';
-    return false;
 }
 
 void mine(const front::Task& task, const fs::path& scratch, Clock::time_point deadline) {
@@ -1282,7 +1171,7 @@ private:
         ObligationInputs inputs;
         inputs.for_each = o.for_each->value;
         const auto wait = run_worker(obligation_task(task_, o, o.property->value), dir, deadline_, events,
-                                     EngineRun::instances, {}, {}, inputs);
+                                     EngineRun::instances, {}, inputs);
         auto listed = read_events(events);
         if (wait.timedOut) {
             why = timeout_ + " listing instances";
@@ -1313,7 +1202,7 @@ private:
         std::string events;
         const auto began = Clock::now();
         const auto wait = run_worker(obligation_task(task_, o, result.property), dir, deadline_, events,
-                                     EngineRun::solve_primary, {}, {}, inputs);
+                                     EngineRun::solve_primary, {}, inputs);
         result.seconds = std::chrono::duration<double>(Clock::now() - began).count();
         const auto checked = read_events(events);
         result.ebmc = checked.ebmc;
@@ -1479,7 +1368,7 @@ private:
             std::string events;
             ObligationInputs inputs{outcome.lemmas, {}, {}};
             try {
-                run_worker(obligation_task(task_, o, goal.name), dir, deadline_, events, EngineRun::vacuity, {}, {},
+                run_worker(obligation_task(task_, o, goal.name), dir, deadline_, events, EngineRun::vacuity, {},
                            inputs);
             } catch (const std::exception& error) {
                 std::cerr << "crisp: warning: vacuity query failed for " << goal.name << ": " << error.what() << '\n';
@@ -1711,15 +1600,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
     Scratch scratch(output.parent_path(), ".crisp-ebmc.XXXXXX");
     std::string error, events;
     if (!veval::util::ensureWaitableChildren(error)) throw std::runtime_error(error);
-    std::optional<CompiledVv> compiled;
-    if (task.frontend.value == front::Frontend::goto_vv) {
-        compiled.emplace(scratch.path);
-        if (!compile_vv(task, scratch.path, *compiled, deadline)) {
-            summary.error = true;
-            return;
-        }
-    } else if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
-               !front::model_task(task) && !check_rtl(task, scratch.path, deadline)) {
+    if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
+        !front::model_task(task) && !check_rtl(task, scratch.path, deadline)) {
         summary.error = true;
         return;
     }
@@ -1764,8 +1646,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             mine(task, scratch.path, deadline);
         }
         const auto operation = lasso_json_enabled() ? EngineRun::solve_with_lasso : EngineRun::solve;
-        return run_worker(task, scratch.path, deadline, events, operation, local.decided,
-                          compiled ? compiled->path() : fs::path{});
+        return run_worker(task, scratch.path, deadline, events, operation, local.decided);
     }();
     auto reports = read_events(events);
     // Like check_options, but known only once the design is elaborated.

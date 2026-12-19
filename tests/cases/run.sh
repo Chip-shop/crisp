@@ -1342,6 +1342,20 @@ has 'frontend slang' out
 run 2 frontend-slang slang_strict
 has 'unconnected-input-port' err
 
+# The worker runs outside the SALT directory. Both the design and the
+# contract must resolve there, and only start-reset forces initial reset.
+for task in start strict; do
+    run 0 clock-gate "$task"
+    has 'gated.contract start-reset'
+    grep -Eq '^  gated\.p_initial_two  passed .*bmc depth 8.*  triggered$' out
+done
+run 1 clock-gate free
+has 'gated.contract, depth 8'
+grep -Eq '^  gated\.p_initial_two  refuted .*  triggered$' out
+[[ -s crisp-out/clock-gate_free/gated.p_initial_two.vcd ]]
+run 2 clock-gate invalid
+has 'ENV1/ENV2 port binding mismatch' err
+
 # Verilog tasks write no HWMCC witness.
 [[ -z $(find crisp-out -name '*.cex' ! -path 'crisp-out/model_*') ]]
 

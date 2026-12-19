@@ -86,7 +86,7 @@ with the property and cuts relative to that instance. The task is `proved`
 only when an obligation proves the goal with `kind` or `pdr` and every
 obligation it depends on through `use` is proved. Otherwise it is `unknown`
 and names the first failing obligation; a refuted obligation never refutes
-the goal. `mode compose` needs `frontend native`, `smart off` and `veval off`.
+the goal. `mode compose` requires `smart off` and `veval off`.
 
 ## RTL checks (`rtl-mode`)
 
@@ -100,36 +100,31 @@ slang first. `make` (or `make slang` alone) builds slang at
 Run `make test` with Spot's `ltl2tgba` and Yices's `yices-smt2` on `PATH`.
 Word-level SMT tasks (`level word`) use Yices.
 
-### goto-vv frontend
+### Slang frontend and clock gates
 
-Set `frontend goto-vv` in `[options]` to compile `[files]` in file order as
-one SystemVerilog compilation unit. Crisp passes `[design] include` and
-`define` to goto-vv and reads the result with EBMC. The `[design] reset`
-setting uses the same single-cycle reset path as `frontend native`.
-Use `smart off` and `veval off` with this frontend.
+Set `frontend slang` in `[options]` to use EBMC's built-in slang frontend.
+Crisp passes the source files in order, along with the top, include directories
+and defines. `rtl-mode strict` selects strict diagnostics. The default
+`rtl-mode relaxed` permits selected compatibility extensions. The normal
+build applies EBMC's PLENA patch to a separate slang checkout.
 
-Use `clock-gate-contract FILE [start-reset]` in `[options]` with
-`frontend goto-vv`. Resolve `FILE` relative to the `.salt` file and omit
-`[design] reset` when using a contract. Add `start-reset` to require reset
-in the initial state.
+For a Coral v1 clock gate contract, set `clock-gate-contract FILE` in
+`[options]`. Crisp resolves the file relative to the SALT file. EBMC checks
+the clock connections and gate definitions, holds test enable low and
+requires at least two low samples whenever reset is asserted. Append
+`start-reset` to require reset in the initial state.
 
-Build goto-vv with a separate Slang v11.0.0 checkout and the PLENA
-compatibility patch, following `src/components/hw-cbmc/COMPILING.md`:
-
-```sh
-make ebmc
-git submodule update --init -- src/components/slang
-git clone --shared src/components/slang build/goto-vv-slang
-git -C build/goto-vv-slang checkout --detach 7ddf4059f79eff508dd486eb42fd650cdf320d52
-git -C build/goto-vv-slang apply "$PWD/src/components/hw-cbmc/src/goto-vv/slang-v11-plena.patch"
-make -C src/components/hw-cbmc/src goto-vv SLANG_SOURCE="$PWD/build/goto-vv-slang" CMAKE_ARGS=-DCMAKE_BUILD_TYPE=Release
-make test-goto-vv
+```text
+[options]
+frontend slang
+clock-gate-contract gated.contract start-reset
+mode bmc
+depth 8
 ```
 
-`rtl-mode strict` uses goto-vv's strict checks. `rtl-mode relaxed` permits
-sized enum literal width mismatches, use before declaration and mixed
-`initial`/`always_ff` drivers. Set `CRISP_GOTO_VV` to use a different
-goto-vv executable.
+Omit `[design] reset` and keep `smart` and `veval` off. Contracts exclude
+`mode compose` because cutting gates or their generated state can invalidate
+the contract. See [the regression example](../tests/cases/clock-gate.salt).
 
 ### SMART
 

@@ -33,12 +33,7 @@ jobs:
             export PATH="/usr/lib64/ccache:$PATH" JOBS=4   # ccache masquerades as gcc/g++ ahead of GCC 14
             release/solvers.sh
             export PATH="$PWD/build/solvers/bin:$PATH"
-            make JOBS=4 crisp
-            git clone --shared src/components/slang build/goto-vv-slang
-            git -C build/goto-vv-slang checkout --detach "$(git rev-parse HEAD:src/components/slang)"
-            git -C build/goto-vv-slang apply "$PWD/src/components/hw-cbmc/src/goto-vv/slang-v11-plena.patch"
-            make -C src/components/hw-cbmc/src goto-vv SLANG_SOURCE="$PWD/build/goto-vv-slang" CMAKE_ARGS=-DCMAKE_BUILD_TYPE=Release
-            make JOBS=4 test test-goto-vv'
+            make JOBS=4 test'
 
   test-smart:
     # Verilator 5.037 (oss-cad-suite 2025-06-04) until MALT normalizes the first clock edge.

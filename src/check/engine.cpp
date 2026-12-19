@@ -21,7 +21,6 @@
 #include <util/exception_utils.h>
 #include <util/format_expr.h>
 #include <util/ui_message.h>
-#include <verilog/clock_gate_contract.h>
 #include <verilog/cutpoints.h>
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_bits.h>
@@ -163,6 +162,12 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
                                  task.undriven.value == Undriven::constant ? "const" : "seq"});
     if (const auto fe = slang_frontend_arg(task); !fe.empty())
         args.insert(args.end(), {"--frontend", fe});
+    if (task.clock_gate_contract) {
+        const auto& contract = task.clock_gate_contract->value;
+        const auto path = task.salt_file.parent_path() / contract.file;
+        args.insert(args.end(), {"--clock-gate-contract", path.string()});
+        if (contract.start_reset) args.push_back("--clock-gate-start-reset");
+    }
     for (const auto& dir : task.includes) args.insert(args.end(), {"-I", dir.value.string()});
     for (const auto& item : task.defines) {
         const auto& define = item.value;
@@ -209,7 +214,8 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     cmdlinet cmd;
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
-                  "(allow-constant-oob-read)(coi)(coi-seed)(frontend):") ||
+                  "(allow-constant-oob-read)(coi)(coi-seed)(frontend):"
+                  "(clock-gate-contract):(clock-gate-start-reset)") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
     return cmd;
@@ -247,21 +253,6 @@ void select_properties(const front::Task& task, ebmc_propertiest& properties) {
 class Verilog : public verilog_ebmc_languaget {
 public:
     using verilog_ebmc_languaget::verilog_ebmc_languaget;
-
-    transition_systemt load_compiled(const std::filesystem::path& path, const front::Task& task,
-                                     const verilog_undriven_reportert& report) {
-        auto object = vv_objectt::read(path.string());
-        object.validate(false);
-        const auto* stage = task.clock_gate_contract ? "clock-gate-compiled" : "compiled";
-        if (object.metadata.get("stage") != stage || !object.metadata.get("reset").empty())
-            throw std::runtime_error(std::string("expected a goto-vv ") + stage + " object without reset");
-        create_root_module({object.metadata.get("top")}, object.symbols);
-        auto system = create_transition_system(verilog_standardt::SV2023, std::move(object.symbols),
-                                               task.undriven.value == front::Undriven::constant, report);
-        if (task.clock_gate_contract)
-            ebmc::apply_clock_gate_contract(object, system, task.clock_gate_contract->value.start_reset);
-        return system;
-    }
 
     void apply_reset(const front::Task& task, transition_systemt& system) {
         const auto& reset = *task.reset;
@@ -347,9 +338,6 @@ std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::
 bool apply_cuts(transition_systemt& system, const front::Task& task, const std::vector<std::string>& patterns,
                 Reporter reporter, message_handlert& messages) {
     if (patterns.empty()) return true;
-    // EBMC E47 cannot tell contract-generated symbols from design nets in a
-    // compiled object, so a clock-gate-contract system is never cut. mode
-    // compose requires frontend native, which excludes such tasks.
     // The .salt clock and reset of every top-level module, by canonical name.
     std::vector<std::string> protected_names;
     const auto prefix = id2string(system.main_symbol->name) + ".";
@@ -481,7 +469,7 @@ void check_resident(resident_sessiont& session, const resident_check_requestt& r
 }
 
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
-           const std::set<std::string>& skip, const fs::path& compiled, const ObligationInputs& obligation,
+           const std::set<std::string>& skip, const ObligationInputs& obligation,
            Resident* resident, const std::vector<std::string>& inject) {
     std::string shown;
     auto cmd = command_line(task, &shown);
@@ -517,8 +505,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (resident) built = answer(resident->session->model(request, messages));
     auto system = built ? std::optional{std::move(built->model)}
         : model_input ? ebmc_languagest{cmd, messages}.transition_system()
-        : compiled.empty() ? language.transition_system(report_undriven, undriven_overrides)
-        : std::optional{language.load_compiled(compiled, task, report_undriven)};
+        : language.transition_system(report_undriven, undriven_overrides);
     if (!system) throw std::runtime_error("EBMC produced no transition system");
     if (operation == EngineRun::instances) {
         for (const auto& name : module_instances(*system)) {
@@ -732,11 +719,11 @@ std::shared_ptr<Resident> open_resident(const front::Task& task) {
 }
 
 bool run_engine(const front::Task& task, const std::filesystem::path& scratch, Reporter reporter,
-                EngineRun operation, Deadline deadline, const std::set<std::string>& skip, const fs::path& compiled,
+                EngineRun operation, Deadline deadline, const std::set<std::string>& skip,
                 const ObligationInputs& obligation, Resident* resident, const std::vector<std::string>& inject) {
     try {
         if (operation == EngineRun::lower) lower_for_veval(task, scratch, reporter);
-        else solve(task, scratch, reporter, operation, deadline, skip, compiled, obligation, resident, inject);
+        else solve(task, scratch, reporter, operation, deadline, skip, obligation, resident, inject);
         return true;
     } catch (const UndrivenError&) {
         return false;
