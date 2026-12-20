@@ -55,18 +55,18 @@ EBMC with CBMC and MiniSat 2.2.1, as above.
 
 ## `bin/yices-smt2`
 
-**Yices 2.7.0** (https://github.com/SRI-CSL/yices2), GPL-3.0 (`licenses/GPL-3.0.txt`), statically linked with
-**GMP 6.3.0** (LGPL-3.0, `licenses/LGPL-3.0.txt`). This is SRI's official release binary
-`yices-2.7.0-x86_64-pc-linux-gnu-static-gmp.tar.gz` (sha256
-`49566b6f817692820538df78fe406878400d79810631c9372b2495bc81d3e00a`), unchanged; its README states it was built on
-Ubuntu 22.04.5 and linked statically against GMP 6.3.0. Corresponding source, published next to this archive:
-- `yices-2.7.0-src.tar.gz`: the `yices-2.7.0` tag archive
-  (https://github.com/SRI-CSL/yices2/archive/refs/tags/yices-2.7.0.tar.gz), sha256
-  `584db72abf6643927b2c3ba98ff793f602216b452b8ff2f34a8851d35904804a`;
-- `gmp-6.3.0.tar.bz2` (https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.bz2), sha256
-  `ac28211a7cfb609bae2e2c8d6058d66c8fe96434f740cf6fe2e47b000d1c20cb` (the same tarball serves `bin/smart`).
+**Yices 2.6.5** (https://github.com/SRI-CSL/yices2), GPL-3.0 (`licenses/GPL-3.0.txt`), statically linked with
+**GMP 6.2.1** (LGPL-3.0, `licenses/LGPL-3.0.txt`). This is SRI's official release binary
+`yices-2.6.5-x86_64-pc-linux-gnu-static-gmp.tar.gz` (sha256
+`d6c9465c261e4f4eabd240d0dd9dff5e740fca2beb0042de15f67954bbc70cce`), unchanged; it is statically linked against
+GMP 6.2.1. Corresponding source, published next to this archive:
+- `yices-2.6.5-src.tar.gz`: the `Yices-2.6.5` tag archive
+  (https://github.com/SRI-CSL/yices2/archive/refs/tags/Yices-2.6.5.tar.gz), sha256
+  `46a93225c1e14ee105e573bb5aae69c8d75b5c65d71e4491fac98203cb0182f3`;
+- `gmp-6.2.1.tar.bz2` (https://ftp.gnu.org/gnu/gmp/gmp-6.2.1.tar.bz2), sha256
+  `eae9326beb4158c386e39a356818031bd28f3124cf915f8c5b1dc4c7a36b4d7c`.
 
-Upstream's static build recipe (`doc/COMPILING` and `doc/GMP` in the Yices source): build GMP 6.3.0 as a static
+Upstream's static build recipe (`doc/COMPILING` and `doc/GMP` in the Yices source): build GMP 6.2.1 as a static
 library (`./configure --disable-shared --enable-static && make`), then in the Yices source run
 `autoconf && ./configure --with-static-gmp=<gmp>/.libs/libgmp.a --with-static-gmp-include-dir=<gmp>` and
 `make static-distribution` (default `MODE=release`); `yices-smt2` is in the resulting static distribution's `bin/`.
