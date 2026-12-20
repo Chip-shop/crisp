@@ -760,7 +760,7 @@ cat > slang-unsupported.sv <<'SV'
 module guarded_child(input bit clk, blocked, value);
     boolean_arrow: assert property (@(posedge clk) (blocked -> value));
     overlap: assert property (@(posedge clk) blocked |-> value);
-    onehot_prop: assert property (@(posedge clk) blocked |-> $onehot0({value, 1'b1}));
+    unbounded_delay: assert property (@(posedge clk) blocked |-> value ##[1:$] value);
 endmodule
 
 module guarded_top(input bit clk, req, value);
@@ -778,7 +778,7 @@ for veval in off on bit; do
         cat out err >&2; echo "slang-unsupported veval $veval: exit $status" >&2; exit 1
     fi
     for name in boolean_arrow overlap; do has "guarded_top.child.$name  passed"; done
-    grep -Eq '^  guarded_top\.child\.onehot_prop  unknown .*UNSUPPORTED' out || { cat out >&2; echo "missing: onehot_prop unsupported" >&2; exit 1; }
+    grep -Eq '^  guarded_top\.child\.unbounded_delay  unknown .*UNSUPPORTED' out || { cat out >&2; echo "missing: unbounded_delay unsupported" >&2; exit 1; }
 done
 
 # Inject an error or a timeout after the primary assertion has passed.
