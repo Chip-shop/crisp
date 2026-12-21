@@ -20,6 +20,7 @@ constexpr std::string_view mode_names[]{"auto", "bdd", "bmc", "kind", "pdr", "co
 constexpr std::string_view undriven_names[]{"seq", "const", "error"};
 constexpr std::string_view rtl_mode_names[]{"strict", "relaxed"};
 constexpr std::string_view frontend_names[]{"native", "slang"};
+constexpr std::string_view switch_names[]{"off", "on"};
 constexpr std::string_view level_names[]{"auto", "word", "bit"};
 constexpr std::string_view tool_names[]{"on", "off", "only"};
 constexpr std::string_view whitespace = " \t\r\n\f\v";
@@ -214,6 +215,8 @@ void read_setting(const SettingLine& line, Task& scope) {
         }
         else if (key == "rtl-mode") line.set(scope.rtl_mode, choice<RtlMode>(line, rtl_mode_names));
         else if (key == "frontend") line.set(scope.frontend, choice<Frontend>(line, frontend_names));
+        else if (key == "multi-clock") line.set(scope.multi_clock, choice<bool>(line, switch_names));
+        else if (key == "four-state") line.set(scope.four_state, choice<bool>(line, switch_names));
         else if (key == "clock-gate-contract") {
             const auto& w = line.words;
             if (w.size() != 2 && (w.size() != 3 || w[2] != "start-reset"))
@@ -231,7 +234,7 @@ void read_setting(const SettingLine& line, Task& scope) {
             line.set(scope.goal, line.words[1]);
         }
         else line.fail("unknown key; expected mode, level, smart, veval, depth, undriven, properties, "
-                       "rtl-mode, frontend, clock-gate-contract, goal");
+                       "rtl-mode, frontend, multi-clock, four-state, clock-gate-contract, goal");
     } else {
         read_design(line, scope);
     }

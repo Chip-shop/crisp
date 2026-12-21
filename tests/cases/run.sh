@@ -1342,6 +1342,49 @@ has 'frontend slang' out
 run 2 frontend-slang slang_strict
 has 'unconnected-input-port' err
 
+# Only explicit slots can separate the asynchronous and synchronous resets.
+run 0 slang-semantics implicit
+has 'pulse.equal_after_release  passed'
+run 1 slang-semantics pulse
+has 'multi-clock on'
+has 'pulse.equal_after_release  refuted'
+wave=crisp-out/slang-semantics_pulse/pulse.equal_after_release.vcd
+valid_vcd "$wave"
+has 'posedge pulse.rst' "$wave"
+has '0pulse.async_q' "$wave"
+
+# CLI switches enable both modes even on a task with an explicit off.
+run 1 slang-semantics implicit --multi-clock --four-state
+has 'multi-clock on, four-state on'
+has 'pulse.equal_after_release  refuted'
+
+run 1 slang-semantics xz
+has 'four-state on'
+has 'main.0.bad_x  refuted'
+has 'main.1.2.bad_z  refuted'
+wave=crisp-out/slang-semantics_xz/main.1.2.bad_z.vcd
+valid_vcd "$wave"
+has 'b01xz main.snapshot' "$wave"
+has 'zmain.q' "$wave"
+
+run 1 slang-semantics combined
+has 'multi-clock on, four-state on'
+has 'main.transfer  passed'
+has 'main.history  passed'
+has 'main.mutant  refuted'
+wave=crisp-out/slang-semantics_combined/main.mutant.vcd
+has $'final\tmain.mutant\t\trefuted\t'"$wave" "$(progress_file)"
+valid_vcd "$wave"
+# Bus conflict, capture, release, then asynchronous reset in settled slots.
+awk '
+    /^#/ {slot = $0}
+    $1 == "xmain.bus" && slot == "#0" {conflict = 1}
+    $1 == "xmain.q"   && slot == "#1" {capture = 1}
+    $1 == "zmain.bus" && slot == "#2" {release = 1}
+    $1 == "0main.q"   && slot == "#4" {reset = 1}
+    END {exit !(conflict && capture && release && reset)}
+' "$wave"
+
 # The worker runs outside the SALT directory. Both the design and the
 # contract must resolve there, and only start-reset forces initial reset.
 for task in start strict; do
