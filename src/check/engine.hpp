@@ -32,6 +32,13 @@ struct ObligationInputs {
     std::string for_each;            // EngineRun::instances: the instance PATTERN, relative to the top
 };
 
+// Relaxed Slang can miss distinct clocks in sibling instances. Explicit
+// off requires a common origin. Four-state and gate models check it themselves.
+inline bool needs_clock_aliases(const front::Task& task) {
+    return task.frontend.value == front::Frontend::slang && task.rtl_mode.value == front::RtlMode::relaxed &&
+           task.multi_clock.value == front::MultiClock::off && !task.four_state.value && !task.clock_gate_contract;
+}
+
 // Spec 52: an EBMC session holding the elaborated design of a veval local
 // check (its files, top, reset and undriven policy), opened once for the
 // local checks that share them. Throws if the session cannot open.

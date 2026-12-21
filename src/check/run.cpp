@@ -170,8 +170,10 @@ veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scrat
 bool resident_allowed(const front::Task& local) {
     const char* setting = std::getenv("CRISP_RESIDENT");
     const auto mode = local.mode.value;
+    // Resident opens cannot request --clock-aliases.
+    if (needs_clock_aliases(local)) return false;
     return !(setting && std::string_view(setting) == "off") && !local.clock_gate_contract &&
-           !local.multi_clock.value && !local.four_state.value &&
+           local.multi_clock.value != front::MultiClock::on && !local.four_state.value &&
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 

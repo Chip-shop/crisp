@@ -20,6 +20,7 @@ constexpr std::string_view mode_names[]{"auto", "bdd", "bmc", "kind", "pdr", "co
 constexpr std::string_view undriven_names[]{"seq", "const", "error"};
 constexpr std::string_view rtl_mode_names[]{"strict", "relaxed"};
 constexpr std::string_view frontend_names[]{"native", "slang"};
+constexpr std::string_view multi_clock_names[]{"auto", "on", "off"};
 constexpr std::string_view switch_names[]{"off", "on"};
 constexpr std::string_view level_names[]{"auto", "word", "bit"};
 constexpr std::string_view tool_names[]{"on", "off", "only"};
@@ -215,7 +216,7 @@ void read_setting(const SettingLine& line, Task& scope) {
         }
         else if (key == "rtl-mode") line.set(scope.rtl_mode, choice<RtlMode>(line, rtl_mode_names));
         else if (key == "frontend") line.set(scope.frontend, choice<Frontend>(line, frontend_names));
-        else if (key == "multi-clock") line.set(scope.multi_clock, choice<bool>(line, switch_names));
+        else if (key == "multi-clock") line.set(scope.multi_clock, choice<MultiClock>(line, multi_clock_names));
         else if (key == "four-state") line.set(scope.four_state, choice<bool>(line, switch_names));
         else if (key == "clock-gate-contract") {
             const auto& w = line.words;
@@ -358,6 +359,7 @@ std::string_view spelling(ToolUse value) { return tool_names[static_cast<std::si
 std::string_view spelling(Undriven value) { return undriven_names[static_cast<std::size_t>(value)]; }
 std::string_view spelling(RtlMode value) { return rtl_mode_names[static_cast<std::size_t>(value)]; }
 std::string_view spelling(Frontend value) { return frontend_names[static_cast<std::size_t>(value)]; }
+std::string_view spelling(MultiClock value) { return multi_clock_names[static_cast<std::size_t>(value)]; }
 
 detail::Document detail::parse(const fs::path& input, const fs::path& absolute) {
     std::ifstream stream(input, std::ios::binary);
