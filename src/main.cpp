@@ -11,7 +11,7 @@ constexpr char usage[] =
     "Usage: crisp [--multi-clock] [--four-state] FILE.salt [TASK...]\n"
     "       crisp --help\n"
     "       crisp --version\n\n"
-    "  --multi-clock  Use explicit event slots for the selected tasks.\n"
+    "  --multi-clock  Force event slots, overriding multi-clock auto or off.\n"
     "  --four-state   Preserve X and Z values for the selected tasks.\n"
     "Both require frontend slang, mode bmc and an explicit depth in [options].\n";
 
@@ -41,7 +41,8 @@ void print_task(const Task& task) {
               << ", undriven " << spelling(task.undriven.value)
               << ", rtl-mode " << spelling(task.rtl_mode.value)
               << ", frontend " << spelling(task.frontend.value);
-    if (task.multi_clock.value) std::cout << ", multi-clock on";
+    if (task.frontend.value == Frontend::slang || task.multi_clock.source)
+        std::cout << ", multi-clock " << spelling(task.multi_clock.value);
     if (task.four_state.value) std::cout << ", four-state on";
     if (task.clock_gate_contract) {
         const auto& contract = task.clock_gate_contract->value;

@@ -1342,6 +1342,33 @@ has 'frontend slang' out
 run 2 frontend-slang slang_strict
 has 'unconnected-input-port' err
 
+# Simultaneous A/B edges sample the old value. A later B sees the update.
+run 1 slang-semantics cdc
+has 'multi-clock auto'
+has 'coincidence.inc  refuted'
+has 'coincidence.strict  passed'
+wave=crisp-out/slang-semantics_cdc/coincidence.inc.vcd
+has 'posedge coincidence.A' "$wave"
+has 'posedge coincidence.B' "$wave"
+run 2 slang-semantics single
+has 'multi-clock off'
+has 'multiple clock domains' err
+
+# Two cycles reach count 2. Two slots allow at most one rising edge.
+run 1 slang-semantics cycle
+has 'main.cycle_two  refuted'
+has 'b10 main.count' crisp-out/slang-semantics_cycle/main.cycle_two.vcd
+run 0 slang-semantics cycle --multi-clock
+has 'multi-clock on'
+has 'main.cycle_two  passed'
+
+run 0 slang-semantics prove
+has 'counter.p_range  proved'
+run 0 slang-semantics induction
+has 'pulse.equal_after_release  proved'
+run 0 slang-semantics default_depth
+has 'pulse.equal_after_release  passed'
+
 # Only explicit slots can separate the asynchronous and synchronous resets.
 run 0 slang-semantics implicit
 has 'pulse.equal_after_release  passed'
@@ -1366,6 +1393,12 @@ wave=crisp-out/slang-semantics_xz/main.1.2.bad_z.vcd
 valid_vcd "$wave"
 has 'b01xz main.snapshot' "$wave"
 has 'zmain.q' "$wave"
+
+run 1 slang-semantics auto_xz
+has 'multi-clock auto, four-state on'
+has 'main.transfer  passed'
+has 'main.mutant  refuted'
+has 'xmain.q' crisp-out/slang-semantics_auto_xz/main.mutant.vcd
 
 run 1 slang-semantics combined
 has 'multi-clock on, four-state on'

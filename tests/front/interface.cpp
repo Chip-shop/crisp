@@ -156,6 +156,15 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
     pair = ready(input);
     require(pair[0].frontend.value == Frontend::native && !pair[0].frontend.source,
             "the frontend defaults to native");
+    require(pair[0].multi_clock.value == MultiClock::automatic && !pair[0].multi_clock.source,
+            "multi-clock defaults to auto");
+    write(input, tasks + "[options]\nmulti-clock off\ntask1: multi-clock auto\n" + files);
+    pair = ready(input);
+    require(pair[0].multi_clock.value == MultiClock::automatic && pair[1].multi_clock.value == MultiClock::off,
+            "explicit auto overrides a common off");
+    origin(pair[0].multi_clock, salt, 6);
+    origin(pair[1].multi_clock, salt, 5);
+
     write(input, tasks + "[options]\nfrontend slang\ntask1: frontend native\n" + files);
     pair = ready(input);
     require(pair[0].frontend.value == Frontend::native && pair[1].frontend.value == Frontend::slang &&
@@ -380,7 +389,9 @@ const InvalidCase invalid[] = {
     {"87-multi-contract", SLANG_BMC "multi-clock on\nclock-gate-contract gates\n", 6, "clock-gate-contract"},
     {"88-four-const", SLANG_BMC "four-state on\nundriven const\n", 6, "undriven const"},
     {"89-multi-reset", SLANG_BMC "multi-clock on\n[design]\nreset rst high\n", 7, "conflicts with reset"},
-    {"90-four-value", "[options]\nfour-state only\n", 2, "expected off, on"}
+    {"90-four-value", "[options]\nfour-state only\n", 2, "expected off, on"},
+    {"91-multi-value", SLANG_BMC "multi-clock single\n", 5, "expected auto, on, off"},
+    {"92-multi-kind", "[options]\nfrontend slang\nmode kind\nmulti-clock on\n", 4, "multi-clock requires mode bmc"}
 };
 #undef SLANG_BMC
 #undef MODEL

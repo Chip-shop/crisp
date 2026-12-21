@@ -154,20 +154,36 @@ std::string slang_frontend_arg(const front::Task& task) {
 #endif
 }
 
+using ClockMode = resident_open_optionst::clock_modet;
+
+ClockMode clock_mode(const front::Task& task) {
+    if (task.multi_clock.value == front::MultiClock::on) return ClockMode::multi;
+    // Only an explicit BMC depth can bound event slots.
+    if (task.multi_clock.value == front::MultiClock::off || task.mode.value != Mode::bmc ||
+        !task.depth || !task.depth->source)
+        return ClockMode::single;
+    return ClockMode::auto_mode;
+}
+
 cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     std::vector<std::string> args{"crisp"};
     // Spec 50: EBMC reads a BTOR2 or AIGER model by its extension, as its CLI does.
     if (!front::model_task(task)) {
         args.push_back("--systemverilog");
-        // EBMC excludes --undriven in either mode. Its default is seq and
-        // Crisp still enforces undriven error through the reporting callback.
-        if (!task.multi_clock.value && !task.four_state.value)
+        const auto fe = slang_frontend_arg(task);
+        const auto clocks = fe.empty() ? ClockMode::single : clock_mode(task);
+        // Event slots exclude --undriven. EBMC defaults to seq, and the
+        // reporting callback still enforces undriven error.
+        if (!task.four_state.value && (clocks == ClockMode::single || task.undriven.value == Undriven::constant))
             args.insert(args.end(), {"--undriven", task.undriven.value == Undriven::constant ? "const" : "seq"});
+        if (!fe.empty()) {
+            const auto mode = clocks == ClockMode::single ? "single" : clocks == ClockMode::multi ? "multi" : "auto";
+            args.insert(args.end(), {"--frontend", fe, "--slang-clock-mode", mode});
+            if (needs_clock_aliases(task)) args.push_back("--clock-aliases");
+            // EBMC collects settled slot values and edges only for event models.
+            if (clocks != ClockMode::single) args.push_back("--trace");
+        }
     }
-    if (const auto fe = slang_frontend_arg(task); !fe.empty())
-        args.insert(args.end(), {"--frontend", fe});
-    // Request settled slot values and edge names when building the model.
-    if (task.multi_clock.value) args.insert(args.end(), {"--slang-multi-clock", "--trace"});
     if (task.four_state.value) args.push_back("--four-state");
     if (task.clock_gate_contract) {
         const auto& contract = task.clock_gate_contract->value;
@@ -222,7 +238,8 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
                   "(allow-constant-oob-read)(coi)(coi-seed)(frontend):"
-                  "(slang-multi-clock)(four-state)(trace)(clock-gate-contract):(clock-gate-start-reset)") ||
+                  "(slang-clock-mode):(slang-multi-clock)(four-state)(trace)(clock-aliases)"
+                  "(clock-gate-contract):(clock-gate-start-reset)") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
     return cmd;
@@ -514,6 +531,17 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         : model_input ? ebmc_languagest{cmd, messages}.transition_system()
         : language.transition_system(report_undriven, undriven_overrides);
     if (!system) throw std::runtime_error("EBMC produced no transition system");
+    if (system->slot_trace) {
+        // The embedded frontend bypasses EBMC's CLI dispatch. Enforce the
+        // same restrictions once Slang has selected the event model.
+        cmd.set("slang-multi-clock");
+        check_verilog_semantics_options(cmd);
+        if (task.reset) throw std::runtime_error("event slots conflict with [design] reset");
+        if (!task.undriven_overrides.empty())
+            throw std::runtime_error("event slots conflict with per-signal undriven settings");
+        if (task.smart.value != front::ToolUse::off || task.veval.value != front::ToolUse::off)
+            throw std::runtime_error("event slots require smart off and veval off");
+    }
     if (operation == EngineRun::instances) {
         for (const auto& name : module_instances(*system)) {
             const auto dot = name.find('.');
@@ -703,7 +731,7 @@ std::shared_ptr<Resident> open_resident(const front::Task& task) {
     for (const auto& item : task.defines)
         options.defines.push_back(item.value.name + (item.value.value ? "=" + *item.value.value : ""));
     options.top = task.top->value;
-    options.undriven = cmd.get_value("undriven");
+    options.undriven = cmd.value_opt("undriven");
     options.systemverilog = true;
     options.allow_constant_oob_read = cmd.isset("allow-constant-oob-read");
     // The undriven nets of a local check are not reported; they only stop an undriven error task.
@@ -716,6 +744,7 @@ std::shared_ptr<Resident> open_resident(const front::Task& task) {
     };
 #ifdef HAVE_SLANG
     if (const auto fe = slang_frontend_arg(task); !fe.empty()) {
+        options.slang_clock_mode = clock_mode(task);
         const auto mode = fe == "slang-strict"
             ? resident_sessiont::frontendt::SLANG_STRICT
             : resident_sessiont::frontendt::SLANG;

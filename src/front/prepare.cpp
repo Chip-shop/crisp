@@ -110,9 +110,10 @@ void merge(Task& task, const Task& common) {
 }
 
 void check_slang_options(const Task& task) {
-    if (!task.multi_clock.value && !task.four_state.value) return;
-    const auto& source = task.multi_clock.value ? task.multi_clock.source : task.four_state.source;
-    const std::string option = task.multi_clock.value ? "multi-clock" : "four-state";
+    const bool forced = task.multi_clock.value == MultiClock::on;
+    if (!forced && !task.four_state.value) return;
+    const auto& source = forced ? task.multi_clock.source : task.four_state.source;
+    const std::string option = forced ? "multi-clock" : "four-state";
     if (task.frontend.value != Frontend::slang)
         conflict(source, task.frontend.source, option + " requires frontend slang");
     if (task.mode.value != Mode::bmc)
@@ -435,7 +436,7 @@ Result prepare_tasks(const fs::path& salt_path, const std::vector<std::string>& 
             if (!selected.empty() && !selected.count(task.name->value)) continue;
             task.salt_file = absolute;
             merge(task, document.common);
-            if (cli.multi_clock) task.multi_clock = {true, {}};
+            if (cli.multi_clock) task.multi_clock = {MultiClock::on, {}};
             if (cli.four_state) task.four_state = {true, {}};
             check_model(task);
             check_slang_options(task);

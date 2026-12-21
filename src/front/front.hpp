@@ -28,6 +28,7 @@ enum class ToolUse { on, off, only };
 enum class Undriven { seq, constant, error };
 enum class RtlMode { strict, relaxed };
 enum class Frontend { native, slang };
+enum class MultiClock { automatic, on, off };
 enum class Polarity { low, high };
 
 std::string_view spelling(Mode);
@@ -36,6 +37,7 @@ std::string_view spelling(ToolUse);
 std::string_view spelling(Undriven);
 std::string_view spelling(RtlMode);
 std::string_view spelling(Frontend);
+std::string_view spelling(MultiClock);
 
 struct Reset {
     std::string signal;
@@ -89,7 +91,8 @@ struct Task {
     // strict: slang checks the RTL before EBMC and SMART (spec 23).
     Setting<RtlMode> rtl_mode{RtlMode::relaxed, {}};
     Setting<Frontend> frontend{Frontend::native, {}};
-    Setting<bool> multi_clock{false, {}}, four_state{false, {}};
+    Setting<MultiClock> multi_clock{MultiClock::automatic, {}};
+    Setting<bool> four_state{false, {}};
     std::optional<Setting<ClockGateContract>> clock_gate_contract;
     std::optional<Setting<std::uint64_t>> depth;
     // [options] properties PATTERN, merged in file order; empty selects all assertions.

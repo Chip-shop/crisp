@@ -3,21 +3,53 @@ implicit
 pulse
 xz
 combined
+cdc
+single
+cycle
+auto_xz
+prove
+induction
+default_depth
 
 [files]
 implicit: pulse.sv
 pulse: pulse.sv
 xz: ../../src/components/hw-cbmc/regression/slang/data-ops/four-state.sv
 combined: ../../src/components/hw-cbmc/regression/slang/m1-drivers/four-state-slots.sv
+auto_xz: ../../src/components/hw-cbmc/regression/slang/m1-drivers/four-state-slots.sv
+cdc: ../../src/components/hw-cbmc/regression/slang/m2-sequences/slots.sv
+single: ../../src/components/hw-cbmc/regression/slang/m2-sequences/slots.sv
+cycle: ../../src/components/hw-cbmc/regression/slang/multi-clock/counter.sv
+prove: counter.sv
+induction: pulse.sv
+default_depth: pulse.sv
+
+[design]
+cdc: top coincidence
+single: top coincidence
+prove: define STOP 9
 
 [options]
 frontend slang
 mode bmc
-depth 5
-multi-clock on
+implicit: depth 5
 implicit: multi-clock off
+pulse: depth 5
+pulse: multi-clock on
+xz: depth 5
 xz: multi-clock off
 xz: four-state on
 xz: level word
+combined: depth 5
+combined: multi-clock on
 combined: four-state on
 combined: rtl-mode strict
+auto_xz: depth 5
+auto_xz: four-state on
+auto_xz: rtl-mode strict
+cdc: depth 3
+single: depth 3
+single: multi-clock off
+cycle: depth 2
+prove: mode bdd
+induction: mode kind
