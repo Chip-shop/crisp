@@ -8,9 +8,12 @@ namespace {
 using namespace crisp::front;
 
 constexpr char usage[] =
-    "Usage: crisp FILE.salt [TASK...]\n"
+    "Usage: crisp [--multi-clock] [--four-state] FILE.salt [TASK...]\n"
     "       crisp --help\n"
-    "       crisp --version\n";
+    "       crisp --version\n\n"
+    "  --multi-clock  Use explicit event slots for the selected tasks.\n"
+    "  --four-state   Preserve X and Z values for the selected tasks.\n"
+    "Both require frontend slang, mode bmc and an explicit depth in [options].\n";
 
 void print_task(const Task& task) {
     std::cout << (task.name ? task.name->value : "(default task)") << '\n';
@@ -38,6 +41,8 @@ void print_task(const Task& task) {
               << ", undriven " << spelling(task.undriven.value)
               << ", rtl-mode " << spelling(task.rtl_mode.value)
               << ", frontend " << spelling(task.frontend.value);
+    if (task.multi_clock.value) std::cout << ", multi-clock on";
+    if (task.four_state.value) std::cout << ", four-state on";
     if (task.clock_gate_contract) {
         const auto& contract = task.clock_gate_contract->value;
         std::cout << ", clock-gate-contract " << contract.file.string();
@@ -76,17 +81,29 @@ int main(int argc, char** argv) {
         std::cout << "crisp " << CRISP_VERSION << " (" << CRISP_COMMIT << ")\n" << CRISP_PINS;
         return 0;
     }
-    if (argc < 2) {
+    CliOptions cli;
+    const char* file = nullptr;
+    std::vector<std::string> names;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg = argv[i];
+        if (arg == "--multi-clock" || arg == "--four-state") {
+            auto& flag = arg == "--multi-clock" ? cli.multi_clock : cli.four_state;
+            if (flag) {
+                std::cerr << "crisp: duplicate option '" << arg << "'\n";
+                return 2;
+            }
+            flag = true;
+        } else if (argv[i][0] == '-') {
+            std::cerr << "crisp: unexpected option '" << one_line(arg) << "'; see --help\n";
+            return 2;
+        } else if (!file) file = argv[i];
+        else names.emplace_back(arg);
+    }
+    if (!file) {
         std::cerr << "crisp: expected FILE.salt [TASK...]; see --help\n";
         return 2;
     }
-    for (int i = 1; i < argc; ++i) {
-        if (argv[i][0] == '-') {
-            std::cerr << "crisp: unexpected option '" << one_line(argv[i]) << "'; see --help\n";
-            return 2;
-        }
-    }
-    const auto result = prepare_tasks(argv[1], {argv + 2, argv + argc});
+    const auto result = prepare_tasks(file, names, cli);
     if (const auto* error = std::get_if<FrontError>(&result)) {
         std::cerr << "crisp: ";
         if (error->line) std::cerr << one_line(error->file.string()) << ':' << *error->line << ": ";

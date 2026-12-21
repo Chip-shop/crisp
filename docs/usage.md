@@ -126,6 +126,36 @@ Omit `[design] reset` and keep `smart` and `veval` off. Contracts exclude
 `mode compose` because cutting gates or their generated state can invalidate
 the contract. See [the regression example](../tests/cases/clock-gate.salt).
 
+### Explicit event slots and four-state values
+
+Set either option to `on` or combine them. Both default to `off`.
+
+```text
+[options]
+frontend slang
+mode bmc
+depth 5
+multi-clock on
+four-state on
+```
+
+With `multi-clock on`, depth counts event slots. VCD time zero shows initial
+levels and each subsequent tick shows settled values, with edge names in
+comments. With `four-state on`, storage retains X and Z and the VCD shows
+them as `x` and `z`. See the [example tasks](../tests/cases/slang-semantics.salt).
+
+The flags `--multi-clock` and `--four-state` enable the corresponding option
+for all selected tasks, overriding an explicit `off`. For example, run
+`crisp --multi-clock tests/cases/slang-semantics.salt implicit` to expose
+a reset pulse between clock edges.
+
+Both options require `frontend slang`, `mode bmc`, an explicit `depth`,
+and a single top in the `.v` or `.sv` sources. Use `level auto` or `level word`.
+Keep SMART and veval off. Crisp skips resident sessions. Model reset in RTL
+and omit `[design] reset`, clock gate contracts, `undriven const`, and
+per-signal undriven settings. The optional scalar lasso JSON format cannot
+represent all event and four-state expressions. This does not affect VCDs.
+
 ### SMART
 
 Run `make smart` to build SMART from the pinned MALT submodule against

@@ -86,6 +86,8 @@ void merge(Task& task, const Task& common) {
     inherit(task.undriven, common.undriven);
     inherit(task.rtl_mode, common.rtl_mode);
     inherit(task.frontend, common.frontend);
+    inherit(task.multi_clock, common.multi_clock);
+    inherit(task.four_state, common.four_state);
     inherit(task.clock_gate_contract, common.clock_gate_contract);
     inherit(task.depth, common.depth);
     inherit(task.thread, common.thread);
@@ -102,9 +104,42 @@ void merge(Task& task, const Task& common) {
 
 [[noreturn]] void conflict(const std::optional<SourceLocation>& a, const std::optional<SourceLocation>& b,
                            const std::string& message) {
-    // At least one side of every conflict is explicit.
-    const std::size_t line = std::max(a ? a->line : 0, b ? b->line : 0);
-    throw Diagnostic{line, "[options] " + message};
+    // A CLI flag can conflict with an implicit default, with no SALT line.
+    const auto line = std::max(a ? a->line : 0, b ? b->line : 0);
+    throw Diagnostic{line ? std::optional{line} : std::nullopt, "[options] " + message};
+}
+
+void check_slang_options(const Task& task) {
+    if (!task.multi_clock.value && !task.four_state.value) return;
+    const auto& source = task.multi_clock.value ? task.multi_clock.source : task.four_state.source;
+    const std::string option = task.multi_clock.value ? "multi-clock" : "four-state";
+    if (task.frontend.value != Frontend::slang)
+        conflict(source, task.frontend.source, option + " requires frontend slang");
+    if (task.mode.value != Mode::bmc)
+        conflict(source, task.mode.source, option + " requires mode bmc");
+    if (!task.depth)
+        conflict(source, task.mode.source, option + " requires an explicit depth");
+    if (task.depth->value > std::numeric_limits<unsigned>::max())
+        conflict(source, task.depth->source, "depth exceeds the maximum EBMC can represent");
+    if (task.level.value == Level::bit)
+        conflict(source, task.level.source, option + " conflicts with level bit; expected level auto or word");
+    if (task.clock_gate_contract)
+        conflict(source, task.clock_gate_contract->source, option + " conflicts with clock-gate-contract");
+    if (task.reset)
+        conflict(source, task.reset->source, option + " conflicts with reset");
+    if (task.undriven.value == Undriven::constant)
+        conflict(source, task.undriven.source, option + " conflicts with undriven const");
+    if (!task.undriven_overrides.empty())
+        conflict(source, task.undriven_overrides.front().source, option + " conflicts with per-signal undriven");
+    if (task.smart.value != ToolUse::off)
+        conflict(source, task.smart.source, option + " requires smart off");
+    if (task.veval.value != ToolUse::off)
+        conflict(source, task.veval.source, option + " requires veval off");
+    for (const auto& file : task.files) {
+        const auto ext = file.value.extension();
+        if (ext != ".sv" && ext != ".v")
+            conflict(source, file.source, option + " requires .v or .sv sources");
+    }
 }
 
 void check_options(Task& task) {
@@ -374,7 +409,7 @@ void check_selection(const std::vector<Task>& named, const std::vector<std::stri
 
 } // namespace
 
-Result prepare_tasks(const fs::path& salt_path, const std::vector<std::string>& requested_names) {
+Result prepare_tasks(const fs::path& salt_path, const std::vector<std::string>& requested_names, CliOptions cli) {
     try {
         const auto input = salt_path.string();
         if (input.size() < 5 || input.compare(input.size() - 5, 5, ".salt") != 0)
@@ -400,7 +435,10 @@ Result prepare_tasks(const fs::path& salt_path, const std::vector<std::string>& 
             if (!selected.empty() && !selected.count(task.name->value)) continue;
             task.salt_file = absolute;
             merge(task, document.common);
+            if (cli.multi_clock) task.multi_clock = {true, {}};
+            if (cli.four_state) task.four_state = {true, {}};
             check_model(task);
+            check_slang_options(task);
             if (task.mode.value == Mode::compose) {
                 task.obligations = document.obligations;
                 check_compose(task);

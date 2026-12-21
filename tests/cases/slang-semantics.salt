@@ -1,0 +1,23 @@
+[tasks]
+implicit
+pulse
+xz
+combined
+
+[files]
+implicit: pulse.sv
+pulse: pulse.sv
+xz: ../../src/components/hw-cbmc/regression/slang/data-ops/four-state.sv
+combined: ../../src/components/hw-cbmc/regression/slang/m1-drivers/four-state-slots.sv
+
+[options]
+frontend slang
+mode bmc
+depth 5
+multi-clock on
+implicit: multi-clock off
+xz: multi-clock off
+xz: four-state on
+xz: level word
+combined: four-state on
+combined: rtl-mode strict

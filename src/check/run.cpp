@@ -171,6 +171,7 @@ bool resident_allowed(const front::Task& local) {
     const char* setting = std::getenv("CRISP_RESIDENT");
     const auto mode = local.mode.value;
     return !(setting && std::string_view(setting) == "off") && !local.clock_gate_contract &&
+           !local.multi_clock.value && !local.four_state.value &&
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 

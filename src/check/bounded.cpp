@@ -92,7 +92,7 @@ void word_checks(const cmdlinet& cmd, const transition_systemt& system, ebmc_pro
                     p->refuted();
                     if (write_traces)
                         p->witness_trace = compute_trans_trace(p->timeframe_handles, solver, frames, ns,
-                                                               system.main_symbol->name);
+                                                               system.main_symbol->name, system.slot_trace);
                     else resolved(*p);
                     return true;
                 }

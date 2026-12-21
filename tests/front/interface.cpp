@@ -249,6 +249,7 @@ void compose_cases(const fs::path& dir) {
 }
 
 // Each 9.9 input is a separate file shared by the API and CLI tests.
+#define SLANG_BMC "[options]\nfrontend slang\nmode bmc\ndepth 4\n"
 #define MODEL "[files]\nm.btor2\n"
 #define COMPOSE "[files]\nrtl/fifo.sv\n[design]\ntop fifo\nclock clk\nreset rst_n low\n[options]\nmode compose\ngoal fifo.p\n"
 struct InvalidCase {
@@ -371,8 +372,17 @@ const InvalidCase invalid[] = {
     {"81-contract-smart", "[options]\nfrontend slang\nclock-gate-contract c.txt\nsmart on\n",
      4, "clock-gate-contract requires smart off"},
     {"82-contract-veval", "[options]\nfrontend slang\nclock-gate-contract c.txt\nveval only\n",
-     4, "clock-gate-contract requires veval off"}
+     4, "clock-gate-contract requires veval off"},
+    {"83-multi-native", "[options]\nfrontend native\nmulti-clock on\n", 3, "multi-clock requires frontend slang"},
+    {"84-four-kind", "[options]\nfrontend slang\nfour-state on\nmode kind\n", 4, "four-state requires mode bmc"},
+    {"85-multi-depth", "[options]\nfrontend slang\nmode bmc\nmulti-clock on\n", 4, "explicit depth"},
+    {"86-four-bit", SLANG_BMC "four-state on\nlevel bit\n", 6, "level bit"},
+    {"87-multi-contract", SLANG_BMC "multi-clock on\nclock-gate-contract gates\n", 6, "clock-gate-contract"},
+    {"88-four-const", SLANG_BMC "four-state on\nundriven const\n", 6, "undriven const"},
+    {"89-multi-reset", SLANG_BMC "multi-clock on\n[design]\nreset rst high\n", 7, "conflicts with reset"},
+    {"90-four-value", "[options]\nfour-state only\n", 2, "expected off, on"}
 };
+#undef SLANG_BMC
 #undef MODEL
 #undef COMPOSE
 

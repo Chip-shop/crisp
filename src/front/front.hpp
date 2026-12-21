@@ -89,6 +89,7 @@ struct Task {
     // strict: slang checks the RTL before EBMC and SMART (spec 23).
     Setting<RtlMode> rtl_mode{RtlMode::relaxed, {}};
     Setting<Frontend> frontend{Frontend::native, {}};
+    Setting<bool> multi_clock{false, {}}, four_state{false, {}};
     std::optional<Setting<ClockGateContract>> clock_gate_contract;
     std::optional<Setting<std::uint64_t>> depth;
     // [options] properties PATTERN, merged in file order; empty selects all assertions.
@@ -119,8 +120,13 @@ bool model_task(const Task&);
 // an array state with an element therefore runs on EBMC's SAT backend (MiniSAT).
 bool sat_backend(const Task&);
 
+struct CliOptions {
+    bool multi_clock = false, four_state = false;
+};
+
 using Result = std::variant<std::vector<Task>, FrontError>;
 Result prepare_tasks(const std::filesystem::path& salt_path,
-                     const std::vector<std::string>& requested_names = {});
+                     const std::vector<std::string>& requested_names = {},
+                     CliOptions cli = {});
 
 } // namespace crisp::front

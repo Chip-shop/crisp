@@ -100,6 +100,8 @@ if grep -Eq ':[0-9]+:' "$capture/err"; then exit 1; fi
 cli 2
 cli 2 fifo.sv
 cli 2 --foo
+cli 2 --four-state ../cases/fifo.salt task2
+grep -Fq 'four-state requires frontend slang' "$capture/err"
 cli 2 absent.salt
 cli 0 --help
 grep -Fq 'FILE.salt [TASK...]' "$capture/out"

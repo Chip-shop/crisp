@@ -157,11 +157,18 @@ std::string slang_frontend_arg(const front::Task& task) {
 cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     std::vector<std::string> args{"crisp"};
     // Spec 50: EBMC reads a BTOR2 or AIGER model by its extension, as its CLI does.
-    if (!front::model_task(task))
-        args.insert(args.end(), {"--systemverilog", "--undriven",
-                                 task.undriven.value == Undriven::constant ? "const" : "seq"});
+    if (!front::model_task(task)) {
+        args.push_back("--systemverilog");
+        // EBMC excludes --undriven in either mode. Its default is seq and
+        // Crisp still enforces undriven error through the reporting callback.
+        if (!task.multi_clock.value && !task.four_state.value)
+            args.insert(args.end(), {"--undriven", task.undriven.value == Undriven::constant ? "const" : "seq"});
+    }
     if (const auto fe = slang_frontend_arg(task); !fe.empty())
         args.insert(args.end(), {"--frontend", fe});
+    // Request settled slot values and edge names when building the model.
+    if (task.multi_clock.value) args.insert(args.end(), {"--slang-multi-clock", "--trace"});
+    if (task.four_state.value) args.push_back("--four-state");
     if (task.clock_gate_contract) {
         const auto& contract = task.clock_gate_contract->value;
         const auto path = task.salt_file.parent_path() / contract.file;
@@ -215,7 +222,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
                   "(allow-constant-oob-read)(coi)(coi-seed)(frontend):"
-                  "(clock-gate-contract):(clock-gate-start-reset)") ||
+                  "(slang-multi-clock)(four-state)(trace)(clock-gate-contract):(clock-gate-start-reset)") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
     return cmd;
