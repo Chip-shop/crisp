@@ -211,10 +211,10 @@ std::optional<exprt> local_implication(exprt original) {
             head = &head->operands().back();
         *head = std::move(printed); // replaces implicit Boolean-to-sequence coercions as well
     }
-    // veval carries the abort outside its implicit sampling always.
+    // veval keeps the abort at the head: the product samples at each clock tick.
     if (original.id() == ID_sva_always && to_unary_expr(original).op().id() == ID_sva_disable_iff) {
         const auto& guarded = to_sva_disable_iff_expr(to_unary_expr(original).op());
-        return sva_disable_iff_exprt{guarded.condition(), sva_always_exprt{guarded.property()}};
+        return guarded;
     }
     return original;
 }

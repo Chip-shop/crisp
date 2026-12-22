@@ -6,9 +6,8 @@
 namespace veval::lowering {
 std::vector<AssumptionCopy> copyPortAssumptions(const PropertyLanding& row) {
     std::vector<AssumptionCopy> copies;
-    if (!row.isAssumption || row.isResetContract || row.monitor.hasLocalVariables ||
-        row.result != LoweringCoverage::Full ||
-        !row.rebasePrintable || !usableAsAssumption(row)) return copies;
+    if (!row.isAssumption || row.isResetContract || row.result != LoweringCoverage::Full ||
+        !usableAsAssumption(row)) return copies;
 
     std::map<exprt, std::vector<symbol_exprt>> inputs;
     for (const auto& binding : row.edge->bindings)
@@ -17,7 +16,7 @@ std::vector<AssumptionCopy> copyPortAssumptions(const PropertyLanding& row) {
             binding.port.type() == binding.parentExpr.type())
             inputs[binding.parentExpr].push_back(binding.port);
 
-    const auto observations = row.monitor.atomSymbols();
+    const auto observations = sva::signals(row.sentence);
     const std::set<symbol_exprt> observed(observations.begin(), observations.end());
     for (const auto& [parent, ports] : inputs) {
         for (const auto& from : ports) {
@@ -27,14 +26,11 @@ std::vector<AssumptionCopy> copyPortAssumptions(const PropertyLanding& row) {
                 // substitution unambiguous, including temporal observations.
                 if (observed.count(to) || from.type() != to.type()) continue;
                 const std::map<irep_idt, exprt> substitution{{from.get_identifier(), to}};
-                auto monitor = symbolic::substituteAtoms(row.monitor, substitution);
-                if (!symbolic::roundTripsBack(row.monitor, monitor, substitution, {})) continue;
-                const auto restored = symbolic::substituteAtoms(monitor, {{to.get_identifier(), from}});
-                if (restored.sourceProperty != row.monitor.sourceProperty ||
-                    restored.originalProperty != row.monitor.originalProperty) continue;
+                auto sentence = symbolic::substituteAtoms(row.sentence, substitution);
+                if (symbolic::substituteAtoms(sentence, {{to.get_identifier(), from}}) != row.sentence) continue;
 
                 auto copy = row;
-                copy.monitor = std::move(monitor);
+                copy.sentence = std::move(sentence);
                 const replace_mapt replacement{{from, to}};
                 for (auto& [name, value] : copy.claimedSubstitution) replace_expr(replacement, value);
                 for (auto& rebase : copy.claimedRebases)

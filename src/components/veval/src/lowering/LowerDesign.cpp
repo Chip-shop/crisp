@@ -36,7 +36,7 @@ bool directWrapperInputs(const InstanceEdge& dut, const transition_systemt& syst
 
 } // namespace
 
-LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::MonitorSet& set,
+LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::PropertySet& set,
                           const LoweringConfig& config) {
     const auto& system = design.transitionSystem();
     singlePathPlacement = config.placement == "single-path";
@@ -72,9 +72,9 @@ LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::M
             if (row.placed && row.isAssumption && (row.isResetContract || usableAsAssumption(row)))
                 boundAssumptions.insert(row.property);
         }
-        for (const auto& item : set.monitors)
-            if (item.isAssumption && !boundAssumptions.count(item.property))
-                throw LoweringRefused("whole-DUT wrapper could not bind assumption " + item.property);
+        for (const auto& item : set.properties)
+            if (item.isAssumption && !boundAssumptions.count(item.name))
+                throw LoweringRefused("whole-DUT wrapper could not bind assumption " + item.name);
         for (const auto& item : set.unsupported)
             if (item.isAssumption)
                 throw LoweringRefused("whole-DUT wrapper has unsupported assumption " + item.property);

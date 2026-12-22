@@ -2,39 +2,27 @@
 #define VEVAL_LOWERING_SYMBOLIC_PROPERTYSUBSTITUTION_H
 
 #include "BitRewriting.h"
-#include "frontend/sva/PropertyMonitor.h"
 
-#include <map>
 #include <optional>
-#include <vector>
 
 namespace veval {
 namespace lowering {
 namespace symbolic {
 
-// Substitute design signals throughout the atomic propositions. The state
-// symbol, the states and the transition structure are left alone, which is
-// what makes the result the same automaton over a renamed alphabet.
-//
-// Symbols absent from `substitution` are kept as they are; it is the
-// caller's job to decide whether a monitor that still mentions signals
-// outside the child is usable.
-sva::Monitor substituteAtoms(const sva::Monitor&,
-                        const std::map<irep_idt, exprt>& substitution);
+using Substitution = std::map<irep_idt, exprt>;
 
-// Apply exact expression normalization to the lowered property and its monitor.
-void simplifyComplements(sva::Monitor& monitor);
-bool sameMonitor(const sva::Monitor& left, const sva::Monitor& right,
-                 bool complements = false);
-bool usesComplement(const std::map<irep_idt, exprt>& substitution);
+exprt substituteAtoms(exprt sentence, const Substitution&);
 
-// Reverse one lowering edge and compare with the source property.
-std::optional<sva::Monitor> undoHop(
-    const sva::Monitor& landed, const std::map<irep_idt, exprt>& substitution,
-    const std::vector<ClaimedRebase>& rebased);
-bool roundTripsBack(const sva::Monitor& arrived, const sva::Monitor& landed,
-                    const std::map<irep_idt, exprt>& substitution,
-                    const std::vector<ClaimedRebase>& rebased);
+// Whether two sentences are the same up to the bit rewrites of a round trip.
+// Complements are simplified only for a route that carried one.
+bool sameSentence(exprt a, exprt b, bool complements);
+
+// Did this edge carry some signal as the complement of a port?
+bool usesComplement(const Substitution&);
+
+// Undo one edge: put the parent's names back for the child's ports and
+// reverse every claimed rebase. Nothing when it cannot be undone.
+std::optional<exprt> undoHop(exprt landed, const Substitution&, const std::vector<ClaimedRebase>&);
 
 }  // namespace symbolic
 }  // namespace lowering

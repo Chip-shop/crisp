@@ -152,13 +152,13 @@ ElaboratedDesign::~ElaboratedDesign() = default;
 static void registerLanguages() {
     static bool done = false;
     if (done) return;
-    class MonitorLanguage final : public verilog_languaget {
+    class VerilogLanguage final : public verilog_languaget {
         bool from_expr(const exprt& expr, std::string& code, const namespacet& ns) override {
             code = describeExpression(expr, ns);
             return false;
         }
     };
-    register_language([]() -> std::unique_ptr<languaget> { return std::make_unique<MonitorLanguage>(); });
+    register_language([]() -> std::unique_ptr<languaget> { return std::make_unique<VerilogLanguage>(); });
     done = true;
 }
 

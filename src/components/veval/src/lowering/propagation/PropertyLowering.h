@@ -3,7 +3,7 @@
 #ifndef VEVAL_LOWERING_PROPERTYTRANSPORT_H
 #define VEVAL_LOWERING_PROPERTYTRANSPORT_H
 
-#include "frontend/sva/PropertyMonitor.h"
+#include "frontend/sva/Properties.h"
 #include "lowering/Symbolic/BitRewriting.h"
 #include "lowering/Symbolic/CombinationalDefinitions.h"
 #include "lowering/connectivity/ConnectionMap.h"
@@ -21,8 +21,8 @@
 namespace veval {
 namespace lowering {
 
-// Observation coverage, separate from monitor validity and landing eligibility.
-// A Partial row can include missing signals and have no usable monitor.
+// Observation coverage, separate from sentence validity and landing eligibility.
+// A Partial row can include missing signals and have no usable sentence.
 enum class LoweringCoverage {
     Full,
     Partial,
@@ -177,23 +177,20 @@ struct PropertyLanding {
 
     LoweringCoverage result = LoweringCoverage::Blocked;
 
-    // A monitor was constructed through admitted bindings. This is not a proof.
+    // The sentence was carried through admitted bindings. This is not a proof.
     bool certified = false;
 
-    // Undo the entire route and compare with the source; width-changing casts matter.
+    // Undoing the entire route returns the source property; width-changing casts matter.
     bool roundTrips = false;
-    // The same check against the immediate parent, retained for diagnosis.
-    bool roundTripsOneHop = false;
-
-    // The source SVA can express all bit rebases performed on the monitor.
-    bool rebasePrintable = true;
     // A pure helper with no equivalent spelling prevents product publication.
     std::string functionPrintError;
 
-    // Child monitor and incoming source monitor; meaningful only when certified.
-    sva::Monitor monitor = sva::emptyMonitor();
+    // The property has assertion local variables.
+    bool hasLocalVariables = false;
 
-    sva::Monitor source = sva::emptyMonitor();
+    // The property in this instance's names, and as it arrived at the parent;
+    // meaningful only when certified.
+    exprt sentence = nil_exprt{}, source = nil_exprt{};
 
     // Recorded substitutions/rebases for round trips and diagnostics.
     std::map<irep_idt, exprt> claimedSubstitution;
@@ -309,7 +306,7 @@ SequentialReach sequentialReach(const irep_idt& key,
                                 const std::map<irep_idt, irep_idt>& aliases,
                                 const AliasClasses&, const Attribution&);
 
-// The certified monitor is the whole source property, and undoing every hop returns it.
+// The certified sentence is the whole source property, and undoing every hop returns it.
 bool isExact(const PropertyLanding&);
 
 // Require a placed, round-tripping landing with an authored or directional assume.
@@ -317,7 +314,7 @@ bool isExact(const PropertyLanding&);
 bool usableAsAssumption(const PropertyLanding&);
 
 // Undo hops from the landing toward the boundary and compare with the source.
-bool roundTripsToTop(const sva::Monitor& original,
+bool roundTripsToTop(const exprt& original,
                      const std::vector<const PropertyLanding*>& hops);
 
 // An authored assumption over a signal the target drives. Report it without
@@ -340,7 +337,7 @@ void warnAuthoredAssumesOverDriven(
 
 // Try all edges from the source, then propagate full arrivals further down.
 // Keep one row per property/instance, apply placement, and optionally record stops.
-std::vector<PropertyLanding> lowerProperties(const sva::MonitorSet&,
+std::vector<PropertyLanding> lowerProperties(const sva::PropertySet&,
                                     const std::vector<InstanceEdge>&,
                                     const std::map<irep_idt, irep_idt>& aliases,
                                     const Attribution& attribution = {},

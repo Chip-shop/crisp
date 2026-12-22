@@ -2,6 +2,7 @@
 #include "PropertyLowering.h"
 #include "lowering/Symbolic/PropertySubstitution.h"
 #include "lowering/environment/CopyPortAssumptions.h"
+#include "frontend/sva/LocalVariables.h"
 
 
 #include "frontend/rtl/ElaboratedDesign.h"
@@ -22,6 +23,7 @@
 #include <numeric>
 
 #include <trans-word-level/next_symbol.h>
+#include <verilog/sva_expr.h>
 #include <map>
 #include <iostream>
 #include <ostream>
@@ -39,10 +41,9 @@ using symbolic::complementOf;
 using symbolic::rebase;
 using symbolic::signedWholeRead;
 using symbolic::simplifyComplements;
-using symbolic::sameMonitor;
+using symbolic::sameSentence;
 using symbolic::usesComplement;
 using symbolic::undoHop;
-using symbolic::roundTripsBack;
 
 // Highest-precedence refusal first. Keep ComputedComb last so it cannot
 // mask a more specific failed binding or timing condition.
@@ -212,11 +213,11 @@ bool isExact(const PropertyLanding& row) {
 bool usableAsAssumption(const PropertyLanding& row) {
     // A reset contract holds only initially, so it must never become an always-assumption.
     return row.placed && translated(row) && !row.isResetContract && !row.abortDropped &&
-           !row.monitor.hasLocalVariables && (row.isAssumption || row.isAssumptionHere);
+           !row.hasLocalVariables && (row.isAssumption || row.isAssumptionHere);
 }
 
 AssumeGrade assumeGrade(const PropertyLanding& row) {
-    if (row.abortDropped || row.monitor.hasLocalVariables || !translated(row))
+    if (row.abortDropped || row.hasLocalVariables || !translated(row))
         return AssumeGrade::Refused;
     return isExact(row) ? AssumeGrade::ClaimedSyntactic : AssumeGrade::SoundAsConstraint;
 }
@@ -710,7 +711,7 @@ public:
 };
 
 // Sort an index and apply its permutation once. A PropertyLanding contains two
-// monitors and many containers; merge-sorting the records needs a large
+// sentences and many containers; merge-sorting the records needs a large
 // temporary array, and in-place comparison sorting moves them repeatedly.
 // The original index is the tie-breaker, preserving stable-sort semantics.
 template <typename Less>
@@ -1232,7 +1233,7 @@ bool globalClockOrReset(const std::string& shown) {
 }
 
 // Lower one edge in stages: index bindings, carry observations, explain refusals,
-// round-trip the rewritten monitor, then record the mapping. Only attribution
+// round-trip the rewritten sentence, then record the mapping. Only attribution
 // reads sequential dependencies; carry() has no access to them.
 
 namespace {
@@ -1263,12 +1264,8 @@ struct EdgeIndex {
     bool blackbox = false;
 };
 
-EdgeIndex indexEdge(const sva::Monitor& monitor,
-                    const PreparedEdge& prepared) {
-    EdgeIndex index{prepared.inverse, prepared.direct, {}, prepared.blackbox};
-    for (const auto& atom : monitor.abortAtoms)
-        index.abortAtoms.insert(atom.get_identifier());
-    return index;
+EdgeIndex indexEdge(const exprt& sentence, const PreparedEdge& prepared) {
+    return {prepared.inverse, prepared.direct, sva::abortSignals(sentence), prepared.blackbox};
 }
 
 // ---- 2. the judgment -----------------------------------------------------
@@ -1285,8 +1282,8 @@ struct Unexplained {
 // know. There is no delayed-edge information in this structure and there is
 // no path from it to any.
 struct Carried {
-    // The monitor with its bit selects rebased. Not yet substituted.
-    sva::Monitor rewritten;
+    // The sentence with its bit selects rebased. Not yet substituted.
+    exprt rewritten;
     std::map<irep_idt, exprt> substitution;
     std::vector<PropertyLanding::ClaimedRebase> rebased;
     std::vector<SignalFate> fates;
@@ -1294,22 +1291,21 @@ struct Carried {
 
     bool mentionsDriven = false;
     bool mentionsArriving = false;
-    bool rebasePrintable = true;
     // Some signal was carried as the complement of a port, so the rewritten
-    // monitor holds `~port' and needs its complements simplified.
+    // sentence holds `~port' and needs its complements simplified.
     bool complemented = false;
 };
 
 // Rewrite only from same-cycle bindings and property syntax. Do not pass
 // Attribution here: sequential dependencies cannot justify substitutions.
 // Leave unmatched observations in unexplained for attributeAll().
-Carried carry(const sva::Monitor& monitor,
+Carried carry(const exprt& sentence,
               const std::vector<symbol_exprt>& observations,
               const InstanceEdge& edge,
               const std::map<irep_idt, irep_idt>& aliases,
               const EdgeIndex& index) {
     Carried carried;
-    carried.rewritten = monitor;
+    carried.rewritten = sentence;
     carried.fates.reserve(observations.size());
 
     auto canonical = [&aliases](const irep_idt& name) {
@@ -1421,36 +1417,10 @@ Carried carry(const sva::Monitor& monitor,
             if (runs != inverse.slices.end()) {
                 for (const auto& run : runs->second) {
                     auto attempt = carried.rewritten;
-                    // Whether a read of the whole signal was rewritten, over
-                    // the AUTOMATON only: the round trip checks the automaton,
-                    // and the printed form is rebased separately below.
+                    // Whether a read of the whole signal was rewritten.
                     bool wholeRead = false;
-                    if (rebase(attempt.init, identifier, run.port,
-                               run.segments, run.wholeSignal, &wholeRead) &&
-                        rebase(attempt.trans, identifier, run.port,
-                               run.segments, run.wholeSignal, &wholeRead) &&
-                        rebase(attempt.errorSignal, identifier, run.port,
-                               run.segments, run.wholeSignal, &wholeRead) &&
-                        rebase(attempt.livenessSignal, identifier, run.port,
-                               run.segments, run.wholeSignal, &wholeRead)) {
-                        // Rebase printable SVA independently, on a copy: failure must not corrupt
-                        // the monitor or leave a half-rewritten source expression.
-                        bool printed = false;
-                        if (attempt.sourceProperty.is_not_nil()) {
-                            exprt candidate = attempt.sourceProperty;
-                            if (rebase(candidate, identifier, run.port,
-                                       run.segments, run.wholeSignal, nullptr, true)) {
-                                attempt.sourceProperty = std::move(candidate);
-                                printed = true;
-                            }
-                        }
-                        if (!printed) {
-                            carried.rebasePrintable = false;
-                            // An unrebased source tree must not reappear as a
-                            // printable property after a later whole edge.
-                            attempt.sourceProperty.make_nil();
-                        }
-
+                    if (rebase(attempt, identifier, run.port, run.segments,
+                               run.wholeSignal, &wholeRead)) {
                         carried.rewritten = std::move(attempt);
                         carried.rebased.push_back({symbol, run.port,
                                                    run.segments,
@@ -1485,9 +1455,7 @@ Carried carry(const sva::Monitor& monitor,
                 runs != inverse.slices.end() && !runs->second.empty();
 
             const bool signingUnsupported = anyRunsRecorded &&
-                (signedWholeRead(carried.rewritten.init, identifier) ||
-                 signedWholeRead(carried.rewritten.trans, identifier) ||
-                 signedWholeRead(carried.rewritten.errorSignal, identifier));
+                signedWholeRead(carried.rewritten, identifier);
             if (signingUnsupported) {
                 fate.edge.kind = EdgeFact::Kind::SliceRefused;
                 fate.edge.shapeCodes = {ReasonCode::WidthType};
@@ -1562,75 +1530,45 @@ void attributeAll(Carried& carried, const InstanceEdge& edge,
     }
 }
 
-// ---- 5. the export -------------------------------------------------------
-
-// Retain the original incoming monitor, before rebasing, alongside the mapping.
-void exportClaims(PropertyLanding& transport, const sva::Monitor& source,
-                  const std::map<irep_idt, exprt>& substitution,
-                  const std::vector<PropertyLanding::ClaimedRebase>& rebased) {
-    transport.source = source;
-    transport.claimedSubstitution = substitution;
-    transport.claimedRebases = rebased;
-}
-
 }  // namespace
 
-bool roundTripsToTop(const sva::Monitor& original,
-                     const std::vector<const PropertyLanding*>& hops) {
-    std::optional<sva::Monitor> back = hops.front()->monitor;
+bool roundTripsToTop(const exprt& original, const std::vector<const PropertyLanding*>& hops) {
+    exprt back = hops.front()->sentence;
+    const bool abortDropped = hops.front()->abortDropped;
+    // The abort is missing from every hop below the one that dropped it.
+    const auto written = [abortDropped](const exprt& sentence) {
+        return abortDropped ? sva::withoutAbort(sentence).value_or(sentence) : sentence;
+    };
     bool complements = false;
     for (const auto* hop : hops) {
-        back = undoHop(*back, hop->claimedSubstitution, hop->claimedRebases);
-        if (!back) return false;
+        auto undone = undoHop(std::move(back), hop->claimedSubstitution, hop->claimedRebases);
+        if (!undone) return false;
+        back = std::move(*undone);
         complements = complements || usesComplement(hop->claimedSubstitution);
         if (hop->expandedDefinitions) {
-            auto source = hop->source;
-            if (back->abortDropped && !source.abortDropped) {
-                const auto body = sva::withoutAbort(source);
-                if (!body) return false;
-                source = *body;
-            }
-            const auto expanded = symbolic::substituteAtoms(source, *hop->expandedDefinitions);
-            if (!sameMonitor(expanded, *back, complements)) return false;
+            auto source = written(hop->source);
+            if (!sameSentence(symbolic::substituteAtoms(source, *hop->expandedDefinitions), back, complements))
+                return false;
             // Definitions came from unconditional same-cycle RTL equalities.
             // Restore the source only after checking the complete expression,
             // rather than guessing an inverse of an arithmetic operation.
             back = std::move(source);
         }
     }
-    if (back->abortDropped && !original.abortDropped) {
-        const auto body = sva::withoutAbort(original);
-        return body && sameMonitor(*body, *back, complements);
-    }
-    return sameMonitor(original, *back, complements);
+    return sameSentence(written(original), std::move(back), complements);
 }
 
-// A frontier monitor is immutable while it is tried at multiple boundaries.
-// Read its expression DAG and strip its abort guard at most once. Keep this
-// cache with that exact monitor, not with a property name: a later frontier
-// has already been renamed into another scope and needs a fresh read set.
-struct MonitorReadCache {
-    const sva::Monitor& monitor;
-    std::vector<symbol_exprt> observations;
-    bool bodyComputed = false;
-    std::optional<sva::Monitor> body;
-    std::vector<symbol_exprt> bodyObservations;
-
-    explicit MonitorReadCache(const sva::Monitor& source)
-        : monitor(source), observations(source.atomSymbols()) {}
-
-    const sva::Monitor* withoutAbort() {
-        if (!bodyComputed) {
-            body = sva::withoutAbort(monitor);
-            if (body) bodyObservations = body->atomSymbols();
-            bodyComputed = true;
-        }
-        return body ? &*body : nullptr;
-    }
+// The sentence of a property where it arrived, tried at every boundary below.
+// Its signals are collected once.
+struct Arrived {
+    const sva::Property& property;
+    const exprt& sentence;
+    bool abortDropped;
+    std::vector<symbol_exprt> observations = sva::signals(sentence);
 };
 
-// Reporting coverage and monitor eligibility are distinct: a partial arrival
-// with an entirely unbound signal cannot produce a monitor.
+// Reporting coverage and landing eligibility are distinct: a partial arrival
+// with an entirely unbound signal cannot state the property.
 static void classifyCoverage(PropertyLanding& landing) {
     std::size_t arrived = 0;
     bool unbound = false, substantiveArrival = false;
@@ -1653,46 +1591,43 @@ static void classifyCoverage(PropertyLanding& landing) {
         landing.result = LoweringCoverage::Blocked;
 }
 
-static PropertyLanding transportDownPrepared(MonitorReadCache& readCache,
+static PropertyLanding transportDownPrepared(const Arrived& from,
                         const std::shared_ptr<const InstanceEdge>& ownedEdge,
                         const std::map<irep_idt, irep_idt>& aliases,
                         const Attribution& attribution,
                         const AliasClasses& classIndex, ReachCache& reachCache,
                         const PreparedEdge& prepared) {
-    const auto& monitor = readCache.monitor;
     const auto& edge = *ownedEdge;
     PropertyLanding transport;
-    transport.property = monitor.property;
-    transport.isAssumption = monitor.isAssumption;
-    transport.isResetContract = monitor.isResetContract;
-    transport.abortDropped = monitor.abortDropped;
+    transport.property = from.property.name;
+    transport.isAssumption = from.property.isAssumption;
+    transport.isResetContract = from.property.isResetContract;
+    transport.hasLocalVariables = sva::hasLocalVariables(from.sentence);
+    transport.abortDropped = from.abortDropped;
     transport.instance = edge.instance;
     transport.module = edge.module;
     transport.edge = ownedEdge;
 
-    const auto index = indexEdge(monitor, prepared);
+    const auto index = indexEdge(from.sentence, prepared);
 
-    auto carried = carry(monitor, readCache.observations, edge, aliases, index);
+    auto carried = carry(from.sentence, from.observations, edge, aliases, index);
     attributeAll(carried, edge, aliases, index, attribution, classIndex,
                  reachCache);
 
+    // An assertion may lose an abort whose signals do not arrive: without it
+    // the sentence is stronger. Every other observation must still arrive.
     const bool missingAbort = std::any_of(carried.fates.begin(), carried.fates.end(),
         [](const SignalFate& fate) { return !fate.reached && fate.role == RoleFact::AbortAtom; });
-    if (missingAbort) {
-        if (const auto* body = readCache.withoutAbort()) {
-            const auto bodyIndex = indexEdge(*body, prepared);
-            auto bodyCarried = carry(*body, readCache.bodyObservations,
-                                     edge, aliases, bodyIndex);
-            attributeAll(bodyCarried, edge, aliases, bodyIndex, attribution, classIndex, reachCache);
-            // Recheck every body observation, including a reset signal also
-            // used by the body. Dropping the guard does not excuse any other
-            // missing observation or partial binding.
-            if (!bodyCarried.fates.empty() &&
-                std::all_of(bodyCarried.fates.begin(), bodyCarried.fates.end(),
-                    [](const SignalFate& fate) { return fate.reached; })) {
-                carried = std::move(bodyCarried);
-                transport.abortDropped = true;
-            }
+    if (missingAbort && !transport.isAssumption && !transport.isResetContract) {
+        const auto body = *sva::withoutAbort(from.sentence);
+        const auto bodyIndex = indexEdge(body, prepared);
+        auto bodyCarried = carry(body, sva::signals(body), edge, aliases, bodyIndex);
+        attributeAll(bodyCarried, edge, aliases, bodyIndex, attribution, classIndex, reachCache);
+        if (!bodyCarried.fates.empty() &&
+            std::all_of(bodyCarried.fates.begin(), bodyCarried.fates.end(),
+                [](const SignalFate& fate) { return fate.reached; })) {
+            carried = std::move(bodyCarried);
+            transport.abortDropped = true;
         }
     }
 
@@ -1700,19 +1635,16 @@ static PropertyLanding transportDownPrepared(MonitorReadCache& readCache,
 
     classifyCoverage(transport);
     transport.isAssumptionHere = transport.certified && !carried.mentionsDriven &&
-        !transport.abortDropped && !monitor.hasLocalVariables;
+        !transport.abortDropped && !transport.hasLocalVariables;
     transport.mentionsInput = carried.mentionsArriving;
-    transport.rebasePrintable = carried.rebasePrintable;
 
     if (transport.certified) {
-        transport.monitor =
-            symbolic::substituteAtoms(carried.rewritten, carried.substitution);
-        if (carried.complemented) simplifyComplements(transport.monitor);
-        exportClaims(transport, monitor, carried.substitution, carried.rebased);
-        transport.roundTrips = roundTripsBack(monitor, transport.monitor,
-                                              carried.substitution,
-                                              carried.rebased);
-        transport.roundTripsOneHop = transport.roundTrips;
+        transport.sentence = symbolic::substituteAtoms(std::move(carried.rewritten), carried.substitution);
+        if (carried.complemented) simplifyComplements(transport.sentence);
+        transport.source = from.sentence;
+        transport.claimedSubstitution = std::move(carried.substitution);
+        transport.claimedRebases = std::move(carried.rebased);
+        transport.roundTrips = roundTripsToTop(from.sentence, {&transport});
     }
 
     return transport;
@@ -2091,7 +2023,7 @@ public:
                                  prepareEdge(edge, aliases, blackboxes, complements)});
     }
 
-    std::vector<PropertyLanding> lower(const sva::Monitor& source, RouteTally& tally);
+    std::vector<PropertyLanding> lower(const sva::Property& source, RouteTally& tally);
 
 private:
     struct Crossing {
@@ -2101,7 +2033,8 @@ private:
 
     // The property as it arrived at an instance, from where it can go deeper.
     struct Arrival {
-        sva::Monitor monitor;
+        exprt sentence;
+        bool abortDropped = false;
         std::string instance;  // empty at the top
         std::size_t depth = 0;
         // Rows this arrival came through, top first. The round trip of
@@ -2109,17 +2042,14 @@ private:
         std::vector<std::size_t> route;
     };
 
-    PropertyLanding cross(MonitorReadCache& reads, const Crossing& crossing) {
-        return transportDownPrepared(reads, crossing.edge, aliases, attribution,
+    PropertyLanding cross(const Arrived& from, const Crossing& crossing) {
+        return transportDownPrepared(from, crossing.edge, aliases, attribution,
                                      classes, reachCache, crossing.prepared);
     }
 
     // Replace parent signals that do not cross the edge by their combinational
     // definitions, and return the landing when that carries the whole property.
-    std::optional<PropertyLanding> crossExpanded(const sva::Monitor& parent,
-                                                 const MonitorReadCache& reads,
-                                                 const Crossing& crossing,
-                                                 const std::string& property);
+    std::optional<PropertyLanding> crossExpanded(const Arrived& parent, const Crossing& crossing);
 
     const std::vector<InstanceEdge>& edges;
     const std::map<irep_idt, irep_idt>& aliases;
@@ -2132,8 +2062,7 @@ private:
 };
 
 std::optional<PropertyLanding> RouteSearch::crossExpanded(
-    const sva::Monitor& parent, const MonitorReadCache& reads,
-    const Crossing& crossing, const std::string& property) {
+    const Arrived& parent, const Crossing& crossing) {
     const auto& edge = *crossing.edge;
     const auto& inverse = crossing.prepared.inverse;
     const auto& direct = crossing.prepared.direct;
@@ -2146,14 +2075,13 @@ std::optional<PropertyLanding> RouteSearch::crossExpanded(
                direct.whole.count(id) || direct.slices.count(id) ||
                inverse.whole.count(key) || inverse.slices.count(key);
     };
-    auto expanded = definitions->expand(reads.observations, edge.instance, available);
+    auto expanded = definitions->expand(parent.observations, edge.instance, available);
     if (expanded.empty()) return {};
 
-    const auto rewritten = symbolic::substituteAtoms(parent, expanded);
-    MonitorReadCache expandedReads(rewritten);
-    auto landing = cross(expandedReads, crossing);
+    const auto rewritten = symbolic::substituteAtoms(parent.sentence, expanded);
+    auto landing = cross({parent.property, rewritten, parent.abortDropped}, crossing);
     if (landing.result != LoweringCoverage::Full || !landing.roundTrips) return {};
-    landing.source = parent;
+    landing.source = parent.sentence;
     landing.expandedDefinitions =
         std::make_shared<const std::map<irep_idt, exprt>>(std::move(expanded));
     for (const auto& [id, value] : *landing.expandedDefinitions) {
@@ -2161,14 +2089,13 @@ std::optional<PropertyLanding> RouteSearch::crossExpanded(
         equation << display(id) << " = " << format(value);
         landing.flowEdges.push_back({"combinational-definition", equation.str(), edge.parentInstance});
     }
-    landing.evidenceOrigin = property;
-    landing.roundTrips = roundTripsToTop(parent, {&landing});
-    landing.roundTripsOneHop = landing.roundTrips;
+    landing.evidenceOrigin = parent.property.name;
+    landing.roundTrips = roundTripsToTop(parent.sentence, {&landing});
     if (!landing.roundTrips) return {};
     return landing;
 }
 
-std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
+std::vector<PropertyLanding> RouteSearch::lower(const sva::Property& source,
                                                 RouteTally& tally) {
     // The first frontier tries every edge, so there is at least one row for
     // each. A refused row never enters the frontier: a later arrival at the
@@ -2180,12 +2107,12 @@ std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
     std::vector<std::size_t> refused(edges.size(), 0);
     std::size_t attempts = 0;
 
-    std::vector<Arrival> frontier{{source, std::string{}, 0, {}}};
+    std::vector<Arrival> frontier{{source.sentence, false, std::string{}, 0, {}}};
     std::set<std::string> visited;
     while (!frontier.empty()) {
         const auto here = std::move(frontier.back());
         frontier.pop_back();
-        MonitorReadCache reads(here.monitor);
+        const Arrived arrival{source, here.sentence, here.abortDropped};
 
         for (std::size_t position = 0; position < edges.size(); ++position) {
             const auto& edge = edges[position];
@@ -2197,10 +2124,9 @@ std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
             }
             if (visited.count(edge.instance)) continue;
 
-            auto landing = cross(reads, crossings[position]);
+            auto landing = cross(arrival, crossings[position]);
             if (definitions && landing.result != LoweringCoverage::Full)
-                if (auto expanded = crossExpanded(here.monitor, reads, crossings[position],
-                                                  source.property))
+                if (auto expanded = crossExpanded(arrival, crossings[position]))
                     landing = std::move(*expanded);
             ++attempts;
 
@@ -2215,12 +2141,12 @@ std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
                 std::vector<const PropertyLanding*> hops{&landing};
                 for (auto it = here.route.rbegin(); it != here.route.rend(); ++it)
                     hops.push_back(&rows[*it]);
-                landing.roundTrips = roundTripsToTop(source, hops);
+                landing.roundTrips = roundTripsToTop(source.sentence, hops);
                 const auto& previous = rows[here.route.back()];
                 if (!previous.flowEdges.empty()) {
                     landing.flowEdges.insert(landing.flowEdges.begin(),
                         previous.flowEdges.begin(), previous.flowEdges.end());
-                    landing.evidenceOrigin = source.property;
+                    landing.evidenceOrigin = source.name;
                 }
             }
 
@@ -2234,7 +2160,7 @@ std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
                     auto route = here.route;
                     route.push_back(row.value_or(rows.size()));
                     frontier.push_back(
-                        {landing.monitor, edge.instance, landing.depth, std::move(route)});
+                        {landing.sentence, landing.abortDropped, edge.instance, landing.depth, std::move(route)});
                 }
             } else {
                 ++refused[position];
@@ -2262,7 +2188,7 @@ std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
 }  // namespace
 
 std::vector<PropertyLanding> lowerProperties(
-    const sva::MonitorSet& set,
+    const sva::PropertySet& set,
     const std::vector<InstanceEdge>& edges,
     const std::map<irep_idt, irep_idt>& aliases,
     const Attribution& attribution, const BlackboxSet& blackboxes,
@@ -2270,11 +2196,11 @@ std::vector<PropertyLanding> lowerProperties(
     const symbolic::CombinationalDefinitions* definitions) {
     RouteTally tally;
     std::vector<std::vector<PropertyLanding>> lowered;
-    if (!set.monitors.empty()) {
+    if (!set.properties.empty()) {
         RouteSearch search(edges, aliases, attribution, blackboxes, definitions);
-        lowered.reserve(set.monitors.size());
-        for (const auto& monitor : set.monitors)
-            lowered.push_back(search.lower(monitor, tally));
+        lowered.reserve(set.properties.size());
+        for (const auto& property : set.properties)
+            lowered.push_back(search.lower(property, tally));
     }
 
     std::vector<PropertyLanding> result;
@@ -2334,9 +2260,7 @@ void writeText(const std::vector<PropertyLanding>& transports, std::ostream& out
                    "recover the property\n";
 
         if (transport.result != LoweringCoverage::Blocked) {
-            std::ostringstream signal;
-            signal << format(transport.monitor.errorSignal);
-            out << "    error  " << frontend::displayName(signal.str()) << '\n';
+            out << "    states " << shown(transport.sentence) << '\n';
         }
 
         out << '\n';
@@ -2419,9 +2343,6 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
             << "\", \"module\": \"" << jsonEscape(transport.module)
             << "\", \"result\": \"" << toString(transport.result)
             << "\", \"round_trip\": " << (transport.roundTrips ? "true" : "false")
-            << (transport.roundTripsOneHop != transport.roundTrips
-                    ? std::string(", \"round_trip_one_hop\": ") + (transport.roundTripsOneHop ? "true" : "false")
-                    : std::string())
             << ", \"depth\": " << transport.depth
             << ", \"route_depth\": " << transport.routeDepth
             << ", \"assume_here\": "

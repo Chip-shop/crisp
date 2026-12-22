@@ -99,7 +99,7 @@ slang first. `make` (or `make slang` alone) builds slang at
 ## Optional components and tests
 
 Run `make test` with Spot's `ltl2tgba` and Yices's `yices-smt2` on `PATH`.
-Word-level SMT tasks (`level word`) use Yices.
+Word-level SMT tasks (`level word`) use Yices. `mode kind`, `mode pdr` and temporal assumptions use Spot.
 
 ### Slang frontend and clock gates
 
@@ -183,8 +183,7 @@ SMART executable.
 
 ### veval
 
-veval, `mode kind` and `mode pdr` require Spot's `ltl2tgba` on `PATH`. Set
-`veval only` under `[options]` to lower
+Set `veval only` under `[options]` to lower
 assertions and check their landing instances. `veval on` also checks remaining
 assertions on the whole design. Crisp links its veval support into the checker.
 Run `make test-veval` for the tests of veval.
