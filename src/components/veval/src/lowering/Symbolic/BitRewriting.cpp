@@ -67,7 +67,7 @@ bool namesSignal(const exprt& expr, const irep_idt& name) {
 // Missing bits and signed whole reads without a printable signing cast fail.
 bool rebase(exprt& expr, const irep_idt& name, const symbol_exprt& port,
             const std::vector<Segment>& segments, bool wholeSignal,
-            bool* wholeRead, bool printing) {
+            bool* wholeRead) {
     auto reads = [&name](const exprt& src) {
         return src.id() == ID_symbol &&
                to_symbol_expr(src).get_identifier() == name;
@@ -76,7 +76,7 @@ bool rebase(exprt& expr, const irep_idt& name, const symbol_exprt& port,
     // through prepareTypedPrint. Keep those casts in the rebased tree instead
     // of discarding an otherwise exact landing. Other conversion domains are
     // still refused here; a fixed layout does not authorize a new conversion.
-    if (printing && expr.id() == ID_typecast && namesSignal(expr, name)) {
+    if (expr.id() == ID_typecast && namesSignal(expr, name)) {
         const auto& operand = to_typecast_expr(expr).op();
         const auto explicitBitVector = [](const typet& type) {
             return type.id() == ID_unsignedbv || type.id() == ID_signedbv;
@@ -133,7 +133,7 @@ bool rebase(exprt& expr, const irep_idt& name, const symbol_exprt& port,
         return true;
     }
     for (auto& op : expr.operands())
-        if (!rebase(op, name, port, segments, wholeSignal, wholeRead, printing)) return false;
+        if (!rebase(op, name, port, segments, wholeSignal, wholeRead)) return false;
     return true;
 }
 

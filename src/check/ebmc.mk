@@ -32,9 +32,8 @@ $(CRISP_LOWER): $(CRISP_ROOT)/src/check/lower.cpp $(CRISP_ROOT)/src/check/ebmc.m
 CRISP_VEVAL := $(CRISP_ROOT)/src/components/veval/src
 CRISP_VEVAL_SOURCES := \
 	frontend/rtl/ElaboratedDesign.cpp frontend/rtl/PortEquations.cpp \
-	frontend/sva/ClockSampling.cpp frontend/sva/LocalVariableMonitor.cpp \
-	frontend/sva/PropertyMonitor.cpp frontend/sva/SafetyMonitor.cpp \
-	frontend/sva/SourceProperties.cpp \
+	frontend/sva/ClockSampling.cpp frontend/sva/LocalVariables.cpp \
+	frontend/sva/Properties.cpp frontend/sva/SourceProperties.cpp \
 	lowering/LowerDesign.cpp \
 	lowering/Symbolic/BitRewriting.cpp lowering/Symbolic/CombinationalDefinitions.cpp \
 	lowering/Symbolic/PropertySubstitution.cpp lowering/Symbolic/SignalAliases.cpp \

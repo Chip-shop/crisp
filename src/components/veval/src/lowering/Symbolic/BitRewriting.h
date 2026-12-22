@@ -57,7 +57,7 @@ mp_integer bitWidth(const typet& type);
 exprt complementOf(const exprt& expression);
 bool rebase(exprt& expression, const irep_idt& source,
             const symbol_exprt& port, const std::vector<Segment>& segments,
-            bool wholeSignal, bool* wholeRead = nullptr, bool printing = false);
+            bool wholeSignal, bool* wholeRead = nullptr);
 bool signedWholeRead(const exprt& expression, const irep_idt& source);
 
 using RebasesByPort = std::map<irep_idt, std::vector<const ClaimedRebase*>>;

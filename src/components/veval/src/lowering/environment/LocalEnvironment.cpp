@@ -288,7 +288,7 @@ std::map<std::string, InstanceEnvironment> environment(
         }
 
         // Temporal bodies, including disable iff, are not initial-state predicates.
-        auto predicate = resetContractStatePredicate(row.monitor.sourceProperty);
+        auto predicate = resetContractStatePredicate(row.sentence);
         if (!predicate.has_value()) {
             drop(row.property,
                  "its body is not a state predicate, so it has no reading at "
@@ -381,7 +381,7 @@ std::map<std::string, InstanceEnvironment> environment(
     }
 
     // Transported assumptions also affect saved-result validity, even though
-    // they are compiled as monitors rather than environment predicates.
+    // the product states them itself.
     for (const auto& row : transports) {
         if (!veval::lowering::usableAsAssumption(row)) continue;
         digestLines[row.instance].insert(

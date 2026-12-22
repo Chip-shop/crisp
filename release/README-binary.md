@@ -12,7 +12,7 @@ The proof exits with status 0 and reports `token_formal.p_no_conflict` as `prove
 `share/crisp/examples`; the full documentation is in the Crisp repository's `README.md` and `docs/usage.md`.
 
 `bin/` holds `crisp`, `ebmc`, `slang`, `smart`, and the solvers `yices-smt2` (Yices 2, for
-`level word`) and `ltl2tgba` (Spot, for veval, `mode kind`/`pdr` and temporal assumptions). If your archive
+`level word`) and `ltl2tgba` (Spot, for `mode kind`/`pdr` and temporal assumptions). If your archive
 was built without them (`BUNDLE_SOLVERS=off`), install Yices 2 and Spot and put `yices-smt2` and `ltl2tgba`
 on `PATH`.
 

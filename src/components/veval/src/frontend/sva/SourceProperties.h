@@ -1,5 +1,5 @@
 // EBMC's transition relation carries each property lowered for a solver. The
-// monitors and the products need three things that the lowering hides: the
+// sentences and the products need three things that the lowering hides: the
 // operators whose meaning depends on X or Z, the declarations of assertion
 // local variables, and the values that EBMC moved out into auxiliary wires.
 

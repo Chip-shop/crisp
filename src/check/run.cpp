@@ -365,18 +365,16 @@ void check_options(const front::Task& task) {
                                  ": [options] level word: yices-smt2 not found in PATH; "
                                  "install yices or add its directory to PATH");
     }
-    // veval lowering and the kind/PDR Büchi conversion both use Spot.
-    const bool veval = task.veval.value != front::ToolUse::off;
+    // The kind/PDR Büchi conversion uses Spot. A BTOR2 or AIGER model has no SVA, so
+    // Crisp never lowers anything through Spot there (spec 50).
     const auto unbounded = [](front::Mode mode) { return mode == front::Mode::kind || mode == front::Mode::pdr; };
-    const bool buechi = unbounded(task.mode.value) ||
-        std::any_of(task.obligations.begin(), task.obligations.end(),
-                    [&](const front::Obligation& o) { return unbounded(o.mode->value); });
-    // A BTOR2 or AIGER model has no SVA, so Crisp never lowers anything through Spot (spec 50).
-    if ((veval || buechi) && !front::model_task(task) && !on_path("ltl2tgba")) {
-        const auto& source = (veval ? task.veval.source : task.mode.source).value();
-        const auto option = veval ? "veval " + std::string(front::spelling(task.veval.value)) :
-                                   "mode " + std::string(front::spelling(task.mode.value));
-        throw std::runtime_error(source.file.string() + ":" + std::to_string(source.line) + ": [options] " + option +
+    auto mode = task.mode;
+    for (const auto& obligation : task.obligations)
+        if (!unbounded(mode.value) && unbounded(obligation.mode->value)) mode = *obligation.mode;
+    if (unbounded(mode.value) && !front::model_task(task) && !on_path("ltl2tgba")) {
+        const auto& source = mode.source.value();
+        throw std::runtime_error(source.file.string() + ":" + std::to_string(source.line) + ": [options] mode " +
+                                 std::string(front::spelling(mode.value)) +
                                  ": ltl2tgba not found in PATH; install Spot "
                                  "(https://spot.lre.epita.fr/install.html) or add its bin directory to PATH");
     }

@@ -6,7 +6,8 @@
 #include "vacuity.hpp"
 
 #include <frontend/rtl/ElaboratedDesign.h>
-#include <frontend/sva/PropertyMonitor.h>
+#include <frontend/sva/LocalVariables.h>
+#include <frontend/sva/Properties.h>
 #include <lowering/LowerDesign.h>
 #include <lowering/output/WriteLocalSpecs.h>
 
@@ -57,7 +58,7 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     auto design = frontend::ElaboratedDesign::elaborate(options);
     auto& system = design.transitionSystem();
 
-    auto set = sva::monitors(system, design.messageHandler());
+    auto set = sva::readProperties(system, design.messageHandler());
     // properties PATTERN (spec 20) selects the assertions to lower; assumptions all stay.
     const auto selected = [&](const std::string& name) {
         if (task.properties.empty()) return true;
@@ -65,14 +66,14 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
             if (pattern_matches(pattern.value, name)) return true;
         return false;
     };
-    set.monitors.erase(std::remove_if(set.monitors.begin(), set.monitors.end(), [&](const auto& m) {
-        return !m.isAssumption && !m.isResetContract && !selected(m.property);
-    }), set.monitors.end());
+    set.properties.erase(std::remove_if(set.properties.begin(), set.properties.end(), [&](const auto& p) {
+        return !p.isAssumption && !p.isResetContract && !selected(p.name);
+    }), set.properties.end());
 
-    // Announce the assertions in source order; those veval cannot encode get a reason.
+    // Announce the assertions in source order; those veval cannot state get a reason.
     std::size_t index = 0;
-    for (const auto& monitor : set.monitors)
-        if (!monitor.isAssumption && !monitor.isResetContract) reporter.send(index++, "pending", monitor.property);
+    for (const auto& property : set.properties)
+        if (!property.isAssumption && !property.isResetContract) reporter.send(index++, "pending", property.name);
     for (const auto& item : set.unsupported) {
         if (item.isAssumption || item.isResetContract || !selected(item.property)) continue;
         reporter.send(index, "pending", item.property);
@@ -83,10 +84,9 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     // be an OR and |-> a property-level "implies". Carry the elaborated
     // implication through the same port/slice substitutions into the product
     // so the local solver can identify its antecedent just as at the top.
-    for (auto& monitor : set.monitors) {
-        if (monitor.isAssumption || monitor.isResetContract || monitor.hasLocalVariables) continue;
-        if (auto sentence = local_implication(monitor.originalProperty))
-            monitor.sourceProperty = std::move(*sentence);
+    for (auto& property : set.properties) {
+        if (property.isAssumption || property.isResetContract || sva::hasLocalVariables(property.sentence)) continue;
+        if (auto sentence = local_implication(property.original)) property.sentence = std::move(*sentence);
     }
 
     const auto lowered = lowering::lowerDesign(design, set, lowering::LoweringConfig{});
@@ -157,8 +157,8 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     }
     // A reset contract that gives a checked instance no initial-state premise
     // leaves its check without the reset.
-    for (const auto& monitor : set.monitors) {
-        if (!monitor.isResetContract) continue;
+    for (const auto& property : set.properties) {
+        if (!property.isResetContract) continue;
         for (const auto& instance : checked) {
             const auto found = lowered.environment.find(instance);
             bool reset = false;
@@ -166,7 +166,7 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
                 for (const auto& premise : found->second.premises)
                     reset = reset || premise.source == environment::Premise::Source::ResetContract;
             if (!reset)
-                reporter.send(0, "missing", instance + '\t' + monitor.property + '\t' +
+                reporter.send(0, "missing", instance + '\t' + property.name + '\t' +
                               "no initial-state reset can be stated here");
         }
     }
@@ -177,8 +177,8 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     if (task.clock) products.clockPort = task.clock->value;
     products.samplingClocks = set.samplingClocks;
     products.outDir = (scratch / "veval").string();
-    for (const auto& monitor : set.monitors)
-        if (!monitor.isResetContract) ++products.boundaryProperties;
+    for (const auto& property : set.properties)
+        if (!property.isResetContract) ++products.boundaryProperties;
     products.environmentFingerprint = lowered.environmentFingerprint;
     products.environmentShown = lowered.environmentShown;
     products.discharge = &lowered.discharge;

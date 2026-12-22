@@ -9,7 +9,7 @@ about and writes one specification per instance. Crisp links it
 
 ```
 sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition relation
-        -> frontend/sva      MonitorSet: one violation monitor per property
+        -> frontend/sva      PropertySet: one SVA sentence per property
         -> lowering/LowerDesign.cpp
              connectivity/   InstanceEdge: what each port is bound to
              Symbolic/       aliases, bit layouts, combinational definitions
@@ -24,10 +24,10 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
 | Place | What it does |
 |---|---|
 | `frontend/rtl/` | Elaborates the design with EBMC and `src/slang-to-ebmc`, see [Reading a design](#reading-a-design). `PortEquations.*` restores the whole-port equations that EBMC splits up. |
-| `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. Clock events, property-local variables, monitors, and determinized safety monitors. |
+| `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. `Properties.*` decides which properties veval can carry; `LocalVariables.*` handles property-local variables and `ClockSampling.*` the clock events. |
 | `lowering/LowerDesign.*` | The steps from an elaborated design to its landings. |
 | `lowering/connectivity/` | Port connections. |
-| `lowering/Symbolic/` | Typed rewriting of expressions and monitors. |
+| `lowering/Symbolic/` | Typed rewriting of expressions and properties. |
 | `lowering/propagation/` | The route search, coverage, round-trip check and placement of a property. |
 | `lowering/environment/` | Reset contracts, tie-offs, clamps, and the dependencies between assumed and asserted copies. |
 | `lowering/output/`, `lowering/reports/` | Module specifications and routes. |
@@ -55,7 +55,10 @@ it again. A property with any other free value gets no landing.
 
 - A landing is a proof obligation or an assumption only if `isExact()` or
   `usableAsAssumption()` says so. Both need the round trip: undoing every hop
-  must give back the source property.
+  must give back the source sentence. veval compares the sentence that it
+  prints, not an automaton of it, so it needs no `ltl2tgba`.
+- An assumption that EBMC cannot encode gets no landing. EBMC would refuse the
+  whole product with it.
 - A partial landing is a weaker constraint. It never proves its source.
 - A reset contract holds in the initial state only. It never becomes an
   always-assumption.

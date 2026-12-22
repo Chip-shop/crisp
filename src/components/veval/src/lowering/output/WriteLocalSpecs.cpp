@@ -1,7 +1,7 @@
 #include "WriteLocalSpecs.h"
 #include "util/files/AtomicOutput.h"
 #include "util/ReadGeneratedSva.h"
-#include "frontend/sva/LocalVariableMonitor.h"
+#include "frontend/sva/LocalVariables.h"
 
 #include "../reports/ExportHierarchyGraph.h"
 
@@ -34,7 +34,6 @@
 #include <regex>
 #include <set>
 #include <sstream>
-#include <unordered_set>
 
 namespace veval {
 namespace lowering {
@@ -464,12 +463,10 @@ bool printsDirectly(const exprt& expr) {
     if (expr.id() == "#veval_sva_locals") return false;
     if (expr.id() == ID_implies) return false;  // no case: dumps the irep
     if (expr.id() == ID_sva_disable_iff) return false;
-    if (expr.id() == ID_or || expr.id() == ID_and || expr.id() == ID_not ||
-        expr.id() == ID_xor || expr.id() == ID_xnor)
-        for (const auto& op : expr.operands())
-            if (temporal(op)) return false;  // `||' over a property
+    const auto id = id2string(expr.id());
+    const bool boolean = id.compare(0, 4, "sva_") != 0 && id.compare(0, 11, "#veval_sva_") != 0;
     for (const auto& op : expr.operands())
-        if (!printsDirectly(op)) return false;
+        if ((boolean && temporal(op)) || !printsDirectly(op)) return false;  // `||' over a property
     return true;
 }
 
@@ -516,20 +513,25 @@ std::optional<std::string> propertyText(const exprt& expr,
         if (!lhs || !rhs) return std::nullopt;
         return "(" + *lhs + ") implies (" + *rhs + ")";
     }
+    if (id == ID_if && printsDirectly(expr.operands()[0])) {
+        auto condition = sub(expr.operands()[0]), yes = sub(expr.operands()[1]), no = sub(expr.operands()[2]);
+        if (!yes || !no) return std::nullopt;
+        return "if (" + *condition + ") (" + *yes + ") else (" + *no + ")";
+    }
     if (id == ID_sva_always) {
         auto piece = sub(to_unary_expr(expr).op());
         if (!piece) return std::nullopt;
         return "always (" + *piece + ")";
     }
-    // disable iff belongs at the property head; its condition is a Boolean expression.
-    if (id == ID_sva_disable_iff && expr.operands().size() == 2) {
+    // The condition of an abort is a Boolean expression.
+    if (id == ID_sva_disable_iff || id == ID_sva_accept_on || id == ID_sva_reject_on ||
+        id == ID_sva_sync_accept_on || id == ID_sva_sync_reject_on) {
         const auto& binary = to_binary_expr(expr);
         if (!printsDirectly(binary.lhs())) return std::nullopt;
-        auto rhs = sub(binary.rhs());
+        auto condition = sub(binary.lhs()), rhs = sub(binary.rhs());
         if (!rhs) return std::nullopt;
-        return "disable iff (" +
-               (ns ? veval::frontend::productExpression(frontend::prepareTypedPrint(binary.lhs()), *ns) : std::string("<boolean>")) +
-               ") (" + *rhs + ")";
+        return (id == ID_sva_disable_iff ? "disable iff" : id2string(id).substr(4)) +
+               " (" + *condition + ") (" + *rhs + ")";
     }
     if (id == ID_sva_s_eventually) {
         auto piece = sub(to_unary_expr(expr).op());
@@ -558,31 +560,7 @@ std::optional<std::string> propertyText(const exprt& expr,
     return std::nullopt;
 }
 
-// Remove only the frontend's implicit sampling always; preserve authored temporal scope.
-exprt productExpression(exprt carried, exprt original) {
-    if (sva::hasLocalVariables(carried)) {
-        if (carried.id() == ID_sva_disable_iff) {
-            auto& body = carried.operands()[1];
-            if (body.id() == ID_sva_always) body = exprt{body.operands()[0]};
-        } else if (carried.id() == ID_sva_always) carried = exprt{carried.operands()[0]};
-        return carried;
-    }
-    if (original.id() == ID_sva_assume && original.operands().size() == 1)
-        original = original.operands()[0];
-    if (original.id() != ID_sva_always || original.operands().size() != 1)
-        return carried;
-    const auto& head = original.operands()[0];
-    if (head.id() != ID_sva_disable_iff || head.operands().size() != 2 ||
-        head.operands()[1].id() == ID_sva_always ||
-        carried.id() != ID_sva_disable_iff || carried.operands().size() != 2)
-        return carried;
-    auto& body = carried.operands()[1];
-    if (body.id() == ID_sva_always && body.operands().size() == 1)
-        body = body.operands()[0];
-    return carried;
-}
-
-// The printable source may still contain atoms unused by the monitor and never bound.
+// A signal can keep its source name, such as one read under two types.
 bool namesOutsideInstance(const PropertyLanding& transport) {
     const auto prefix = transport.edge->instance + ".";
     bool found = false;
@@ -593,7 +571,7 @@ bool namesOutsideInstance(const PropertyLanding& transport) {
             found = true;
         for (const auto& op : e.operands()) walk(op);
     };
-    walk(productExpression(transport.monitor.sourceProperty, transport.monitor.originalProperty));
+    walk(transport.sentence);
     return found;
 }
 
@@ -613,10 +591,8 @@ bool referencesChildInstance(const std::vector<const PropertyLanding*>& carried,
 // Admit only exact landings with a printable expression in the target scope.
 bool tier1(const PropertyLanding& transport) {
     return transport.placed && isExact(transport) && transport.edge->productPortError.empty() &&
-           transport.functionPrintError.empty() && transport.rebasePrintable &&
-           transport.monitor.sourceProperty.is_not_nil() &&
-           !namesOutsideInstance(transport) &&
-           propertyText(transport.monitor.sourceProperty, nullptr).has_value();
+           transport.functionPrintError.empty() && !namesOutsideInstance(transport) &&
+           propertyText(transport.sentence, nullptr).has_value();
 }
 
 struct ProductEntries {
@@ -662,9 +638,7 @@ ProductEntries classifyProductEntries(const std::vector<const PropertyLanding*>&
 // Render in wrapper scope and assign collision-free names to property-local variables.
 exprt printedExpression(const PropertyLanding& transport, const namespacet& ns) {
     static const std::regex localIdentifier("[A-Za-z_][A-Za-z_0-9]*");
-    auto expr = bare(productExpression(transport.monitor.sourceProperty,
-                                      transport.monitor.originalProperty),
-                     transport.edge->instance, ns);
+    auto expr = bare(transport.sentence, transport.edge->instance, ns);
     std::set<std::string> used{"u_dut"};
     for (const auto& port : transport.edge->ports) used.insert(port);
     std::map<irep_idt, std::string> names;
@@ -974,7 +948,7 @@ void writePartialNote(std::ostream& out, const ModuleSpecOptions& options,
     const auto reason = stopReason(row);
     if (!reason.empty()) out << "reason: " << reason << "\n\n";
 
-    // A missing monitor has no attempted round trip; do not report that as a failed check.
+    // A missing sentence has no attempted round trip; do not report that as a failed check.
     if (!row.roundTrips && row.certified)
         out << "Stopped by: substituting sigma back into the transported\n"
                "property does not recover the property it came from. The\n"
@@ -990,26 +964,9 @@ void writePartialNote(std::ostream& out, const ModuleSpecOptions& options,
             out << "  - " << name << "\n";
     }
 
-    if (!row.rebasePrintable) {
-        out << "Stopped by: the complete typed source expression could not be\n"
-               "reconstructed for printing from the fixed carried layout.\n"
-               "No weakened sentence is emitted. The carried runs:\n\n";
-
-        for (const auto& rebase : row.claimedRebases) {
-            out << "  - " << display(rebase.name.get_identifier()) << " -> "
-                << lastComponent(display(rebase.port.get_identifier()))
-                << " in " << rebase.segments.size() << " run(s):";
-            for (const auto& segment : rebase.segments)
-                out << " [" << segment.portLo << " +: " << segment.width
-                    << "] = signal[" << segment.sigLo << " +: "
-                    << segment.width << "]";
-            out << "\n";
-        }
-    }
-
-    if (row.monitor.sourceProperty.is_not_nil() && namesOutsideInstance(row)) {
+    if (row.certified && namesOutsideInstance(row)) {
         out << "Stopped by: the sentence still names a signal outside this\n"
-               "instance (an atom the monitor did not need was never bound).\n";
+               "instance (one of its reads was never bound).\n";
     }
 
     if (!row.edge->productPortError.empty())
@@ -1017,13 +974,9 @@ void writePartialNote(std::ostream& out, const ModuleSpecOptions& options,
     if (!row.functionPrintError.empty())
         out << "Stopped by: " << row.functionPrintError << ".\n";
 
-    // Only a constructed monitor can be missing its printable source form.
-    if (row.monitor.sourceProperty.is_nil() && row.certified)
-        out << "Stopped by: the frontend kept no printable form of this "
-               "property.\n";
-    else if (row.result == LoweringCoverage::Full && row.roundTrips &&
-             row.rebasePrintable && row.edge->productPortError.empty() &&
-             row.functionPrintError.empty() && !namesOutsideInstance(row))
+    if (row.result == LoweringCoverage::Full && row.roundTrips &&
+        row.edge->productPortError.empty() &&
+        row.functionPrintError.empty() && !namesOutsideInstance(row))
         out << "Stopped by: the carried form has no SystemVerilog spelling --\n"
                "the property is normalised to a temporal shape this printer\n"
                "cannot write out. The transport itself carried whole.\n";
@@ -1172,20 +1125,16 @@ void prepareLocalPortTypes(std::vector<InstanceEdge>& edges, const namespacet& n
 
 void prepareProductFunctions(std::vector<PropertyLanding>& transports, const namespacet& ns) {
     for (auto& row : transports) {
-        if (!row.placed || row.monitor.sourceProperty.is_nil() || !tier1(row))
+        if (!row.placed || !tier1(row))
             continue;
-        std::unordered_set<const void*> visited;
-        const auto hasHelper = [&](const exprt& e, const auto& self) -> bool {
-            if (!visited.insert(&e.get_sub()).second) return false;
-            if (e.get_bool("#veval_sva_compact_function")) return true;
-            return std::any_of(e.operands().begin(), e.operands().end(),
-                [&](const exprt& operand) { return self(operand, self); });
-        };
-        if (!hasHelper(row.monitor.sourceProperty, hasHelper)) continue;
         try {
             const auto expression = printedExpression(row, ns);
+            const auto text = propertyText(expression, &ns);
             frontend::prepareFunctionPrint(expression, ns);
             localDeclarationsText(expression, ns);
+            // EBMC's printer dumps the tree of an operator that it does not know.
+            if (!text || text->find('\n') != std::string::npos)
+                row.functionPrintError = "the property has no SystemVerilog spelling";
         } catch (const frontend::FunctionPrintError& error) {
             row.functionPrintError = error.what();
         }
@@ -1236,11 +1185,11 @@ std::string propertyFingerprint(const PropertyLanding& transport,
 
 std::string boundaryPropertyText(const PropertyLanding& transport,
                                  const namespacet& ns) {
-    // Only direct routes carry the original boundary monitor.
+    // Only direct routes carry the original boundary sentence.
     if (transport.routeDepth != 0) return {};
-    if (transport.source.sourceProperty.is_nil()) return {};
+    if (transport.source.is_nil()) return {};
     // Use real names, not the placeholders returned by a shape-only rendering.
-    auto text = propertyText(transport.source.sourceProperty, &ns);
+    auto text = propertyText(transport.source, &ns);
     return text ? *text : std::string();
 }
 
@@ -1488,7 +1437,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
         const auto headerEnd = static_cast<std::size_t>(out.tellp());
         std::map<std::string, std::string> observed;
         for (const auto* row : carried)
-            observations(row->monitor.sourceProperty, edge, ns, observed);
+            observations(row->sentence, edge, ns, observed);
         for (const auto& [id, record] : observed)
             out << "// observation: " << record << "\n";
         if (!clockBasis.empty()) {
@@ -1620,7 +1569,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
         auto ordered = carried;
         for (const auto& copy : copies) ordered.push_back(&copy.landing);
         std::stable_partition(ordered.begin(), ordered.end(), [](const PropertyLanding* row) {
-            return row->isAssumptionHere || row->monitor.isAssumption;
+            return row->isAssumptionHere || row->isAssumption;
         });
         // Include only labels actually emitted after environment-profile filtering.
         std::vector<std::string> emittedAssumptions;
@@ -1630,8 +1579,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
         for (const auto* row : ordered) {
             auto label = lastComponent(row->property);
             while (!usedLabels.insert(label).second) label += "_";
-            const auto& monitor = row->monitor;
-            bool assume = row->isAssumptionHere || monitor.isAssumption;
+            bool assume = row->isAssumptionHere || row->isAssumption;
 
             if (assume && !openedAssumptions) {
                 openedAssumptions = true;
@@ -1707,7 +1655,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
                     out << " " << name;
                 out << "\n";
             }
-            if (row->isAssumptionHere && !monitor.isAssumption)
+            if (row->isAssumptionHere && !row->isAssumption)
                 out << "  // assume, not assert: every signal arrives through "
                        "an input, so this\n"
                     << "  // is the environment the boundary guarantees, not "
@@ -1733,20 +1681,6 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
             else product.assertions.push_back({row->property, label});
             stats.tier1++;
 
-            // Warn direct external-EBMC users when that engine ignores the SVA assumption shape.
-            if (assume && veval::sva::engineDropsAsAssumption(
-                              monitor.sourceProperty))
-                std::cerr
-                    << "WARNING: " << wrapper << ".sv writes `" << label
-                    << "' as an assumption whose SVA shape the vendored ebmc "
-                       "DROPS: k-induction reports it UNSUPPORTED and proves "
-                       "without it, the BDD engine ignores it silently. "
-                       "veval's own verdict on this file did NOT go that "
-                       "route -- it spliced the assumption in as an automaton "
-                       "-- so a direct `ebmc " << wrapper
-                    << ".sv' run can disagree with the `proof:' line above, "
-                       "and where it refutes it may be refuting without the "
-                       "premise. From " << row->property << ".\n";
         }
 
         out << "\nendmodule\n";

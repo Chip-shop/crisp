@@ -4,7 +4,7 @@
 // dependencies. Crisp (src/check/lower.cpp) and veval's tests both call it.
 
 #include "frontend/rtl/ElaboratedDesign.h"
-#include "frontend/sva/PropertyMonitor.h"
+#include "frontend/sva/Properties.h"
 #include "lowering/environment/AssumptionDependencies.h"
 #include "lowering/environment/AssumptionSelection.h"
 #include "lowering/environment/LocalEnvironment.h"
@@ -52,7 +52,7 @@ struct LoweringRefused : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-LoweredDesign lowerDesign(const frontend::ElaboratedDesign&, const sva::MonitorSet&, const LoweringConfig&);
+LoweredDesign lowerDesign(const frontend::ElaboratedDesign&, const sva::PropertySet&, const LoweringConfig&);
 
 } // namespace lowering
 } // namespace veval

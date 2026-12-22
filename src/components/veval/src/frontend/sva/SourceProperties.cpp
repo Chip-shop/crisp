@@ -1,5 +1,5 @@
 #include "SourceProperties.h"
-#include "PropertyMonitor.h"
+#include "Properties.h"
 #include "frontend/rtl/PortEquations.h"
 
 #include <ebmc/transition_system.h>
@@ -48,7 +48,7 @@ struct SourceScan {
     }
 };
 
-// Assertion local variables become symbols that a monitor can declare. EBMC
+// Assertion local variables become symbols that a product can declare. EBMC
 // writes the initializers as match items at the start of the attempt; turn
 // those back into declarations around the body.
 exprt declareLocals(exprt e, std::set<irep_idt>& declared) {

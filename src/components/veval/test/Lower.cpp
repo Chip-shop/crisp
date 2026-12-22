@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
         options.frontend = argv[3];
         if (argc == 6) options.includePaths = {argv[5]};
         auto design = veval::frontend::ElaboratedDesign::elaborate(options);
-        const auto set = veval::sva::monitors(design.transitionSystem(), design.messageHandler());
+        const auto set = veval::sva::readProperties(design.transitionSystem(), design.messageHandler());
         const auto lowered = veval::lowering::lowerDesign(design, set, {});
         for (const auto& row : lowered.transports)
             if (!row.functionPrintError.empty())

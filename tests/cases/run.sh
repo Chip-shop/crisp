@@ -7,7 +7,7 @@ if ! command -v yices-smt2 >/dev/null; then
     echo 'tests/cases/run.sh: yices-smt2 not found in PATH; install yices or add its directory to PATH' >&2
     exit 1
 fi
-# veval and the kind/PDR Büchi conversion need Spot's ltl2tgba.
+# The kind/PDR Büchi conversion needs Spot's ltl2tgba.
 if ! command -v ltl2tgba >/dev/null; then
     echo "tests/cases/run.sh: ltl2tgba not found in PATH; install Spot or add its bin directory to PATH" >&2
     exit 1
@@ -1137,16 +1137,13 @@ has "drivers_top.u_child: no local conclusion (EBMC failed: "
 has "error: cannot mix continuous and procedural assignments to variable 'v'"
 has 'crisp: EBMC failed for drivers_top.u_child:' err
 [[ $(grep -c 'cannot mix continuous and procedural assignments' err) == 1 ]]
-# Without ltl2tgba on PATH, a veval task stops before any check.
+# veval itself needs no ltl2tgba on PATH.
 mkdir -p no-spot
 status=0
-timeout 11 env PATH="$work/no-spot" "$root/build/crisp" "$root/tests/cases/veval.salt" assumed >out 2>err || status=$?
-[[ $status == 2 ]]
-veval_only_line=$(grep -nx 'veval only' "$root/tests/cases/veval.salt" | cut -d: -f1)
-has "crisp: $root/tests/cases/veval.salt:$veval_only_line: [options] veval only: ltl2tgba not found in PATH; install Spot (https://spot.lre.epita.fr/install.html) or add its bin directory to PATH" err
-[[ $(wc -l < err) == 1 ]]
-has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
-# The direct engine also reports its dependency before starting a check.
+timeout 11 env PATH="$work/no-spot" "$root/build/crisp" "$root/tests/cases/veval.salt" assumed_bmc >out 2>err || status=$?
+[[ $status == 0 ]]
+has 'passed in assumed_top.u_child (veval), bmc depth 5'
+# The direct engine reports its dependency before starting a check.
 status=0
 timeout 11 env PATH="$work/no-spot" "$root/build/crisp" "$root/tests/cases/buechi.salt" pdr >out 2>err || status=$?
 [[ $status == 2 ]]
