@@ -9,7 +9,6 @@
 
 #include <util/std_expr.h>
 
-#include <iosfwd>
 #include <map>
 #include <optional>
 #include <string>
@@ -17,6 +16,7 @@
 #include <set>
 #include <vector>
 
+class namespacet;
 class transition_systemt;
 
 namespace veval {
@@ -29,8 +29,6 @@ enum class BindingKind {
     Constant,  // `.p(1'b0)` — the property simplifies
     Computed,  // `.p(a & b)` — no direct binding substitution
 };
-
-std::string toString(BindingKind);
 
 struct PortBinding {
     PortBinding(symbol_exprt _port, exprt _parentExpr, bool _isOutput,
@@ -47,13 +45,6 @@ struct PortBinding {
     // True when the port drives the parent, false when the parent drives it.
     bool isOutput;
     BindingKind kind;
-
-    // The parent-side symbols this binding mentions.
-    std::vector<symbol_exprt> parentSymbols() const;
-
-    // Distinct identifiers in first-occurrence order. Layouts and clock
-    // matching instead need parentSymbols()'s occurrence multiplicity.
-    std::vector<irep_idt> parentSymbolNames() const;
 };
 
 // A whole constant input or a contiguous constant bit range of an input.
@@ -63,13 +54,8 @@ struct ConstantBinding {
     exprt value;
     std::optional<std::pair<std::size_t, std::size_t>> slice; // low bit, width
     exprt subject() const;
-    exprt relation() const;
     std::string localName() const;
 };
-
-// Syntactic constants in a typed connection, after its width/sign conversion.
-// Does not infer facts about signal values or module behaviour.
-std::vector<ConstantBinding> constantBindingParts(const PortBinding&);
 
 struct InstanceEdge {
     // Hierarchical name of the instance, e.g. `top.u_c0`.
@@ -77,7 +63,6 @@ struct InstanceEdge {
     // Enclosing module instance, empty directly below the design top.
     // Escaped dots and generate scopes do not count as module boundaries.
     std::string parentInstance;
-    std::string scope;
     std::size_t depth = 1;
     // Original module name, before per-instance elaboration.
     std::string module;
@@ -89,19 +74,18 @@ struct InstanceEdge {
 
     // Declared port names; bindings may also contain internal assignments.
     std::set<std::string> ports;
-    std::set<std::string> inputs;
 
     // Local-product declarations use these spellings for non-flat port types.
-    using ProductPortType = frontend::VerilogTypeDeclaration;
-    std::map<std::string, ProductPortType> productPortTypes;
+    std::map<std::string, frontend::VerilogTypeDeclaration> productPortTypes;
     std::string productPortError;
 };
 
 // One edge per elaborated module instance below the design top.
 std::vector<InstanceEdge> connectionMap(const transition_systemt&);
 
-void writeJson(const std::vector<InstanceEdge>&, std::ostream&);
-void writeText(const std::vector<InstanceEdge>&, std::ostream&);
+// The constants on this instance's own inputs, after the width and sign
+// conversion of the connection. Only wiring is read, never a value's meaning.
+std::vector<ConstantBinding> constantInputBindings(const InstanceEdge&, const namespacet&);
 
 }  // namespace lowering
 }  // namespace veval

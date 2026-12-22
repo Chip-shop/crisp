@@ -13,7 +13,7 @@
 #include <verilog/sva_expr.h>
 
 #include <algorithm>
-#include <functional>
+#include <set>
 #include <stdexcept>
 
 namespace veval {
@@ -141,14 +141,6 @@ std::vector<symbol_exprt> signals(const exprt& sentence) {
     std::sort(result.begin(), result.end(), [](const symbol_exprt& a, const symbol_exprt& b) {
         return id2string(a.identifier()) < id2string(b.identifier());
     });
-    return result;
-}
-
-std::set<irep_idt> abortSignals(const exprt& sentence) {
-    std::set<irep_idt> result;
-    if (sentence.id() == ID_sva_disable_iff)
-        for (const auto& symbol : signals(to_sva_disable_iff_expr(sentence).condition()))
-            result.insert(symbol.identifier());
     return result;
 }
 

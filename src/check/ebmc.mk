@@ -37,10 +37,9 @@ CRISP_VEVAL_SOURCES := \
 	lowering/LowerDesign.cpp \
 	lowering/Symbolic/BitRewriting.cpp lowering/Symbolic/CombinationalDefinitions.cpp \
 	lowering/Symbolic/PropertySubstitution.cpp lowering/Symbolic/SignalAliases.cpp \
-	lowering/connectivity/ConnectionMap.cpp lowering/environment/AssumptionDependencies.cpp \
-	lowering/environment/CopyPortAssumptions.cpp lowering/environment/LocalEnvironment.cpp \
-	lowering/output/WriteLocalSpecs.cpp lowering/propagation/PropertyLowering.cpp \
-	lowering/reports/ExportHierarchyGraph.cpp \
+	lowering/connectivity/ConnectionMap.cpp lowering/environment/LocalEnvironment.cpp \
+	lowering/output/PrintLanding.cpp lowering/output/WriteLocalSpecs.cpp \
+	lowering/propagation/PropertyLowering.cpp \
 	util/verilog/ExpressionPrinter.cpp util/verilog/ProductExpression.cpp
 CRISP_VEVAL_OBJECTS := $(patsubst %.cpp,$(CRISP_ROOT)/build/veval/%.o,$(CRISP_VEVAL_SOURCES))
 $(CRISP_ROOT)/build/veval/%.o: $(CRISP_VEVAL)/%.cpp $(CRISP_ROOT)/src/check/ebmc.mk

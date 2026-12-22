@@ -20,12 +20,8 @@ namespace lowering {
 // only the single-run case carried almost nothing.
 //
 // A run belongs to ONE signal. A port bound to `{s_1, s_0}' therefore has one
-// run per member, each recorded against the member it carries, and the source
-// signal of every run is on the record -- see PropertyLanding::ClaimedRebase, which
-// is what the certificate exports.
-//
-// Public because a certificate has to state the arithmetic it claims, so an
-// outside checker can redo it rather than believe it.
+// run per member, each recorded against the member it carries. ClaimedRebase
+// keeps the source signal of every run for the round trip.
 struct Segment {
     mp_integer portLo;
     mp_integer sigLo;
@@ -58,7 +54,6 @@ exprt complementOf(const exprt& expression);
 bool rebase(exprt& expression, const irep_idt& source,
             const symbol_exprt& port, const std::vector<Segment>& segments,
             bool wholeSignal, bool* wholeRead = nullptr);
-bool signedWholeRead(const exprt& expression, const irep_idt& source);
 
 using RebasesByPort = std::map<irep_idt, std::vector<const ClaimedRebase*>>;
 bool unrebase(exprt& expression, const RebasesByPort& byPort);

@@ -1,4 +1,3 @@
-#include "util/database/JsonEscape.h"
 #include "ConnectionMap.h"
 
 #include "frontend/rtl/ElaboratedDesign.h"
@@ -9,21 +8,17 @@
 #include <verilog/verilog_bits.h>
 #include <verilog/verilog_types.h>
 #include <util/bitvector_types.h>
-#include <util/format_expr.h>
-#include <util/json_irep.h>
 #include <util/mathematical_types.h>
 #include <util/std_expr.h>
+#include <util/namespace.h>
 #include <util/symbol_table.h>
 
 #include <ebmc/transition_system.h>
 
-#include <cstdio>
 #include <functional>
 #include <algorithm>
 #include <map>
 #include <unordered_set>
-#include <ostream>
-#include <sstream>
 
 namespace veval {
 namespace lowering {
@@ -90,7 +85,6 @@ exprt ConstantBinding::subject() const {
     return extractbits_exprt{port, from_integer(slice->first, integer_typet{}),
                              unsignedbv_typet{slice->second}};
 }
-exprt ConstantBinding::relation() const { return equal_exprt{subject(), value}; }
 std::string ConstantBinding::localName() const {
     auto name=frontend::displayName(id2string(port.get_identifier()));
     name=name.substr(name.find_last_of('.')+1);
@@ -99,8 +93,7 @@ std::string ConstantBinding::localName() const {
     return name;
 }
 
-std::vector<ConstantBinding> constantBindingParts(const PortBinding& binding) {
-    if (binding.isOutput) return {};
+static std::vector<ConstantBinding> constantBindingParts(const PortBinding& binding) {
     // Preserve the original whole-constant expression and printed spelling.
     if (binding.kind == BindingKind::Constant)
         return {{binding.port, binding.parentExpr, {}}};
@@ -125,62 +118,33 @@ std::vector<ConstantBinding> constantBindingParts(const PortBinding& binding) {
     return result;
 }
 
-namespace {
+// Filter to this instance's declared inputs; edges can also contain descendant bindings.
+std::vector<ConstantBinding> constantInputBindings(const InstanceEdge& edge,
+                                                   const namespacet& ns) {
+    std::vector<ConstantBinding> bindings;
+    std::set<irep_idt> seen;
+    const auto prefix = edge.instance + '.';
 
-}  // namespace
+    for (const auto& binding : edge.bindings) {
+        if (binding.isOutput)
+            continue;
 
+        const auto id = binding.port.get_identifier();
+        const auto shown = frontend::displayName(id2string(id));
+        if (shown.compare(0, prefix.size(), prefix) != 0 ||
+            shown.find('.', prefix.size()) != std::string::npos)
+            continue;
+        if (!seen.insert(id).second) continue;
 
-std::string toString(BindingKind kind) {
-    switch (kind) {
-        case BindingKind::Whole:
-            return "whole";
-        case BindingKind::Partial:
-            return "partial";
-        case BindingKind::Constant:
-            return "constant";
-        case BindingKind::Computed:
-            return "computed";
+        const symbolt* symbol = nullptr;
+        if (ns.lookup(id, symbol) || !symbol->is_input) continue;
+        const auto parts = constantBindingParts(binding);
+        bindings.insert(bindings.end(), parts.begin(), parts.end());
     }
-    return "?";
+    return bindings;
 }
 
 namespace {
-
-void collectSymbols(const exprt& expr, const irep_idt& instance,
-                    std::vector<symbol_exprt>& dest) {
-    // Preserve order and multiplicity. Memoize only empty shared subtrees to
-    // avoid expanding internal update chains that contribute no parent names.
-    const auto prefix = id2string(instance) + ".";
-    std::unordered_set<const void*> empty;
-    struct Frame {
-        const exprt* node;
-        std::size_t child, firstSymbol;
-    };
-    std::vector<Frame> pending;
-    const auto enter = [&](const exprt& node) {
-        if (node.id() == ID_symbol) {
-            const auto& symbol = to_symbol_expr(node);
-            const auto& name = id2string(symbol.get_identifier());
-            if (name.compare(0, prefix.size(), prefix) != 0)
-                dest.push_back(symbol);
-        } else if (!node.operands().empty() && !empty.count(&node.read())) {
-            pending.push_back({&node, 0, dest.size()});
-        }
-    };
-    enter(expr);
-    while (!pending.empty()) {
-        auto& frame = pending.back();
-        const auto& operands = frame.node->operands();
-        if (frame.child < operands.size()) {
-            const auto& child = operands[frame.child++];
-            enter(child);
-        } else {
-            if (dest.size() == frame.firstSymbol && frame.node->read().ref_count > 1)
-                empty.insert(&frame.node->read());
-            pending.pop_back();
-        }
-    }
-}
 
 // What does the child port see of the parent's side?
 BindingKind classify(const exprt& expr) {
@@ -211,49 +175,7 @@ void forEachConjunct(const exprt& expr,
     }
 }
 
-std::string asString(const exprt& expr) {
-    std::ostringstream out;
-    out << format(expr);
-    return frontend::displayName(out.str());
-}
-
-using util::jsonEscape;
-
 }  // namespace
-
-std::vector<symbol_exprt> PortBinding::parentSymbols() const {
-    std::vector<symbol_exprt> result;
-    // The instance prefix is the port's name minus its last component.
-    const auto& id = id2string(port.get_identifier());
-    auto dot = id.rfind('.');
-    irep_idt instance =
-        dot == std::string::npos ? irep_idt{} : irep_idt{id.substr(0, dot)};
-    collectSymbols(parentExpr, instance, result);
-    return result;
-}
-
-std::vector<irep_idt> PortBinding::parentSymbolNames() const {
-    const auto& portName = id2string(port.get_identifier());
-    const auto dot = portName.rfind('.');
-    const auto prefix = dot == std::string::npos ? "." : portName.substr(0, dot + 1);
-    std::vector<irep_idt> result;
-    std::unordered_set<irep_idt, irep_id_hash> names;
-    std::unordered_set<const void*> seen;
-    std::vector<const exprt*> pending{&parentExpr};
-    while (!pending.empty()) {
-        const auto& node = *pending.back();
-        pending.pop_back();
-        if (node.id() == ID_symbol) {
-            const auto& id = node.get(ID_identifier);
-            if (id2string(id).compare(0, prefix.size(), prefix) != 0 && names.insert(id).second)
-                result.push_back(id);
-        } else if (!node.operands().empty() && seen.insert(&node.read()).second) {
-            for (auto child = node.operands().rbegin(); child != node.operands().rend(); ++child)
-                pending.push_back(&*child);
-        }
-    }
-    return result;
-}
 
 std::vector<InstanceEdge> connectionMap(
     const transition_systemt& transitionSystem) {
@@ -301,7 +223,6 @@ std::vector<InstanceEdge> connectionMap(
                 const auto name = frontend::displayName(id2string(port.identifier()));
                 const auto local = name.substr(name.rfind('.') + 1);
                 edge.ports.insert(local);
-                if (port.input()) edge.inputs.insert(local);
             }
 
         result.push_back(std::move(edge));
@@ -320,7 +241,6 @@ std::vector<InstanceEdge> connectionMap(
             parent = dot == std::string::npos ? std::string() : parent.substr(0, dot);
         }
         result[index].parentInstance = parent;
-        result[index].scope = scope->second == parent ? std::string() : scope->second;
         if (!parent.empty()) result[index].depth = result[instances.at(parent)].depth + 1;
     }
 
@@ -424,81 +344,6 @@ std::vector<InstanceEdge> connectionMap(
     }
 
     return result;
-}
-
-namespace {
-
-}  // namespace
-
-void writeJson(const std::vector<InstanceEdge>& edges, std::ostream& out) {
-    out << "{\n \"edges\": [\n";
-    for (std::size_t e = 0; e < edges.size(); e++) {
-        const auto& edge = edges[e];
-        out << "  {\n";
-        out << "   \"instance\": \"" << jsonEscape(edge.instance) << "\",\n";
-        out << "   \"module\": \"" << jsonEscape(edge.module) << "\",\n";
-        out << "   \"bindings\": [\n";
-        for (std::size_t b = 0; b < edge.bindings.size(); b++) {
-            const auto& binding = edge.bindings[b];
-            out << "    {\"port\": \""
-                << jsonEscape(frontend::displayName(
-                       id2string(binding.port.get_identifier())))
-                << "\", \"direction\": \"" << (binding.isOutput ? "out" : "in")
-                << "\", \"kind\": \"" << toString(binding.kind)
-                << "\", \"parent_expr\": \""
-                // Computed expressions stay empty, as in the database writer.
-                << (binding.kind == BindingKind::Computed ? std::string{} :
-                    jsonEscape(asString(binding.parentExpr)))
-                << "\", \"parent_symbols\": [";
-            auto symbols = binding.parentSymbols();
-            for (std::size_t s = 0; s < symbols.size(); s++) {
-                if (s != 0) out << ", ";
-                out << "\""
-                    << jsonEscape(frontend::displayName(
-                           id2string(symbols[s].get_identifier())))
-                    << "\"";
-            }
-            out << "]";
-            if (binding.kind != BindingKind::Constant) {
-                const auto facts=constantBindingParts(binding);
-                if (!facts.empty()) {
-                    out << ", \"constant_facts\": [";
-                    for (std::size_t i=0; i<facts.size(); ++i) {
-                        if (i) out << ',';
-                        out << json_irept(false).convert_from_irep(facts[i].relation());
-                    }
-                    out << ']';
-                }
-            }
-            out << "}" << (b + 1 == edge.bindings.size() ? "\n" : ",\n");
-        }
-        out << "   ]\n" << (e + 1 == edges.size() ? "  }\n" : "  },\n");
-    }
-    out << " ]\n}\n";
-}
-
-void writeText(const std::vector<InstanceEdge>& edges, std::ostream& out) {
-    std::size_t totals[4] = {0, 0, 0, 0};
-
-    for (const auto& edge : edges) {
-        out << edge.instance;
-        if (!edge.module.empty()) out << " : " << edge.module;
-        out << '\n';
-
-        for (const auto& binding : edge.bindings) {
-            totals[static_cast<int>(binding.kind)]++;
-            out << "  " << (binding.isOutput ? "out " : "in  ")
-                << frontend::displayName(
-                       id2string(binding.port.get_identifier()))
-                << (binding.isOutput ? "  ->  " : "  <-  ")
-                << asString(binding.parentExpr) << "   ["
-                << toString(binding.kind) << "]\n";
-        }
-        out << '\n';
-    }
-
-    out << "bindings: " << totals[0] << " whole, " << totals[1] << " partial, "
-        << totals[2] << " constant, " << totals[3] << " computed\n";
 }
 
 }  // namespace lowering

@@ -1,7 +1,7 @@
 # veval source guide
 
-veval lowers the SVA properties of a design to the module instances they are
-about and writes one specification per instance. Crisp links it
+veval states the SVA properties of a design at the module instances they are
+about, and writes one specification per instance. Crisp links it
 (`src/check/lower.cpp`, spec 25) and solves the local checks with its own EBMC.
 `src/check/ebmc.mk` lists the sources, and `make test-veval` runs the tests.
 
@@ -14,8 +14,8 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
              connectivity/   InstanceEdge: what each port is bound to
              Symbolic/       aliases, bit layouts, combinational definitions
              propagation/    PropertyLanding: a property in an instance's names
-             environment/    local premises, and which assumptions support them
-        -> lowering/output   <module>_spec.sv
+             environment/    Premise: what the design guarantees to an instance
+        -> lowering/output   <module>_spec.sv and LocalSpecProduct
         -> Crisp's EBMC
 ```
 
@@ -24,22 +24,22 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
 | Place | What it does |
 |---|---|
 | `frontend/rtl/` | Elaborates the design with EBMC and `src/slang-to-ebmc`, see [Reading a design](#reading-a-design). `PortEquations.*` restores the whole-port equations that EBMC splits up. |
-| `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. `Properties.*` decides which properties veval can carry; `LocalVariables.*` handles property-local variables and `ClockSampling.*` the clock events. |
-| `lowering/LowerDesign.*` | The steps from an elaborated design to its landings. |
+| `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. `Properties.*` decides which of them veval can state; `LocalVariables.*` handles property-local variables and `ClockSampling.*` the clock events. |
+| `lowering/LowerDesign.*` | The steps from an elaborated design to its landings and premises. |
 | `lowering/connectivity/` | Port connections. |
-| `lowering/Symbolic/` | Typed rewriting of expressions and properties. |
-| `lowering/propagation/` | The route search, coverage, round-trip check and placement of a property. |
-| `lowering/environment/` | Reset contracts, tie-offs, clamps, and the dependencies between assumed and asserted copies. |
-| `lowering/output/`, `lowering/reports/` | Module specifications and routes. |
+| `lowering/Symbolic/` | Typed rewriting of sentences, and the inverse for the round trip. |
+| `lowering/propagation/` | The search for landings, the round-trip check, and the choice of the landings to check. |
+| `lowering/environment/` | Reset contracts and clamps. |
+| `lowering/output/` | `PrintLanding.*` writes a sentence as SystemVerilog, and `WriteLocalSpecs.*` the file around it. |
 | `lowering/LandingSelection.h` | The order in which Crisp checks the landings of a property. |
-| `util/process/`, `util/files/` | Child processes and digests, also used by Crisp's `run.cpp`; atomic files. |
-| `util/verilog/` | Verilog printing. |
+| `util/process/`, `util/files/` | Child processes and digests, for Crisp's `run.cpp`. |
+| `util/verilog/` | Verilog printing of expressions, types and functions. |
 
 ## Reading a design
 
 `ElaboratedDesign::elaborate()` uses EBMC's own symbol table and transition
-relation. `--frontend` (Crisp: `frontend`) selects `slang`, `slang-strict` or
-`native`.
+relation. `ElaborateOptions::frontend` (Crisp: `frontend`) selects `slang`,
+`slang-strict` or `native`.
 
 With Slang, veval reads the design natively instead if Slang refuses it, finds
 several clocks, or leaves a property unsupported. Only the instances, the port
@@ -53,13 +53,14 @@ it again. A property with any other free value gets no landing.
 
 ## Rules to keep
 
-- A landing is a proof obligation or an assumption only if `isExact()` or
-  `usableAsAssumption()` says so. Both need the round trip: undoing every hop
-  must give back the source sentence. veval compares the sentence that it
-  prints, not an automaton of it, so it needs no `ltl2tgba`.
+- A landing with a `refusal` is never asserted or assumed. Without one, all
+  signals of the property arrived, undoing every step gives back the source
+  sentence, and the sentence has a SystemVerilog text. veval compares the
+  sentence that it prints, not an automaton of it, so it needs no `ltl2tgba`.
 - An assumption that EBMC cannot encode gets no landing. EBMC would refuse the
   whole product with it.
-- A partial landing is a weaker constraint. It never proves its source.
+- An assumption that is missing at a checked instance is reported with the
+  verdict. Leaving it out is sound, but a counterexample may then be false.
 - A reset contract holds in the initial state only. It never becomes an
   always-assumption.
 - An abort guard may be dropped only from an assertion. The copy is stronger,
@@ -68,7 +69,10 @@ it again. A property with any other free value gets no landing.
   observe. It never uses a sibling's logic or the target's own.
 - When several inputs are bound to one parent signal, an assumption gets one
   copy for each input. The copies do not say that the inputs are equal.
-- The deepest landing of each branch is checked first. After a counterexample,
-  Crisp checks the next ancestor. A local
-  verdict is about the checked instance.
+- An assertion follows the only child that has it whole. It stops where several
+  children have it, or where nothing inside drives its signals.
+- The deepest landing is checked first. After a counterexample, Crisp checks
+  the next ancestor. A local verdict is about the checked instance.
+- The `.sv` files are evidence for a reader. Crisp uses the `LocalSpecProduct`
+  that comes with each file and does not parse its comments.
 - CBMC expressions and interned names belong to one thread.

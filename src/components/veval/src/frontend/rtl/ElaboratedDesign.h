@@ -30,7 +30,6 @@ struct ElaborateOptions {
     // ("NAME" or "NAME=VALUE").
     std::vector<std::string> includePaths;
     std::vector<std::string> defines;
-    bool systemVerilog = true;
     // As EBMC's --frontend: "native", "slang" or "slang-strict". Where Slang
     // refuses the design or a property, the native front end reads the design.
     std::string frontend = "slang";
@@ -57,19 +56,9 @@ public:
 
     const transition_systemt& transitionSystem() const;
 
-    // Writable, for a pass that adds to the system -- splicing a monitor in,
-    // above all. Doing so consumes the design: elaborate again for another.
-    transition_systemt& transitionSystem();
-
     // The handler the frontend reported through. Later passes reuse it so
     // that all diagnostics come out the same way.
     message_handlert& messageHandler() const;
-
-    // Identifier of the top module's instance under $root, which is where
-    // its signals actually live: `Verilog::$root.child'. This is the prefix
-    // to build a signal name from, and mistaking top() for it silently
-    // produces names that refer to nothing.
-    std::string topInstance() const;
 
 private:
     struct Impl;

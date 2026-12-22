@@ -203,8 +203,7 @@ ElaboratedDesign ElaboratedDesign::read(const ElaborateOptions& options) {
     auto impl = std::make_unique<Impl>();
     impl->topModule = options.top;
 
-    impl->argvStrings.push_back("veval");
-    if (options.systemVerilog) impl->argvStrings.push_back("--systemverilog");
+    impl->argvStrings = {"veval", "--systemverilog"};
     if (options.allowConstantOobRead) impl->argvStrings.push_back("--allow-constant-oob-read");
     if (options.frontend != "native")
         impl->argvStrings.insert(impl->argvStrings.end(),
@@ -271,17 +270,8 @@ const transition_systemt& ElaboratedDesign::transitionSystem() const {
     return *impl->transitionSystem;
 }
 
-transition_systemt& ElaboratedDesign::transitionSystem() {
-    return *impl->transitionSystem;
-}
-
 message_handlert& ElaboratedDesign::messageHandler() const {
     return *impl->messageHandler;
-}
-
-std::string ElaboratedDesign::topInstance() const {
-    return id2string(impl->transitionSystem->main_symbol->name) + '.' +
-           impl->topModule;
 }
 
 std::string displayName(const std::string& text) {

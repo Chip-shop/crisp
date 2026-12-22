@@ -4,7 +4,6 @@
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/mathematical_types.h>
-#include <trans-word-level/next_symbol.h>
 
 #include <optional>
 
@@ -137,20 +136,6 @@ bool rebase(exprt& expr, const irep_idt& name, const symbol_exprt& port,
     return true;
 }
 
-// Identify an available value whose signing cannot be preserved by the
-// current printer, instead of misreporting that value as missing source bits.
-bool signedWholeRead(const exprt& expr, const irep_idt& name) {
-    if ((expr.id() == ID_extractbits || expr.id() == ID_extractbit) &&
-        expr.operands()[0].id() == ID_symbol &&
-        to_symbol_expr(expr.operands()[0]).get_identifier() == name) return false;
-    if (expr.id() == ID_symbol &&
-        to_symbol_expr(expr).get_identifier() == name)
-        return expr.type().id() == ID_signedbv;
-    for (const auto& op : expr.operands())
-        if (signedWholeRead(op, name)) return true;
-    return false;
-}
-
 // Put back what `rebase' took away: a read of `port' at bit k becomes a read
 // of the signal the run says bit k came from.
 //
@@ -266,8 +251,6 @@ void dropWidthPreservingCasts(exprt& expr) {
     if (width <= 0 || width != bitWidth(op.type())) return;
     if (op.id() == ID_symbol)
         expr = symbol_exprt{to_symbol_expr(op).get_identifier(), expr.type()};
-    else if (op.id() == ID_next_symbol)
-        expr = next_symbol_exprt{to_next_symbol_expr(op).identifier(), expr.type()};
 }
 
 // Push complements into bit selects and cancel double complements:
@@ -319,13 +302,10 @@ void renameAtoms(exprt& expr, const std::map<irep_idt, irep_idt>& rename) {
     if (expr.id() == ID_symbol) {
         const auto it = rename.find(to_symbol_expr(expr).get_identifier());
         if (it != rename.end()) expr = symbol_exprt{it->second, expr.type()};
-    } else if (expr.id() == ID_next_symbol) {
-        const auto it = rename.find(to_next_symbol_expr(expr).identifier());
-        if (it != rename.end()) expr = next_symbol_exprt{it->second, expr.type()};
     }
 }
 
-// Replace each listed port, current or next, by the complement of the parent
+// Replace each listed port by the complement of the parent
 // signal it stood for, keeping the occurrence's type.
 void complementAtoms(exprt& expr, const std::map<irep_idt, irep_idt>& complemented) {
     for (auto& op : expr.operands()) complementAtoms(op, complemented);
@@ -333,10 +313,6 @@ void complementAtoms(exprt& expr, const std::map<irep_idt, irep_idt>& complement
         const auto it = complemented.find(to_symbol_expr(expr).get_identifier());
         if (it != complemented.end())
             expr = complementOf(symbol_exprt{it->second, expr.type()});
-    } else if (expr.id() == ID_next_symbol) {
-        const auto it = complemented.find(to_next_symbol_expr(expr).identifier());
-        if (it != complemented.end())
-            expr = complementOf(next_symbol_exprt{it->second, expr.type()});
     }
 }
 

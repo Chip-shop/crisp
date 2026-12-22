@@ -1,10 +1,7 @@
-// Construct the environment recorded in each generated module specification.
+// What the design itself guarantees to the module of an instance.
 //
-// Reset contracts constrain the initial state only. Constant input connections
-// and recognized combinational clamps supply facts from the parent wiring.
-// Unrecognized logic supplies no inferred assumption; uninitialized state is
-// not silently zeroed. Transported assumptions are included in the environment
-// fingerprint used when reading saved results. This file does not solve checks.
+// A reset contract holds in the initial state only. A combinational clamp in
+// the parent bounds an input. Logic that is not recognized gives no premise.
 
 #ifndef VEVAL_ENVIRONMENT_ENVIRONMENT_H
 #define VEVAL_ENVIRONMENT_ENVIRONMENT_H
@@ -13,7 +10,6 @@
 #include "lowering/propagation/PropertyLowering.h"
 
 #include <map>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,44 +19,24 @@ class transition_systemt;
 namespace veval {
 namespace environment {
 
-// One premise using instance-qualified names, e.g. top.u_c0.port.
 struct Premise {
-    enum class When {
-        Initial,  // conjoined onto init(): true at the initial instant
-        Always,   // conjoined onto invar(): true in every state
+    enum class Source {
+        ResetContract,  // true in the initial state
+        Clamp,          // true in every state
     };
-
-    // Tie-offs are also emitted as sigma_tie_N statements in the product.
-    enum class Source { ResetContract, TieOff, Clamp };
-
-    When when = When::Always;
-    Source source = Source::TieOff;
-    exprt constraint = nil_exprt{};
-    // The constraint as SystemVerilog in module-local names.
+    Source source;
+    // The predicate of a reset contract, in the names of the design.
+    exprt predicate = nil_exprt{};
+    // The premise as SystemVerilog in module-local names.
     std::string expression;
-    // Product comment: the expression and where it comes from.
+    // The expression and where it comes from, for a reader.
     std::string shown;
-    // Stable fingerprint input using full hierarchical names.
-    std::string digestLine;
 };
 
-// Environment facts for one instance.
-struct InstanceEnvironment {
-    std::vector<Premise> premises;
-    // Sorted lines for all premises and transported assumptions. Its fingerprint
-    // invalidates saved verdicts when the environment changes.
-    std::string digest;
-};
-
-// Strip the outer always from a reset contract; reject remaining temporal operators.
-std::optional<exprt> resetContractStatePredicate(const exprt& body);
-
-// Collect resets and assumptions from landings, constants from bindings, and
-// clamps from the parent invariant. Keyed by instance path.
-std::map<std::string, InstanceEnvironment> environment(
-    const std::vector<lowering::PropertyLanding>& transports,
-    const std::vector<lowering::InstanceEdge>& edges,
-    const transition_systemt& system, const namespacet& ns);
+// The premises by instance path.
+std::map<std::string, std::vector<Premise>> premises(const std::vector<lowering::PropertyLanding>&,
+                                                     const std::vector<lowering::InstanceEdge>&,
+                                                     const transition_systemt&, const namespacet&);
 
 }  // namespace environment
 }  // namespace veval
