@@ -74,7 +74,6 @@ clean:
 
 build/main.o build/check/run.o: build/version.h
 build/main.o build/check/run.o: CPPFLAGS += -Ibuild
-build/check/run.o: CPPFLAGS += -I$(VEVAL)/src
 build/%.o: src/%.cpp Makefile
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++17 -Wall -Wextra -Wpedantic -MMD -MP -Isrc -c $< -o $@
