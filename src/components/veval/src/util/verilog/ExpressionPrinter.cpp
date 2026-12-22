@@ -20,7 +20,8 @@
 
 namespace veval {
 namespace frontend {
-std::optional<StaticArrayElement> staticArrayElement(const exprt& expression) {
+// The declared index of a constant, in-bounds unpacked-array element.
+static std::optional<mp_integer> staticArrayElement(const exprt& expression) {
     if (expression.id() != ID_index || expression.operands().size() != 2 ||
         expression.operands()[0].type().id() != ID_array) return {};
     const auto& array = to_verilog_array_type(expression.operands()[0].type());
@@ -37,11 +38,8 @@ std::optional<StaticArrayElement> staticArrayElement(const exprt& expression) {
     const auto folded = simplify_expr(expression.operands()[1], ns);
     auto index = numeric_cast<mp_integer>(folded);
     if (!index || *index < 0 || *index >= array.size_int()) return {};
-    StaticArrayElement result{*index, 0, array.offset(), array.size_int(), array.increasing()};
     // Compute in unbounded integers: size 8 cannot fit a three-bit index type.
-    result.declaredIndex = result.increasing ? result.offset + *index
-        : result.offset + result.size - 1 - *index;
-    return result;
+    return array.increasing() ? array.offset() + *index : array.offset() + array.size_int() - 1 - *index;
 }
 
 exprt prepareTypedPrint(exprt expression) {
@@ -94,7 +92,7 @@ exprt prepareTypedPrint(exprt expression) {
     }
     if (element) {
         return verilog_bit_select_exprt{expression.operands()[0],
-            from_integer(element->declaredIndex, integer_typet{}), expression.type()};
+            from_integer(*element, integer_typet{}), expression.type()};
     }
     if (declaredIndex) {
         return verilog_bit_select_exprt{expression.operands()[0],
@@ -200,7 +198,7 @@ std::optional<VerilogTypeDeclaration> VerilogTypePrinter::spelling(const typet& 
             if (found != aggregateTypedefs.end()) candidates = &found->second;
         }
         if (!candidates) return {};
-        std::map<std::string, const symbolt*> accessible;
+        std::set<std::string> accessible;
         for (const auto* symbol : *candidates) {
             const auto full = typeScope(id2string(symbol->name));
             const auto separator = full.find("::");
@@ -210,19 +208,10 @@ std::optional<VerilogTypeDeclaration> VerilogTypePrinter::spelling(const typet& 
             if (type->get(ID_C_verilog_type) != ID_verilog_enum &&
                 !sameDeclaration(*type, symbol->type))
                 continue;
-            accessible.emplace(full, symbol);
+            accessible.insert(full);
         }
         if (accessible.empty()) return {};
-        const auto& [full, symbol] = *accessible.begin();
-        result.scope = full.substr(0, full.find("::"));
-        result.name = id2string(symbol->base_name);
-        // Slang adds no symbol for a package. The file stays empty then.
-        const symbolt* declared = symbol;
-        if (result.scope == "$unit" || !ns.lookup(verilog_package_identifier(result.scope), declared)) {
-            if (declared->location.get_file().empty()) return {};
-            result.declarationFile = id2string(declared->location.get_file());
-        }
-        result.prefix = full + packed;
+        result.prefix = *accessible.begin() + packed;
         return result;
     }
 
@@ -257,16 +246,14 @@ FunctionPrint prepareFunctionPrint(exprt expression, const namespacet& ns) {
     FunctionPrint out;
     VerilogTypePrinter types(ns);
     auto type = [&](const typet& t) -> VerilogTypeDeclaration {
-        if (t.id() == ID_bool) return {"logic", {}, {}, {}, {}};
+        if (t.id() == ID_bool) return {"logic", {}};
         if (can_cast_type<bitvector_typet>(t))
             return {std::string("logic ") + (t.id() == ID_signedbv ? "signed " : "") +
-                "[" + std::to_string(to_bitvector_type(t).get_width() - 1) + ":0]",
-                {}, {}, {}, {}};
+                "[" + std::to_string(to_bitvector_type(t).get_width() - 1) + ":0]", {}};
         auto declaration = types.spelling(t);
         if (!declaration)
             throw FunctionPrintError("a pure function value has no usable SystemVerilog type declaration (" +
                                      id2string(t.id()) + ")");
-        if (!declaration->name.empty()) out.prerequisites.push_back(*declaration);
         return *declaration;
     };
     using Parameters = std::vector<std::pair<std::string, VerilogTypeDeclaration>>;

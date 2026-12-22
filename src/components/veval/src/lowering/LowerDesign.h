@@ -1,18 +1,13 @@
 #pragma once
-// The lowering from an elaborated design to the inputs of writeModuleSpecs:
-// connectivity, property lowering, the local environment and the assumption
-// dependencies. Crisp (src/check/lower.cpp) and veval's tests both call it.
+// The lowering from an elaborated design to the inputs of writeModuleSpecs.
+// Crisp (src/check/lower.cpp) and veval's tests both call it.
 
 #include "frontend/rtl/ElaboratedDesign.h"
 #include "frontend/sva/Properties.h"
-#include "lowering/environment/AssumptionDependencies.h"
-#include "lowering/environment/AssumptionSelection.h"
 #include "lowering/environment/LocalEnvironment.h"
 #include "lowering/propagation/PropertyLowering.h"
 
-#include <functional>
 #include <map>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -20,39 +15,19 @@ namespace veval {
 namespace lowering {
 
 struct LoweredDesign {
+    // The landings point into the edges: move a LoweredDesign, do not copy it.
     std::vector<InstanceEdge> edges;
     std::map<irep_idt, irep_idt> aliases;
-    std::vector<PropertyLanding> transports;
-    std::vector<StoppedAbove> stoppedAbove;
-    std::map<std::string, environment::InstanceEnvironment> environment;
-    // Per-instance environment fingerprints and the premises a product shows.
-    std::map<std::string, std::string> environmentFingerprint;
-    std::map<std::string, std::vector<std::string>> environmentShown;
-    // Saved proof annotations, with the premise tiers of this run.
-    std::map<std::string, ProofLine> verdicts;
-    AssumptionDependencyReport discharge;
+    std::vector<PropertyLanding> landings;
+    // What the design guarantees at an instance.
+    std::map<std::string, std::vector<environment::Premise>> premises;
+
+    LoweredDesign() = default;
+    LoweredDesign(LoweredDesign&&) = default;
+    LoweredDesign& operator=(LoweredDesign&&) = default;
 };
 
-// The settings of a lowering, given in memory.
-struct LoweringConfig {
-    // single-path, split or root (see singlePathPlacement).
-    std::string placement = "single-path";
-    // Skip attribution, which explains failures but does not change the result.
-    bool blind = false;
-    // Which transported assumptions products state.
-    EnvironmentProfile profile;
-    // Called once the landings are known, before the environment is built.
-    std::function<void(const LoweredDesign&)> lowered;
-    // Saved proof annotations to keep; called once the environment is built.
-    std::function<std::map<std::string, ProofLine>()> savedVerdicts;
-};
-
-// A placement the design does not allow; the message says why.
-struct LoweringRefused : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-LoweredDesign lowerDesign(const frontend::ElaboratedDesign&, const sva::PropertySet&, const LoweringConfig&);
+LoweredDesign lowerDesign(const frontend::ElaboratedDesign&, const sva::PropertySet&);
 
 } // namespace lowering
 } // namespace veval

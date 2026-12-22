@@ -9,7 +9,6 @@
 
 #include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -74,9 +73,6 @@ PropertySet readProperties(const transition_systemt&, message_handlert&);
 // The design signals of a sentence in a stable order. These, and only these,
 // are what lowering substitutes.
 std::vector<symbol_exprt> signals(const exprt& sentence);
-
-// The signals of the `disable iff' condition of a sentence.
-std::set<irep_idt> abortSignals(const exprt& sentence);
 
 // The sentence without its `disable iff', which is stronger; nothing if it has none.
 std::optional<exprt> withoutAbort(const exprt& sentence);

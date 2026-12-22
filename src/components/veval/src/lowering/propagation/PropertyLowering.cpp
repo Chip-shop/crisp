@@ -1,240 +1,25 @@
-#include "util/database/JsonEscape.h"
 #include "PropertyLowering.h"
-#include "lowering/Symbolic/PropertySubstitution.h"
-#include "lowering/environment/CopyPortAssumptions.h"
-#include "frontend/sva/LocalVariables.h"
-
 
 #include "frontend/rtl/ElaboratedDesign.h"
-
-#include <cstdint>
-#include <ebmc/transition_system.h>
+#include "frontend/sva/LocalVariables.h"
+#include "lowering/Symbolic/PropertySubstitution.h"
 
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/format_expr.h>
-#include <util/mathematical_types.h>
 #include <util/std_expr.h>
 
 #include <algorithm>
 #include <array>
 #include <functional>
 #include <optional>
-#include <numeric>
-
-#include <trans-word-level/next_symbol.h>
-#include <verilog/sva_expr.h>
-#include <map>
-#include <iostream>
-#include <ostream>
-#include <sstream>
 #include <set>
-#include <string_view>
-#include <unordered_set>
-#include <unordered_map>
+#include <sstream>
 
 namespace veval {
 namespace lowering {
 
 using symbolic::bitWidth;
-using symbolic::complementOf;
-using symbolic::rebase;
-using symbolic::signedWholeRead;
-using symbolic::simplifyComplements;
-using symbolic::sameSentence;
-using symbolic::usesComplement;
-using symbolic::undoHop;
-
-// Highest-precedence refusal first. Keep ComputedComb last so it cannot
-// mask a more specific failed binding or timing condition.
-const ReasonCode PRECEDENCE[] = {
-    ReasonCode::BlackboxInterface,
-    ReasonCode::DisableIffIncompatible,
-    ReasonCode::Constant,
-    ReasonCode::NoSameCycleWitness,
-    ReasonCode::Registered,
-    ReasonCode::CrossClock,
-    ReasonCode::DynamicSelect,
-    ReasonCode::MultiSignalAggregate,
-    ReasonCode::WidthType,
-    ReasonCode::ReadOutsideSlice,
-    ReasonCode::ComputedComb,
-};
-
-std::size_t sequentialHops = maxSequentialHops;
-
-std::string toString(ReasonCode code) {
-    switch (code) {
-        case ReasonCode::BlackboxInterface:
-            return "BLACKBOX-INTERFACE";
-        case ReasonCode::DisableIffIncompatible:
-            return "DISABLE-IFF-INCOMPATIBLE";
-        case ReasonCode::Constant:
-            return "CONSTANT";
-        case ReasonCode::NoSameCycleWitness:
-            return "NO-SAME-CYCLE-WITNESS";
-        case ReasonCode::Registered:
-            return "REGISTERED";
-        case ReasonCode::CrossClock:
-            return "CROSS-CLOCK";
-        case ReasonCode::DynamicSelect:
-            return "DYNAMIC-SELECT";
-        case ReasonCode::MultiSignalAggregate:
-            return "MULTI-SIGNAL-AGGREGATE";
-        case ReasonCode::WidthType:
-            return "WIDTH-TYPE";
-        case ReasonCode::ReadOutsideSlice:
-            // Renders under WIDTH-TYPE until the closed-set extension is
-            // adjudicated; see the note in 讨论.md, 2026-08-01.
-            return "WIDTH-TYPE/read-outside";
-        case ReasonCode::ComputedComb:
-            return "COMPUTED-COMB";
-    }
-    return "?";
-}
-
-// Derive diagnostics from recorded binding, timing and role facts.
-std::vector<ReasonCode> SignalFate::reasons() const {
-    // A landing has no failed premise. Nothing about the target -- a
-    // blackboxed module, a guard that is also read elsewhere -- turns a
-    // carried observation into a refused one.
-    if (reached) return {};
-
-    std::vector<ReasonCode> codes;
-
-    // Blackbox internals and missing abort guards are special cases of no binding.
-    // When a binding exists, report its own failure instead.
-    if (edge.kind == EdgeFact::Kind::None) {
-        if (edge.blackboxTarget)
-            codes.push_back(ReasonCode::BlackboxInterface);
-        if (role == RoleFact::AbortAtom)
-            codes.push_back(ReasonCode::DisableIffIncompatible);
-    }
-    if (edge.tiedOff) codes.push_back(ReasonCode::Constant);
-
-    // The base code is the ABSENCE of same-cycle evidence, and the upgrade
-    // stands alongside it rather than replacing it: the observation still has
-    // no same-cycle witness, and that is what forbids the transport.
-    if (fall == FallFact::Registered) {
-        codes.push_back(ReasonCode::Registered);
-        codes.push_back(ReasonCode::NoSameCycleWitness);
-    } else if (fall == FallFact::CrossClock) {
-        codes.push_back(ReasonCode::CrossClock);
-        codes.push_back(ReasonCode::NoSameCycleWitness);
-    }
-
-    if (edge.parentComputes) codes.push_back(ReasonCode::ComputedComb);
-
-    if (edge.kind == EdgeFact::Kind::SliceOutside)
-        codes.push_back(ReasonCode::ReadOutsideSlice);
-
-    if (edge.kind == EdgeFact::Kind::SliceRefused) {
-        // Classified Partial with no recorded shape at all: the binding kind
-        // is the only thing known about it.
-        if (edge.shapeCodes.empty())
-            codes.push_back(ReasonCode::ComputedComb);
-        else
-            for (auto shape : edge.shapeCodes) codes.push_back(shape);
-    }
-
-    return codes;
-}
-
-std::vector<std::string> SignalFate::path() const {
-    std::vector<std::string> tags;
-
-    switch (edge.kind) {
-        case EdgeFact::Kind::AlreadyLocal:
-            // Neither a refusal nor a mapping, and no branch routed it.
-            return tags;
-        case EdgeFact::Kind::Whole:
-            tags.push_back("whole");
-            if (edge.retyped) tags.push_back("typecast");
-            if (edge.complemented) tags.push_back("complement");
-            return tags;
-        case EdgeFact::Kind::SliceCarried:
-        case EdgeFact::Kind::SliceOutside:
-            tags.push_back("partial");
-            tags.push_back("slice-runs");
-            if (edge.kind == EdgeFact::Kind::SliceOutside)
-                tags.push_back("read-outside");
-            return tags;
-        case EdgeFact::Kind::SliceRefused:
-            // No runs were recorded -- that is what makes it Refused rather
-            // than Outside -- so there is no `slice-runs' step to report.
-            tags.push_back("partial");
-            tags.push_back("shape-refused");
-            return tags;
-        case EdgeFact::Kind::None:
-            break;
-    }
-
-    // Sigma had nothing, so attribution ran. Its branches, in the order it
-    // takes them.
-    if (edge.blackboxTarget) tags.push_back("blackbox");
-    if (role == RoleFact::AbortAtom) tags.push_back("abort-atom");
-    if (edge.tiedOff) tags.push_back("constant");
-    if (fall == FallFact::Registered) tags.push_back("seq-registered");
-    if (fall == FallFact::CrossClock) tags.push_back("seq-crossclock");
-    if (edge.parentComputes) tags.push_back("computed");
-    if (reasons().empty()) tags.push_back("no-relation");
-
-    return tags;
-}
-
-ReasonCode primaryReason(const std::vector<ReasonCode>& reasons) {
-    for (auto candidate : PRECEDENCE)
-        if (std::find(reasons.begin(), reasons.end(), candidate) != reasons.end())
-            return candidate;
-    return ReasonCode::ComputedComb;
-}
-
-std::string toString(LoweringCoverage result) {
-    switch (result) {
-        case LoweringCoverage::Full:
-            return "full";
-        case LoweringCoverage::Partial:
-            return "partial";
-        case LoweringCoverage::Blocked:
-            return "blocked";
-    }
-    return "?";
-}
-
-// A partial landing still carries a sound weaker constraint; a blocked one carries nothing.
-static bool translated(const PropertyLanding& row) {
-    return row.result != LoweringCoverage::Blocked && row.certified && row.roundTrips;
-}
-
-bool isExact(const PropertyLanding& row) {
-    return translated(row) && row.result == LoweringCoverage::Full;
-}
-
-bool usableAsAssumption(const PropertyLanding& row) {
-    // A reset contract holds only initially, so it must never become an always-assumption.
-    return row.placed && translated(row) && !row.isResetContract && !row.abortDropped &&
-           !row.hasLocalVariables && (row.isAssumption || row.isAssumptionHere);
-}
-
-AssumeGrade assumeGrade(const PropertyLanding& row) {
-    if (row.abortDropped || row.hasLocalVariables || !translated(row))
-        return AssumeGrade::Refused;
-    return isExact(row) ? AssumeGrade::ClaimedSyntactic : AssumeGrade::SoundAsConstraint;
-}
-
-std::string toString(AssumeGrade grade) {
-    switch (grade) {
-        case AssumeGrade::ClaimedSyntactic:
-            return "claimed-syntactic";
-        case AssumeGrade::SoundAsConstraint:
-            return "sound-as-constraint";
-        case AssumeGrade::Refused:
-            return "refused";
-    }
-    return "?";
-}
-
-const char* const kNoPortBinding = "no-port-binding";
 
 namespace {
 
@@ -242,7 +27,10 @@ std::string display(const irep_idt& identifier) {
     return frontend::displayName(id2string(identifier));
 }
 
-using util::jsonEscape;
+bool inside(const std::string& name, const std::string& instance) {
+    return name.size() > instance.size() && name[instance.size()] == '.' &&
+           name.compare(0, instance.size(), instance) == 0;
+}
 
 // One invertible run: port[portLo +: width] == signal[sigLo +: width].
 // A concatenation can contribute several runs; rewriting must cover every read.
@@ -255,36 +43,15 @@ struct Slice {
     bool wholeSignal = false;
 };
 
-struct Inverse {
-    // parent signal -> the child port that equals it
-    std::map<irep_idt, exprt> whole;
-    // Parent signal -> port holding its same-type bitwise complement.
-    std::map<irep_idt, exprt> complemented;
-    // the ports the child DRIVES, by identifier
-    std::set<irep_idt> driven;
-    // Classify direction over the entire alias class, not the chosen port.
-    // A net wired to both input and output is driven by the child.
-    std::set<irep_idt> drivenKeys;
-    // parent signal -> the runs of it a child port carries
+// The ports of an instance by the parent signal that they carry.
+struct PortIndex {
+    std::map<irep_idt, symbol_exprt> whole;
+    std::map<irep_idt, symbol_exprt> complemented;  // port == ~signal
     std::map<irep_idt, std::vector<Slice>> slices;
-    // parent signal -> how it reaches the child, when not whole
-    std::map<irep_idt, BindingKind> partial;
-    // parent signal -> the port it feeds through parent-side computation
-    std::map<irep_idt, std::string> computed;
-    // Sorted union of the three binding maps consulted by attribution.
-    // Built once per edge, so a small target need not scan a whole-design
-    // sequential-reach set for every observation of every property.
-    std::vector<irep_idt> sequentialKeys;
-    // parent signal -> which side-conditions its refused Partial bindings
-    // violate. Populated only for bindings asSlice turned down.
-    std::map<irep_idt, std::vector<ReasonCode>> partialShapes;
-    // Parent signal -> offending concatenation member, when there are at least two.
-    std::map<irep_idt, std::string> partialWitness;
-    // Parent signals whose only route into this child is a port tied to a
-    // literal. Recorded so the refusal can name CONSTANT rather than fall to
-    // the "nothing to do with this instance" default -- a tied-off port is a
-    // fact about the design worth reporting, not an absence.
-    std::set<irep_idt> constants;
+    // The ports and signals that the instance drives.
+    std::set<irep_idt> driven;
+
+    bool carries(const irep_idt& signal) const { return whole.count(signal) || slices.count(signal); }
 };
 
 // Record a == ~b in both directions. Require a bare signal of the same type
@@ -307,65 +74,6 @@ Complements collectComplements(const std::vector<InstanceEdge>& edges) {
     return result;
 }
 
-// List every failed slice-binding side condition. This only explains a refusal;
-// it does not admit a binding or choose just the first failure.
-std::vector<ReasonCode> whySliceRefused(const PortBinding& binding) {
-    std::vector<ReasonCode> reasons;
-    bool dynamicIndex = false, secondSignal = false, notASelect = false;
-    irep_idt seen;
-
-    std::function<void(const exprt&)> look = [&](const exprt& expr) {
-        const exprt* e = &expr;
-        while (e->id() == ID_typecast) e = &to_typecast_expr(*e).op();
-
-        const exprt* src = nullptr;
-        if (e->id() == ID_extractbits) {
-            const auto& extract = to_extractbits_expr(*e);
-            if (!numeric_cast<mp_integer>(extract.index()).has_value())
-                dynamicIndex = true;
-            src = &extract.src();
-        } else if (e->id() == ID_extractbit) {
-            const auto& extract = to_extractbit_expr(*e);
-            if (!numeric_cast<mp_integer>(extract.index()).has_value())
-                dynamicIndex = true;
-            src = &extract.src();
-        } else if (e->id() == ID_symbol) {
-            src = e;
-        } else if (e->is_constant()) {
-            // Constant fill inside a concatenation: the port is not a view of
-            // one signal, it is a signal padded out.
-            secondSignal = true;
-            return;
-        } else {
-            notASelect = true;
-            return;
-        }
-
-        if (src->id() != ID_symbol) {
-            notASelect = true;
-            return;
-        }
-        auto name = to_symbol_expr(*src).get_identifier();
-        if (seen.empty())
-            seen = name;
-        else if (seen != name)
-            secondSignal = true;
-    };
-
-    const exprt* top = &binding.parentExpr;
-    while (top->id() == ID_typecast) top = &to_typecast_expr(*top).op();
-    if (top->id() == ID_concatenation)
-        for (const auto& op : top->operands()) look(op);
-    else
-        look(*top);
-
-    if (dynamicIndex) reasons.push_back(ReasonCode::DynamicSelect);
-    if (secondSignal) reasons.push_back(ReasonCode::MultiSignalAggregate);
-    if (notASelect) reasons.push_back(ReasonCode::ComputedComb);
-    if (reasons.empty()) reasons.push_back(ReasonCode::WidthType);
-    return reasons;
-}
-
 bool transparentBitCast(const exprt& expression) {
     if (expression.id() != ID_typecast) return true;
     const auto& op = to_typecast_expr(expression).op();
@@ -383,20 +91,6 @@ bool concatSymbolPackingCast(const exprt& expression, bool concatMember) {
     return expression.type().id() == ID_unsignedbv && op.id() == ID_symbol &&
            op.type().id() == ID_signedbv && bitWidth(op.type()) > 0 &&
            bitWidth(expression.type()) == bitWidth(op.type());
-}
-
-const exprt* unsupportedLayoutCast(const exprt& expression,
-                                  bool concatMember = false) {
-    if (!transparentBitCast(expression) &&
-        !concatSymbolPackingCast(expression, concatMember)) return &expression;
-    // Casts in index/compute operands are not fixed-layout members. Leave
-    // those unsupported shapes to the existing shape classifier.
-    if (expression.id() != ID_typecast && expression.id() != ID_concatenation)
-        return nullptr;
-    for (const auto& op : expression.operands())
-        if (const auto* found = unsupportedLayoutCast(
-                op, expression.id() == ID_concatenation)) return found;
-    return nullptr;
 }
 
 // A concat is unsigned in SV, even when it explicitly repeats a sign bit.
@@ -489,1049 +183,14 @@ std::vector<std::pair<irep_idt, Slice>> fixedMemberLayout(
     return result;
 }
 
-// The printed form of an expression, in the names a reader of the RTL uses.
-std::string shown(const exprt& expr) {
-    std::ostringstream out;
-    out << format(expr);
-    return frontend::displayName(out.str());
+// By name only, to tell whether a property arrived with more than its clock.
+bool clockOrReset(const std::string& shown) {
+    static const std::set<std::string> names{"clk", "clock", "clk_i", "rst", "reset", "rst_n", "rst_ni", "resetn", "rstn"};
+    return names.count(shown.substr(shown.rfind('.') + 1)) != 0;
 }
 
-// Describe the first unsupported concatenation member, including its port bits.
-// Return empty for non-concatenations or concatenations of whole signals.
-std::string blockingMember(const PortBinding& binding) {
-    const exprt* top = &binding.parentExpr;
-    while (top->id() == ID_typecast) top = &to_typecast_expr(*top).op();
-    if (top->id() != ID_concatenation || top->operands().size() < 2) return {};
-
-    std::map<irep_idt, std::size_t> seen;
-    mp_integer portLo = 0;
-    std::size_t position = 0;
-
-    for (auto it = top->operands().rbegin(); it != top->operands().rend();
-         ++it, ++position) {
-        const auto occupies = bitWidth(it->type());
-
-        const exprt* member = &*it;
-        while (member->id() == ID_typecast)
-            member = &to_typecast_expr(*member).op();
-
-        std::string what;
-        if (member->is_constant()) {
-            what = "a constant pad";
-        } else if (member->id() == ID_extractbits ||
-                   member->id() == ID_extractbit) {
-            const auto& source = member->operands()[0];
-            const bool dynamic =
-                !numeric_cast<mp_integer>(member->operands()[1]).has_value();
-            what = dynamic ? "a dynamically indexed select of `" +
-                                 shown(source) + "'"
-                           : "a slice of `" + shown(source) + "'";
-        } else if (member->id() != ID_symbol) {
-            what = "a term the parent computes";
-        } else {
-            const auto& symbol = to_symbol_expr(*member);
-            const auto width = bitWidth(symbol.type());
-            auto repeat = seen.find(symbol.get_identifier());
-            if (repeat != seen.end())
-                what = "a second copy of `" + shown(symbol) +
-                       "', already carried by member " +
-                       std::to_string(repeat->second);
-            else if (width == 0)
-                what = "a member whose width the frontend does not state";
-            else if (occupies != width)
-                what = "an implicit width change of `" + shown(symbol) + "'";
-            else
-                seen.emplace(symbol.get_identifier(), position);
-        }
-
-        if (!what.empty()) {
-            std::ostringstream out;
-            out << "member " << position << " of the concatenation, `"
-                << shown(*it) << "'";
-            if (occupies > 0)
-                out << ", at port bits [" << (portLo + occupies - 1) << ":"
-                    << portLo << "]";
-            out << ", is " << what
-                << "; this member has no supported fixed bit layout";
-            return out.str();
-        }
-
-        if (occupies == 0) return {};  // no bit arithmetic past an unknown width
-        portLo += occupies;
-    }
-
-    return {};
-}
-
-}  // namespace
-
-// Clock domains come from port bindings: trans() uses one global step.
-// Clock-port names are "clock" or begin with "clk"; unlike globalClockOrReset,
-// this convention includes domain-specific clocks and excludes reset names.
-std::map<std::string, std::string> clockNets(
-    const std::vector<InstanceEdge>& edges,
-    const std::map<irep_idt, irep_idt>& aliases) {
-    std::map<std::string, std::string> clocks;
-    for (const auto& edge : edges)
-        for (const auto& binding : edge.bindings) {
-            if (binding.isOutput) continue;
-            auto port = display(binding.port.get_identifier());
-            auto dot = port.rfind('.');
-            auto base = dot == std::string::npos ? port : port.substr(dot + 1);
-            if (base != "clk" && base != "clock" && base != "clk_i" &&
-                base.compare(0, 3, "clk") != 0)
-                continue;
-            auto symbols = binding.parentSymbols();
-            if (symbols.size() != 1) continue;
-
-            // Use the alias representative so renames across hierarchy levels do not
-            // look like clock-domain crossings. Record only whole-signal clock bindings.
-            auto identifier = symbols.front().get_identifier();
-            auto alias = aliases.find(identifier);
-            clocks[edge.instance] =
-                display(alias == aliases.end() ? identifier : alias->second);
-        }
-    return clocks;
-}
-
-namespace {
-
-// These analyses collect sets of names, so a shared expression contributes
-// once regardless of how many paths reach it. Keep the visited set local to
-// one root: a second assignment must still get its own complete dependency
-// set. An explicit stack also handles long shared array-update chains.
-template <typename Visit>
-void visitOperandDagUntil(const exprt& root, Visit visit) {
-    std::unordered_set<const void*> seen;
-    std::vector<const exprt*> pending{&root};
-    while (!pending.empty()) {
-        const auto& node = *pending.back();
-        pending.pop_back();
-        if (!seen.insert(&node.read()).second) continue;
-        if (visit(node)) return;
-        for (auto op = node.operands().rbegin(); op != node.operands().rend(); ++op)
-            pending.push_back(&*op);
-    }
-}
-
-// Successive array updates share a growing RHS prefix across assignments.
-// A per-root visited set alone still scans that prefix for every assignment.
-// Remember small complete name sets for shared interior nodes as well as
-// roots. Bounds only control cache admission, never the answer.
-class OperandSymbols {
-    static constexpr std::size_t maxEntries = 65536;
-    static constexpr std::size_t maxNames = 16;
-    struct CachedNames {
-        const void* key = nullptr;
-        std::vector<irep_idt> names;
-    };
-    std::vector<CachedNames> cache;
-    CachedNames& slot(const void* key) {
-        auto hash = std::hash<const void*>{}(key);
-        hash ^= hash >> 17;
-        hash *= std::size_t{0xed5ad4bbU};
-        hash ^= hash >> 11;
-        return cache[hash & (maxEntries - 1)];
-    }
-public:
-    std::vector<irep_idt> collect(const exprt& root) {
-        if (cache.empty()) cache.resize(maxEntries);
-        std::vector<irep_idt> names;
-        std::unordered_set<const void*> seen;
-        struct Frame {
-            const exprt* node;
-            std::size_t child, firstName;
-            bool complete;
-        };
-        std::vector<Frame> pending;
-        const auto enter = [&](const exprt& node) {
-            // Leaves have no descendant traversal to memoize. Collect their
-            // names contiguously and deduplicate once, avoiding one allocation
-            // per name and per visited leaf.
-            if (node.operands().empty()) {
-                if (node.id() == ID_symbol || node.id() == ID_next_symbol)
-                    names.push_back(node.get(ID_identifier));
-                return;
-            }
-            const auto key = &node.read();
-            if (node.read().ref_count > 1) {
-                const auto& known = slot(key);
-                if (known.key == key) {
-                    names.insert(names.end(), known.names.begin(), known.names.end());
-                    return;
-                }
-            }
-            if (!seen.insert(key).second) {
-                // Its names are already in the root's union, but not
-                // necessarily in this parent's suffix. Never cache a partial
-                // subtree summary and reuse it for a different assignment.
-                if (!pending.empty()) pending.back().complete = false;
-                return;
-            }
-            pending.push_back({&node, 0, names.size(), true});
-            if (node.id() == ID_symbol || node.id() == ID_next_symbol)
-                names.push_back(node.get(ID_identifier));
-        };
-        enter(root);
-        while (!pending.empty()) {
-            auto& frame = pending.back();
-            const auto& operands = frame.node->operands();
-            if (frame.child < operands.size()) {
-                const auto& child = operands[frame.child++];
-                enter(child);
-                continue;
-            }
-            auto finished = frame;
-            pending.pop_back();
-            if (finished.complete && finished.node->read().ref_count > 1) {
-                const auto first = names.begin() + finished.firstName;
-                std::sort(first, names.end());
-                names.erase(std::unique(first, names.end()), names.end());
-                if (names.size() - finished.firstName <= maxNames) {
-                    const auto key = &finished.node->read();
-                    // A collision replaces only a cached result, never an
-                    // input dependency. Direct slots avoid a chained hash
-                    // lookup on every node of the large expression DAG.
-                    auto& saved = slot(key);
-                    saved.key = key;
-                    saved.names.assign(names.begin() + finished.firstName, names.end());
-                } else {
-                    // An ancestor's union cannot be smaller, so avoid sorting
-                    // these same large sets at every level of a shared chain.
-                    finished.complete = false;
-                }
-            }
-            if (!finished.complete && !pending.empty())
-                pending.back().complete = false;
-        }
-        std::sort(names.begin(), names.end());
-        names.erase(std::unique(names.begin(), names.end()), names.end());
-        return names;
-    }
-};
-
-// Sort an index and apply its permutation once. A PropertyLanding contains two
-// sentences and many containers; merge-sorting the records needs a large
-// temporary array, and in-place comparison sorting moves them repeatedly.
-// The original index is the tie-breaker, preserving stable-sort semantics.
-template <typename Less>
-void stableSortTransports(std::vector<PropertyLanding>& rows, Less less) {
-    std::vector<std::size_t> order(rows.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        if (less(rows[a], rows[b])) return true;
-        if (less(rows[b], rows[a])) return false;
-        return a < b;
-    });
-    for (std::size_t i = 0; i < order.size(); ++i) {
-        if (order[i] == i) continue;
-        auto saved = std::move(rows[i]);
-        auto at = i;
-        while (order[at] != i) {
-            const auto from = order[at];
-            rows[at] = std::move(rows[from]);
-            order[at] = at;
-            at = from;
-        }
-        rows[at] = std::move(saved);
-        order[at] = at;
-    }
-}
-
-// Boolean and word assignments both use ID_equal; delayed targets use
-// ID_next_symbol. Collect all RHS dependencies, including enables and holds.
-// These are possible paths, not a proof of a fixed-cycle value relation.
-template <typename Emit>
-void equalityDrives(const exprt& expr, bool delayed, OperandSymbols& symbols, Emit emit) {
-    if (expr.id() != ID_equal || expr.operands().size() != 2) return;
-    auto record = [&](const exprt& target, const exprt& source) {
-        if (target.id() != (delayed ? ID_next_symbol : ID_symbol)) return;
-        const auto name = target.get(ID_identifier);
-        if (delayed && name.empty()) return;
-        if (source.operands().empty()) {
-            if (source.id() == ID_symbol || source.id() == ID_next_symbol) {
-                const auto from = source.get(ID_identifier);
-                if (delayed || from != name) emit(name, from);
-            }
-            return;
-        }
-        const auto names = symbols.collect(source);
-        for (const auto& from : names)
-            if (delayed || from != name) emit(name, from);
-    };
-    // A symbol on either side supplies a target. Delayed self-edges remain;
-    // combinational ones do not.
-    record(expr.operands()[0], expr.operands()[1]);
-    record(expr.operands()[1], expr.operands()[0]);
-}
-
-template <typename Visit>
-void forEachEquality(const exprt& relation, Visit visit) {
-    std::vector<const exprt*> pending{&relation};
-    while (!pending.empty()) {
-        const auto& expr = *pending.back();
-        pending.pop_back();
-        if (expr.id() == ID_and) {
-            for (auto op = expr.operands().rbegin(); op != expr.operands().rend(); ++op)
-                pending.push_back(&*op);
-        } else if (expr.id() == ID_equal && expr.operands().size() == 2) {
-            visit(expr);
-        }
-    }
-}
-
-template <typename Emit>
-void forEachDrive(const exprt& relation, bool delayed, Emit emit) {
-    OperandSymbols symbols;
-    forEachEquality(relation, [&](const exprt& expr) {
-        equalityDrives(expr, delayed, symbols, emit);
-    });
-}
-
-void normalizeDrives(ForwardDrives& forward) {
-    for (auto& entry : forward) {
-        auto& targets = entry.second;
-        std::sort(targets.begin(), targets.end());
-        targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-    }
-}
-
-ForwardDrives forwardDrives(const exprt& relation, bool delayed) {
-    ForwardDrives forward;
-    forEachDrive(relation, delayed, [&](const irep_idt& target, const irep_idt& source) {
-        forward[source].push_back(target);
-    });
-    normalizeDrives(forward);
-    return forward;
-}
-} // namespace
-
-namespace {
-
-// Use the whole-design body census. Port bindings remain usable on blackboxes;
-// only unavailable internal observations are refused.
-bool looksBlackboxed(const InstanceEdge& edge,
-                     const BlackboxSet& blackboxes) {
-    return blackboxes.count(edge.instance) != 0;
-}
-
-// Explain a refused partial binding. Record all failed shape conditions,
-// including overlapping cases such as dynamic indices in aggregates.
-void attributeSlice(SignalFate& fate, const irep_idt& key,
-                    const Inverse& inverse) {
-    // The member that blocked a concatenation, when the binding is one. A
-    // refusal that cannot say where it stopped is a refusal the reader has to
-    // re-derive; naming the member is the difference between "this binding is
-    // not certified" and "member 0 is a constant pad".
-    auto member = inverse.partialWitness.find(key);
-    if (member != inverse.partialWitness.end() && fate.witness.empty()) {
-        const bool cast = member->second.find("nontransparent-cast ") == 0;
-        fate.witnessKind = cast ? "unsupported-layout-cast" : "aggregate-member";
-        if (cast) fate.blockedBy = "fixed layout contains a width/sign-changing member cast";
-        fate.witness = member->second;
-    }
-
-    auto shapes = inverse.partialShapes.find(key);
-    if (shapes == inverse.partialShapes.end()) return;
-    // Left empty when nothing was recorded: reasons() renders the bare
-    // SliceRefused kind as the fallback, which is what "the binding kind is
-    // the only thing known about it" means.
-    fate.edge.shapeCodes = shapes->second;
-}
-
-// Record every premise this observation fails.
-//
-// No early exit anywhere: exhaustiveness is what makes `all_reason_codes'
-// stable under a revision of the precedence table, and it is what stopped
-// the fallback from masking MULTI-SIGNAL-AGGREGATE.
-void attribute(SignalFate& fate, const irep_idt& key, const Inverse& inverse,
-               const SequentialReach& reach, bool blackboxTarget,
-               bool isAbortAtom,
-               const std::map<std::string, std::string>& clocks,
-               const std::string& targetInstance) {
-    fate.edge.blackboxTarget = blackboxTarget;
-
-    // The `disable iff' guard could not be carried. The transported property
-    // would then abort on a condition the child does not have, which is not
-    // the property anybody wrote -- a different failure from an observation
-    // that did not carry, and the reason this has its own premise.
-    //
-    // 32 pairs in the frozen corpus, in two shapes: the guard reaches the
-    // instance only through a register (14), or does not reach it at all
-    // (18, e.g. `partition_a', a combinational submodule with no reset port).
-    // Both were reported as having no reason at all before this.
-    fate.role = isAbortAtom ? RoleFact::AbortAtom : RoleFact::Observation;
-
-    fate.edge.tiedOff = inverse.constants.count(key) != 0;
-
-    // Find the fewest clocked stages reaching this instance. A register output
-    // can still be a same-cycle binding; only a missing binding needs attribution.
-    // Reuse per-signal reach instead of repeating the walk for each instance.
-    irep_idt landed;
-    std::size_t landedStages = 0;
-    auto consider = [&](const auto& arrival) {
-        auto stages = reach.stages.at(arrival.second);
-        if (landed.empty() || stages < landedStages) {
-            landed = arrival.second;
-            landedStages = stages;
-        }
-    };
-    // Both sides use the same irep_idt ordering. Visiting the smaller side
-    // preserves the old first-in-map tie break as well as the minimum stage
-    // count; the chosen route and clock-domain witness must not change.
-    if (inverse.sequentialKeys.size() < reach.byClass.size()) {
-        for (const auto& key : inverse.sequentialKeys) {
-            const auto arrival = reach.byClass.find(key);
-            if (arrival != reach.byClass.end()) consider(*arrival);
-        }
-    } else {
-        for (const auto& arrival : reach.byClass) {
-            // Keyed by alias class throughout: sigma is keyed by the class
-            // representative, and a register's output reaches a port under
-            // whatever name the instantiation used. Comparing raw names finds
-            // nothing, and finding nothing looks exactly like "there is no
-            // sequential path".
-            if (!inverse.whole.count(arrival.first) &&
-                !inverse.slices.count(arrival.first) &&
-                !inverse.computed.count(arrival.first))
-                continue;
-            consider(arrival);
-        }
-    }
-
-    const bool sequential = !landed.empty();
-    if (sequential) {
-        const std::pair<const irep_idt, std::size_t> arrival{landed,
-                                                             landedStages};
-
-        // Which upgrade? The register lives in some instance; if that
-        // instance is clocked by a different net from the one being
-        // transported into, the path crosses domains and "a cycle later" is
-        // not even a well-formed statement.
-        auto ownerOf = [](const std::string& signal) {
-            auto dot = signal.rfind('.');
-            return dot == std::string::npos ? std::string{}
-                                            : signal.substr(0, dot);
-        };
-        auto here = clocks.find(targetInstance);
-        auto there = clocks.find(
-            ownerOf(display(reach.lastRegister.at(arrival.first))));
-        bool crosses = here != clocks.end() && there != clocks.end() &&
-                       here->second != there->second;
-
-        fate.fall = crosses ? FallFact::CrossClock : FallFact::Registered;
-        fate.witnessKind = "delayed-path";
-
-        // The route from the observation, so a reader can check the claim
-        // against the RTL rather than take it.
-        std::ostringstream path;
-        path << "reaches this instance after " << arrival.second
-             << " clocked stage(s), via ";
-        const auto& route = reach.route.at(arrival.first);
-        for (std::size_t i = 0; i < route.size(); i++) {
-            if (i) path << " -> ";
-            path << display(route[i]);
-        }
-        // Never "corresponds k cycles later": a mux, stall, flush or reset
-        // between the stages breaks that reading and nothing here has looked
-        // for one.
-        if (crosses)
-            path << ", which is clocked by " << there->second
-                 << " while this instance is clocked by " << here->second;
-        path << ". A potential sequential dependency; no same-cycle transport "
-                "certificate";
-        fate.witness = path.str();
-    }
-
-    auto computed = inverse.computed.find(key);
-    if (computed != inverse.computed.end()) {
-        fate.through = BindingKind::Computed;
-        fate.blockedBy =
-            "the parent computes what it drives into " + computed->second;
-        fate.witnessKind = "computed-term";
-        fate.witness = computed->second;
-        fate.edge.parentComputes = true;
-    }
-
-    // No premise fired at all. Nothing about this instance mentions the
-    // signal, this cycle or later: not a refusal of anything -- the property
-    // simply has nothing to say here, and this pair is `irrelevant' rather
-    // than `noticed'. Axis 2 says so explicitly rather than by the absence of
-    // everything else.
-    const auto codes = fate.reasons();
-    if (codes.empty()) {
-        if (fate.fall == FallFact::NotAsked) fate.fall = FallFact::NoRelation;
-        fate.blockedBy = "does not reach this instance";
-        return;
-    }
-
-    if (fate.blockedBy.empty()) {
-        // The primary code already leads the printed line, so the prose must
-        // add something rather than repeat it. The witness carries the
-        // detail; when there is none, name the premise in words.
-        switch (primaryReason(codes)) {
-            case ReasonCode::NoSameCycleWitness:
-            case ReasonCode::Registered:
-                fate.blockedBy = "no same-cycle bit-source for this "
-                                 "observation";
-                break;
-            case ReasonCode::Constant:
-                fate.blockedBy = "the port is tied to a literal";
-                break;
-            case ReasonCode::BlackboxInterface:
-                fate.blockedBy = "the property reads inside a module with no "
-                                 "body";
-                break;
-            default:
-                fate.blockedBy = "the admitted fragment does not certify this "
-                                 "binding";
-                break;
-        }
-    }
-}
-
-std::array<Inverse, 2> invert(const InstanceEdge& edge,
-               const std::map<irep_idt, irep_idt>& aliases,
-               const Complements& complements = Complements{}) {
-    std::array<Inverse, 2> indexes;
-
-    for (const auto& binding : edge.bindings) {
-        // Computed bindings only populate a name -> port map. Repeating
-        // a symbol cannot change that map, so walk their shared DAG once.
-        // Whole/Partial bindings retain occurrence multiplicity for layouts.
-        auto symbols = binding.kind == BindingKind::Computed
-            ? std::vector<symbol_exprt>{} : binding.parentSymbols();
-        // Both name views use the same layout and refusal analysis. Preserve
-        // source occurrences: repeated bits still produce repeated slices.
-        const auto members = binding.kind == BindingKind::Partial
-            ? fixedMemberLayout(binding) : std::vector<std::pair<irep_idt, Slice>>{};
-        const auto computed = binding.kind == BindingKind::Computed
-            ? binding.parentSymbolNames() : std::vector<irep_idt>{};
-        const auto portName = computed.empty() ? std::string{} : display(binding.port.get_identifier());
-        bool refusalReady = false;
-        std::vector<ReasonCode> refusal;
-        std::string witness;
-
-        for (std::size_t view = 0; view < indexes.size(); ++view) {
-            auto& inverse = indexes[view];
-            const auto canonical = [&](const irep_idt& name) {
-                if (view == 1) return name;
-                const auto it = aliases.find(name);
-                return it == aliases.end() ? name : it->second;
-            };
-
-            switch (binding.kind) {
-                case BindingKind::Whole:
-                    // Exactly one symbol, and it is the whole of it.
-                    if (symbols.size() == 1) {
-                        inverse.whole.emplace(
-                            canonical(symbols.front().get_identifier()),
-                            binding.port);
-                        if (binding.isOutput) {
-                            inverse.driven.insert(binding.port.get_identifier());
-                            inverse.drivenKeys.insert(
-                                canonical(symbols.front().get_identifier()));
-                        }
-                        // The net is the complement of another signal: that
-                        // signal equals the complement of this port.
-                        const auto complement =
-                            complements.find(symbols.front().get_identifier());
-                        if (complement != complements.end() &&
-                            complement->second.type() == binding.port.type()) {
-                            const auto key =
-                                canonical(complement->second.get_identifier());
-                            inverse.complemented.emplace(key, binding.port);
-                            if (binding.isOutput) inverse.drivenKeys.insert(key);
-                        }
-                    }
-                    break;
-
-                case BindingKind::Partial: {
-                    // One typed fixed layout handles whole and sliced members,
-                    // padding and duplicates. Runs remain indexed per source;
-                    // the property's actual reads decide complete transport.
-                    for (const auto& symbol : symbols) {
-                        const auto key = canonical(symbol.get_identifier());
-
-                        // Record the run when the binding carries this signal
-                        // over bits it names. A property that only reads bits
-                        // inside such a run can be rewritten exactly; one that
-                        // reads outside it cannot, and saying which is the
-                        // difference between carrying a property and guessing.
-                        const auto member = std::lower_bound(members.begin(), members.end(),
-                            symbol.get_identifier(), [](const auto& item, const irep_idt& name) {
-                                return item.first < name;
-                            });
-                        const Slice* carries = member != members.end() && member->first == symbol.get_identifier()
-                            ? &member->second : nullptr;
-
-                        if (carries != nullptr) {
-                            inverse.slices[key].push_back(*carries);
-                            if (binding.isOutput) {
-                                inverse.driven.insert(
-                                    binding.port.get_identifier());
-                                inverse.drivenKeys.insert(key);
-                            }
-                        }
-
-                        else {
-                            // The binding was refused: record WHY, so a refusal
-                            // can name the side-condition instead of the bucket,
-                            // and WHERE -- which member of the concatenation it
-                            // stopped at.
-                            auto& shapes = inverse.partialShapes[key];
-                            if (!refusalReady) {
-                                const auto* badCast = unsupportedLayoutCast(layoutExpression(binding));
-                                refusal = badCast ? std::vector<ReasonCode>{ReasonCode::WidthType}
-                                                  : whySliceRefused(binding);
-                                witness = badCast ? "nontransparent-cast " + shown(*badCast)
-                                                  : blockingMember(binding);
-                                refusalReady = true;
-                            }
-                            for (auto reason : refusal)
-                                if (std::find(shapes.begin(), shapes.end(),
-                                              reason) == shapes.end())
-                                    shapes.push_back(reason);
-
-                            if (!witness.empty()) inverse.partialWitness.emplace(key, witness);
-                        }
-
-                        inverse.partial.emplace(key, BindingKind::Partial);
-                    }
-                    break;
-                }
-
-                case BindingKind::Computed: {
-                    // An input port bound to the complement of one signal: the
-                    // signal equals the complement of the port. The frontend
-                    // inlines `assign v = ~s' into the binding as often as it
-                    // keeps the wire.
-                    const auto& rhs = binding.parentExpr;
-                    if (!binding.isOutput &&
-                        (rhs.id() == ID_bitnot || rhs.id() == ID_not) &&
-                        to_unary_expr(rhs).op().id() == ID_symbol &&
-                        to_unary_expr(rhs).op().type() == binding.port.type())
-                        inverse.complemented.emplace(
-                            canonical(to_symbol_expr(to_unary_expr(rhs).op())
-                                          .get_identifier()),
-                            binding.port);
-                    for (const auto& name : computed)
-                        inverse.computed.emplace(canonical(name), portName);
-                    break;
-                }
-
-                case BindingKind::Constant:
-                    // Carries no parent signal, so nothing to invert -- but note
-                    // which signals were bound this way, so the refusal can say
-                    // so instead of reporting the instance as unrelated.
-                    for (const auto& symbol : symbols)
-                        inverse.constants.insert(
-                            canonical(symbol.get_identifier()));
-                    break;
-            }
-        }
-    }
-
-    for (auto& inverse : indexes) {
-        // A signal that is bound whole somewhere is transportable, even if it
-        // also feeds a computed port elsewhere. Prefer the usable binding.
-        for (const auto& entry : inverse.whole) {
-            inverse.partial.erase(entry.first);
-            inverse.computed.erase(entry.first);
-            inverse.constants.erase(entry.first);
-        }
-
-        for (const auto& entry : inverse.whole) inverse.sequentialKeys.push_back(entry.first);
-        for (const auto& entry : inverse.slices) inverse.sequentialKeys.push_back(entry.first);
-        for (const auto& entry : inverse.computed) inverse.sequentialKeys.push_back(entry.first);
-        std::sort(inverse.sequentialKeys.begin(), inverse.sequentialKeys.end());
-        inverse.sequentialKeys.erase(
-            std::unique(inverse.sequentialKeys.begin(), inverse.sequentialKeys.end()),
-            inverse.sequentialKeys.end());
-    }
-
-    return indexes;
-}
-
-}  // namespace
-
-std::vector<std::string> PropertyLanding::unreachable() const {
-    std::vector<std::string> result;
-    for (const auto& fate : fates)
-        if (!fate.reached) result.push_back(fate.parentSignal);
-    return result;
-}
-
-std::vector<std::string> PropertyLanding::arrived() const {
-    std::vector<std::string> result;
-    for (const auto& fate : fates)
-        if (fate.reached) result.push_back(fate.parentSignal);
-    return result;
-}
-
-std::vector<PropertyLanding::Dropped> PropertyLanding::dropped() const {
-    std::vector<Dropped> result;
-    for (const auto& fate : fates) {
-        if (fate.reached) continue;
-        Dropped entry;
-        entry.signal = fate.parentSignal;
-        const auto codes = fate.reasons();
-        // No code at all is itself the answer, and it has a name: sigma has
-        // no entry for this observation anywhere in this instance. Reporting
-        // it as an empty reason would make the vocabulary partial exactly
-        // where the largest bucket is.
-        entry.reason = codes.empty() ? kNoPortBinding
-                                     : toString(primaryReason(codes));
-        for (auto candidate : PRECEDENCE)
-            for (auto code : codes)
-                if (code == candidate) entry.reasons.push_back(toString(code));
-        result.push_back(std::move(entry));
-    }
-    return result;
-}
-
-std::string stopReason(const PropertyLanding& transport) {
-    bool anyDropped = false;
-    std::vector<ReasonCode> codes;
-    for (const auto& fate : transport.fates) {
-        if (fate.reached) continue;
-        anyDropped = true;
-        for (auto code : fate.reasons()) codes.push_back(code);
-    }
-    if (!anyDropped) return {};
-    // No code on ANY dropped signal is itself the answer: sigma has no entry
-    // for them anywhere in this instance. `primaryReason' would answer
-    // COMPUTED-COMB for an empty list, which is a claim about the parent's
-    // logic that nothing here measured.
-    if (codes.empty()) return kNoPortBinding;
-    return toString(primaryReason(codes));
-}
-
-std::vector<std::string> stopReasons(const PropertyLanding& transport) {
-    // CODES ONLY. `no-port-binding' is the name for the ABSENCE of a code
-    // and is not one, so it appears in `reason' -- where something has to be
-    // said -- and never in this list. Same rule at the signal level
-    // (PropertyLanding::dropped), so the two forms of the same fact agree.
-    std::set<ReasonCode> codes;
-    for (const auto& fate : transport.fates) {
-        if (fate.reached) continue;
-        for (auto code : fate.reasons()) codes.insert(code);
-    }
-    std::vector<std::string> named;
-    for (auto candidate : PRECEDENCE)
-        if (codes.count(candidate)) named.push_back(toString(candidate));
-    return named;
-}
-
-// Clock/reset-only arrival is not contextual input. This is a naming convention.
-bool globalClockOrReset(const std::string& shown) {
-    auto last = shown.rfind('.');
-    auto base = last == std::string::npos ? shown : shown.substr(last + 1);
-    return base == "clk" || base == "clock" || base == "clk_i" ||
-           base == "rst" || base == "reset" || base == "rst_n" ||
-           base == "rst_ni" || base == "resetn" || base == "rstn";
-}
-
-// Lower one edge in stages: index bindings, carry observations, explain refusals,
-// round-trip the rewritten sentence, then record the mapping. Only attribution
-// reads sequential dependencies; carry() has no access to them.
-
-namespace {
-
-// ---- 1. the index --------------------------------------------------------
-
-struct PreparedEdge {
-    Inverse inverse;
-    Inverse direct;
-    bool blackbox;
-};
-
-PreparedEdge prepareEdge(const InstanceEdge& edge,
-                         const std::map<irep_idt, irep_idt>& aliases,
-                         const BlackboxSet& blackboxes,
-                         const Complements& complements) {
-    auto indexes = invert(edge, aliases, complements);
-    return {std::move(indexes[0]), std::move(indexes[1]),
-            looksBlackboxed(edge, blackboxes)};
-}
-
-struct EdgeIndex {
-    const Inverse& inverse;
-    const Inverse& direct;
-    // The guard's signals, so a refusal can tell an observation that did not
-    // carry apart from an abort condition that did not carry.
-    std::set<irep_idt> abortAtoms;
-    bool blackbox = false;
-};
-
-EdgeIndex indexEdge(const exprt& sentence, const PreparedEdge& prepared) {
-    return {prepared.inverse, prepared.direct, sva::abortSignals(sentence), prepared.blackbox};
-}
-
-// ---- 2. the judgment -----------------------------------------------------
-
-// Keep both the alias key (for bindings/reach) and original identifier
-// (for abort-atom membership). They can differ after a scope rename.
-struct Unexplained {
-    std::size_t fate;
-    irep_idt identifier;
-    irep_idt key;
-};
-
-// Everything the substitution side produced, and everything it is allowed to
-// know. There is no delayed-edge information in this structure and there is
-// no path from it to any.
-struct Carried {
-    // The sentence with its bit selects rebased. Not yet substituted.
-    exprt rewritten;
-    std::map<irep_idt, exprt> substitution;
-    std::vector<PropertyLanding::ClaimedRebase> rebased;
-    std::vector<SignalFate> fates;
-    std::vector<Unexplained> unexplained;
-
-    bool mentionsDriven = false;
-    bool mentionsArriving = false;
-    // Some signal was carried as the complement of a port, so the rewritten
-    // sentence holds `~port' and needs its complements simplified.
-    bool complemented = false;
-};
-
-// Rewrite only from same-cycle bindings and property syntax. Do not pass
-// Attribution here: sequential dependencies cannot justify substitutions.
-// Leave unmatched observations in unexplained for attributeAll().
-Carried carry(const exprt& sentence,
-              const std::vector<symbol_exprt>& observations,
-              const InstanceEdge& edge,
-              const std::map<irep_idt, irep_idt>& aliases,
-              const EdgeIndex& index) {
-    Carried carried;
-    carried.rewritten = sentence;
-    carried.fates.reserve(observations.size());
-
-    auto canonical = [&aliases](const irep_idt& name) {
-        auto it = aliases.find(name);
-        return it == aliases.end() ? name : it->second;
-    };
-
-    for (const auto& symbol : observations) {
-        const auto& identifier = symbol.get_identifier();
-        const auto aliasKey = canonical(identifier);
-        // Preserve the actual binding when it exists. Collapsing two parent
-        // aliases onto one child input loses their equality after cutting
-        // the child out of the parent. Alias lookup remains the fallback for
-        // source names that do not occur on this boundary.
-        const bool directlyBound = index.direct.whole.count(identifier) ||
-                                   index.direct.slices.count(identifier);
-        const auto& inverse = directlyBound ? index.direct : index.inverse;
-        const auto key = directlyBound ? identifier : aliasKey;
-
-        SignalFate fate;
-        fate.parentSignal = display(identifier);
-        // AXIS 3, from the property's syntax, and AXIS 1's target flag: both
-        // are known here whatever happens next, so they are recorded here
-        // rather than only where they happen to be consulted.
-        fate.role = index.abortAtoms.count(identifier) != 0
-                        ? RoleFact::AbortAtom
-                        : RoleFact::Observation;
-        fate.edge.blackboxTarget = index.blackbox;
-
-        // A signal already inside this instance needs no inverse binding.
-        const auto inside = edge.instance + '.';
-        if (fate.parentSignal.compare(0, inside.size(), inside) == 0) {
-            // already-local: neither a refusal nor a mapping -- the third
-            // destination
-
-            carried.mentionsDriven = true;
-            fate.driven = true;
-            fate.edge.kind = EdgeFact::Kind::AlreadyLocal;
-            fate.childPort = fate.parentSignal;
-            fate.through = BindingKind::Whole;
-            fate.reached = true;
-            carried.fates.push_back(std::move(fate));
-            continue;
-        }
-
-        auto whole = inverse.whole.find(key);
-        if (whole != inverse.whole.end()) {
-            fate.edge.kind = EdgeFact::Kind::Whole;
-            fate.childPort = display(to_symbol_expr(whole->second)
-                                         .get_identifier());
-            fate.through = BindingKind::Whole;
-            fate.reached = true;
-
-            // The port may be the same net under a different SHAPE -- a
-            // packed struct at the boundary and the vector it is laid out as
-            // inside. Same bits, so the substitution is sound, but the
-            // expression around it was typed against the original and a bare
-            // swap would leave it ill-typed.
-            exprt replacement = whole->second;
-            if (replacement.type() != symbol.type())
-                fate.edge.retyped = true,
-                replacement = typecast_exprt{replacement, symbol.type()};
-
-            if (inverse.driven.count(
-                    to_symbol_expr(whole->second).get_identifier()) ||
-                index.inverse.drivenKeys.count(aliasKey)) {
-                carried.mentionsDriven = true;
-                fate.driven = true;
-            } else if (!globalClockOrReset(fate.childPort))
-                carried.mentionsArriving = true;
-
-            carried.substitution.emplace(identifier, replacement);
-            carried.fates.push_back(std::move(fate));
-            continue;
-        }
-
-        // Use complement only when neither a whole binding nor slice runs exist.
-        // The complement map already enforces equal types.
-        auto complement = inverse.complemented.find(key);
-        if (complement != inverse.complemented.end() &&
-            complement->second.type() == symbol.type() &&
-            inverse.partial.find(key) == inverse.partial.end() &&
-            inverse.slices.find(key) == inverse.slices.end()) {
-            const auto& port = to_symbol_expr(complement->second);
-            fate.edge.kind = EdgeFact::Kind::Whole;
-            fate.edge.complemented = true;
-            fate.childPort = display(port.get_identifier());
-            fate.through = BindingKind::Whole;
-            fate.reached = true;
-
-            if (inverse.driven.count(port.get_identifier()) ||
-                index.inverse.drivenKeys.count(aliasKey)) {
-                carried.mentionsDriven = true;
-                fate.driven = true;
-            } else if (!globalClockOrReset(fate.childPort))
-                carried.mentionsArriving = true;
-
-            carried.substitution.emplace(identifier, complementOf(port));
-            carried.complemented = true;
-            carried.fates.push_back(std::move(fate));
-            continue;
-        }
-
-        auto partial = inverse.partial.find(key);
-        if (partial != inverse.partial.end()) {
-            // Rebase only reads covered by a carried run; a whole-signal or out-of-range
-            // read cannot be replaced by the child's partial view.
-            auto runs = inverse.slices.find(key);
-            if (runs != inverse.slices.end()) {
-                for (const auto& run : runs->second) {
-                    auto attempt = carried.rewritten;
-                    // Whether a read of the whole signal was rewritten.
-                    bool wholeRead = false;
-                    if (rebase(attempt, identifier, run.port, run.segments,
-                               run.wholeSignal, &wholeRead)) {
-                        carried.rewritten = std::move(attempt);
-                        carried.rebased.push_back({symbol, run.port,
-                                                   run.segments,
-                                                   run.wholeSignal,
-                                                   wholeRead});
-                        if (inverse.driven.count(run.port.get_identifier()) ||
-                            index.inverse.drivenKeys.count(aliasKey)) {
-                            carried.mentionsDriven = true;
-                            fate.driven = true;
-                        } else if (!globalClockOrReset(
-                                     display(run.port.get_identifier())))
-                            carried.mentionsArriving = true;
-                        fate.childPort =
-                            display(run.port.get_identifier());
-                        fate.edge.kind = EdgeFact::Kind::SliceCarried;
-                        fate.through = BindingKind::Partial;
-                        fate.reached = true;
-                        break;
-                    }
-                }
-            }
-
-            if (fate.reached) {
-                carried.fates.push_back(std::move(fate));
-                continue;
-            }
-
-            // Existing runs with out-of-range reads differ from a binding with no
-            // admitted runs. Report SliceOutside and SliceRefused separately.
-            fate.through = BindingKind::Partial;
-            const bool anyRunsRecorded =
-                runs != inverse.slices.end() && !runs->second.empty();
-
-            const bool signingUnsupported = anyRunsRecorded &&
-                signedWholeRead(carried.rewritten, identifier);
-            if (signingUnsupported) {
-                fate.edge.kind = EdgeFact::Kind::SliceRefused;
-                fate.edge.shapeCodes = {ReasonCode::WidthType};
-                fate.blockedBy = "signed whole value requires a preserved signing cast; "
-                                 "the current expression printer cannot provide it";
-                fate.witnessKind = "unsupported-signing";
-                fate.witness = display(identifier);
-            } else if (anyRunsRecorded) {
-                fate.edge.kind = EdgeFact::Kind::SliceOutside;
-                fate.blockedBy =
-                    "reaches the child only through a slice, and the property "
-                    "reads outside it";
-                fate.witnessKind = "partial-bits";
-                std::ostringstream carriedBits;
-                for (const auto& run : runs->second) {
-                    if (!carriedBits.str().empty()) carriedBits << ", ";
-                    carriedBits << display(run.port.get_identifier());
-                    mp_integer occupied = 0;
-                    for (const auto& segment : run.segments) occupied += segment.width;
-                    if (occupied != bitWidth(run.port.type()))
-                        for (const auto& segment : run.segments)
-                            carriedBits << " [" << (segment.sigLo + segment.width - 1)
-                                        << ":" << segment.sigLo << "] -> ["
-                                        << (segment.portLo + segment.width - 1)
-                                        << ":" << segment.portLo << "]";
-                }
-                fate.witness = "carried by " + carriedBits.str();
-            } else {
-                fate.edge.kind = EdgeFact::Kind::SliceRefused;
-                fate.blockedBy =
-                    "the binding is a view the admitted fragment does not "
-                    "certify";
-                attributeSlice(fate, key, inverse);
-            }
-            carried.fates.push_back(std::move(fate));
-            continue;
-        }
-
-        // Sigma has no edge at all for this observation. Whether that is
-        // "nothing to do with this instance" or "it arrives a cycle later"
-        // is a question about trans(), which this function cannot see and
-        // must not answer.
-        carried.unexplained.push_back({carried.fates.size(), identifier, key});
-        carried.fates.push_back(std::move(fate));
-    }
-
-    return carried;
-}
-
-// ---- 3. attribution ------------------------------------------------------
-
-// Explain unmatched observations without changing substitutions or coverage.
-void attributeAll(Carried& carried, const InstanceEdge& edge,
-                  const std::map<irep_idt, irep_idt>& aliases,
-                  const EdgeIndex& index, const Attribution& attribution,
-                  const AliasClasses& classes, ReachCache& cache) {
-    for (const auto& pending : carried.unexplained) {
-        // The walk belongs to the SIGNAL, not to this pair -- see
-        // SequentialReach. Done once per signal for the whole run when a
-        // caller supplied the cache.
-        auto cached = cache.find(pending.key);
-        if (cached == cache.end())
-            cached = cache.emplace(pending.key,
-                                   sequentialReach(pending.key, aliases,
-                                                   classes, attribution))
-                         .first;
-
-        attribute(carried.fates[pending.fate], pending.key, index.inverse,
-                  cached->second, index.blackbox,
-                  index.abortAtoms.count(pending.identifier) != 0,
-                  attribution.clocks, edge.instance);
-    }
-}
-
-}  // namespace
-
+// Undo the steps from a landing to the top, the landing first, and compare the
+// result with the source sentence.
 bool roundTripsToTop(const exprt& original, const std::vector<const PropertyLanding*>& hops) {
     exprt back = hops.front()->sentence;
     const bool abortDropped = hops.front()->abortDropped;
@@ -1541,13 +200,13 @@ bool roundTripsToTop(const exprt& original, const std::vector<const PropertyLand
     };
     bool complements = false;
     for (const auto* hop : hops) {
-        auto undone = undoHop(std::move(back), hop->claimedSubstitution, hop->claimedRebases);
+        auto undone = symbolic::undoHop(std::move(back), hop->substitution, hop->rebases);
         if (!undone) return false;
         back = std::move(*undone);
-        complements = complements || usesComplement(hop->claimedSubstitution);
-        if (hop->expandedDefinitions) {
+        complements = complements || symbolic::usesComplement(hop->substitution);
+        if (!hop->expandedDefinitions.empty()) {
             auto source = written(hop->source);
-            if (!sameSentence(symbolic::substituteAtoms(source, *hop->expandedDefinitions), back, complements))
+            if (!symbolic::sameSentence(symbolic::substituteAtoms(source, hop->expandedDefinitions), back, complements))
                 return false;
             // Definitions came from unconditional same-cycle RTL equalities.
             // Restore the source only after checking the complete expression,
@@ -1555,900 +214,330 @@ bool roundTripsToTop(const exprt& original, const std::vector<const PropertyLand
             back = std::move(source);
         }
     }
-    return sameSentence(written(original), std::move(back), complements);
+    return symbolic::sameSentence(written(original), std::move(back), complements);
 }
 
-// The sentence of a property where it arrived, tried at every boundary below.
-// Its signals are collected once.
-struct Arrived {
-    const sva::Property& property;
-    const exprt& sentence;
-    bool abortDropped;
-    std::vector<symbol_exprt> observations = sva::signals(sentence);
-};
-
-// Reporting coverage and landing eligibility are distinct: a partial arrival
-// with an entirely unbound signal cannot state the property.
-static void classifyCoverage(PropertyLanding& landing) {
-    std::size_t arrived = 0;
-    bool unbound = false, substantiveArrival = false;
-    for (const auto& fate : landing.fates) {
-        if (!fate.reached) {
-            unbound |= fate.edge.kind == EdgeFact::Kind::None;
-            continue;
-        }
-        ++arrived;
-        const auto& name = fate.childPort.empty() ? fate.parentSignal : fate.childPort;
-        substantiveArrival |= !globalClockOrReset(name);
-    }
-
-    landing.certified = arrived != 0 && !unbound;
-    if (arrived != 0 && arrived == landing.fates.size())
-        landing.result = LoweringCoverage::Full;
-    else if (landing.certified || substantiveArrival)
-        landing.result = LoweringCoverage::Partial;
-    else
-        landing.result = LoweringCoverage::Blocked;
-}
-
-static PropertyLanding transportDownPrepared(const Arrived& from,
-                        const std::shared_ptr<const InstanceEdge>& ownedEdge,
-                        const std::map<irep_idt, irep_idt>& aliases,
-                        const Attribution& attribution,
-                        const AliasClasses& classIndex, ReachCache& reachCache,
-                        const PreparedEdge& prepared) {
-    const auto& edge = *ownedEdge;
-    PropertyLanding transport;
-    transport.property = from.property.name;
-    transport.isAssumption = from.property.isAssumption;
-    transport.isResetContract = from.property.isResetContract;
-    transport.hasLocalVariables = sva::hasLocalVariables(from.sentence);
-    transport.abortDropped = from.abortDropped;
-    transport.instance = edge.instance;
-    transport.module = edge.module;
-    transport.edge = ownedEdge;
-
-    const auto index = indexEdge(from.sentence, prepared);
-
-    auto carried = carry(from.sentence, from.observations, edge, aliases, index);
-    attributeAll(carried, edge, aliases, index, attribution, classIndex,
-                 reachCache);
-
-    // An assertion may lose an abort whose signals do not arrive: without it
-    // the sentence is stronger. Every other observation must still arrive.
-    const bool missingAbort = std::any_of(carried.fates.begin(), carried.fates.end(),
-        [](const SignalFate& fate) { return !fate.reached && fate.role == RoleFact::AbortAtom; });
-    if (missingAbort && !transport.isAssumption && !transport.isResetContract) {
-        const auto body = *sva::withoutAbort(from.sentence);
-        const auto bodyIndex = indexEdge(body, prepared);
-        auto bodyCarried = carry(body, sva::signals(body), edge, aliases, bodyIndex);
-        attributeAll(bodyCarried, edge, aliases, bodyIndex, attribution, classIndex, reachCache);
-        if (!bodyCarried.fates.empty() &&
-            std::all_of(bodyCarried.fates.begin(), bodyCarried.fates.end(),
-                [](const SignalFate& fate) { return fate.reached; })) {
-            carried = std::move(bodyCarried);
-            transport.abortDropped = true;
-        }
-    }
-
-    transport.fates = std::move(carried.fates);
-
-    classifyCoverage(transport);
-    transport.isAssumptionHere = transport.certified && !carried.mentionsDriven &&
-        !transport.abortDropped && !transport.hasLocalVariables;
-    transport.mentionsInput = carried.mentionsArriving;
-
-    if (transport.certified) {
-        transport.sentence = symbolic::substituteAtoms(std::move(carried.rewritten), carried.substitution);
-        if (carried.complemented) simplifyComplements(transport.sentence);
-        transport.source = from.sentence;
-        transport.claimedSubstitution = std::move(carried.substitution);
-        transport.claimedRebases = std::move(carried.rebased);
-        transport.roundTrips = roundTripsToTop(from.sentence, {&transport});
-    }
-
-    return transport;
-}
-
-
-std::vector<AuthoredAssumeOverDriven> authoredAssumesOverDriven(
-    const std::vector<PropertyLanding>& transports) {
-    std::vector<AuthoredAssumeOverDriven> found;
-    for (const auto& transport : transports) {
-        // The author's keyword is the whole reason this landing is an
-        // assumption. A reset contract is excluded because it is not an
-        // always-assumption at all -- it is an initial-instant premise, and
-        // it is STATED at a boundary about signals the design drives as a
-        // matter of course.
-        if (!transport.isAssumption || transport.isResetContract) continue;
-        // The same gate usableAsAssumption applies: a landing this tool
-        // would not grant is not a landing worth warning about, because
-        // nothing stands on it.
-        if (assumeGrade(transport) == AssumeGrade::Refused) continue;
-        // ... and this is the direction fact, unchanged: every signal
-        // arriving through an input means nothing here drives it.
-        if (transport.isAssumptionHere) continue;
-
-        AuthoredAssumeOverDriven pair;
-        pair.property = transport.property;
-        pair.instance = transport.instance;
-        pair.module = transport.module;
-        for (const auto& fate : transport.fates)
-            if (fate.driven) {
-                pair.signal = fate.childPort.empty() ? fate.parentSignal
-                                                     : fate.childPort;
-                break;
-            }
-        found.push_back(std::move(pair));
-    }
-    std::sort(found.begin(), found.end(),
-              [](const AuthoredAssumeOverDriven& a,
-                 const AuthoredAssumeOverDriven& b) {
-                  return a.property == b.property ? a.instance < b.instance
-                                                  : a.property < b.property;
-              });
-    return found;
-}
-
-void warnAuthoredAssumesOverDriven(
-    const std::vector<AuthoredAssumeOverDriven>& driven, std::ostream& out,
-    bool recorded) {
-    for (const auto& pair : driven) {
-        // One fact per line, and the two long names on lines of their own: a
-        // chip's property and instance paths are most of a terminal width by
-        // themselves, and a warning nobody can read is a warning nobody acts
-        // on.
-        out << "warning: AUTHORED ASSUME OVER A NET THIS DESIGN DRIVES\n"
-            << "warning:   property: " << pair.property << "\n"
-            << "warning:   driver:   " << pair.instance << " : "
-            << pair.module << "\n"
-            << "warning:   drives:   "
-            << (pair.signal.empty() ? "a signal this property names"
-                                    : pair.signal)
-            << "\n"
-            << "warning:   An `assert' of the same sentence would have been "
-               "an obligation\n"
-            << "warning:   there and an engine would have been asked. "
-               "Written `assume' it\n"
-            << "warning:   is granted instead -- at that driver, and "
-               "everywhere else it\n"
-            << "warning:   lands.\n"
-            // Authored assumptions are trusted; this warning does not change their role.
-            << "warning:   NOTHING CHANGED, HERE OR ANYWHERE. The tool takes "
-               "the boundary\n"
-            << "warning:   specification as written; this is information "
-               "about what is\n"
-            << "warning:   trusted, not a defect and not a refusal.\n";
-        if (recorded)
-            out << "warning:   The pair is in the manifest under "
-                   "`authored_assume_over_driven'.\n";
-    }
-    if (!driven.empty())
-        out << "warning: " << driven.size() << " authored assumption landing"
-            << (driven.size() == 1 ? "" : "s")
-            << " over nets the design drives.\n";
-}
-
-SequentialReach sequentialReach(const irep_idt& key,
-                                const std::map<irep_idt, irep_idt>& aliases,
-                                const AliasClasses& classes,
-                                const Attribution& attribution) {
-    SequentialReach reach;
-    if (attribution.empty()) return reach;
-
-    // A node is (name, has a clock edge been crossed yet). The flag is part
-    // of the identity, not a property of the name: a wire can be reachable
-    // same-cycle AND, by another route, a cycle later, and collapsing the two
-    // loses whichever arrives second. Only the flagged half is an answer --
-    // a same-cycle route is not a refusal reason, it is a landing.
-    struct Node {
-        irep_idt name;
-        bool afterClock;
-        std::size_t stages;
-        std::vector<irep_idt> route;
-        irep_idt lastRegister;
-    };
-
-    // Prune only when an earlier arrival used no more hops and no more stages.
-    // Keep pre-clock and post-clock states distinct. This table is lookup-only;
-    // witness order comes from the frontier and sorted edges.
-    std::unordered_map<irep_idt, std::size_t, irep_id_hash> fewest[2];
-    std::vector<Node> frontier;
-
-    // Start from every alias: drive maps use elaborated names, which may differ
-    // from the representative chosen by union-find.
-    auto seed = [&](const irep_idt& name) {
-        if (fewest[0].try_emplace(name, 0).second)
-            frontier.push_back({name, false, 0, {name}, irep_idt{}});
-    };
-    auto members = classes.find(key);
-    if (members != classes.end())
-        for (const auto& member : members->second) seed(member);
-    seed(key);
-
-    for (std::size_t hop = 1; hop <= sequentialHops && !frontier.empty();
-         hop++) {
-        std::vector<Node> next;
-        auto step = [&](const Node& from, const irep_idt& to, bool delayed) {
-            const bool afterClock = from.afterClock || delayed;
-            const std::size_t stages = from.stages + (delayed ? 1 : 0);
-            auto best = fewest[afterClock ? 1 : 0].try_emplace(to, stages);
-            if (!best.second) {
-                if (stages >= best.first->second) return;
-                best.first->second = stages;
-            }
-            auto route = from.route;
-            route.push_back(to);
-            const irep_idt lastRegister = delayed ? to : from.lastRegister;
-            next.push_back({to, afterClock, stages, route, lastRegister});
-            if (!afterClock) return;
-            auto seen = reach.stages.find(to);
-            if (seen == reach.stages.end() || stages < seen->second) {
-                reach.stages[to] = stages;
-                reach.route[to] = std::move(route);
-                reach.lastRegister[to] = lastRegister;
-            }
-        };
-
-        for (const auto& from : frontier) {
-            auto comb = attribution.combinational.find(from.name);
-            if (comb != attribution.combinational.end())
-                for (const auto& to : comb->second) step(from, to, false);
-            auto delayed = attribution.delayed.find(from.name);
-            if (delayed != attribution.delayed.end())
-                for (const auto& to : delayed->second) step(from, to, true);
-        }
-        frontier = std::move(next);
-    }
-
-    // Keyed by alias class, holding whichever name got there in the fewest
-    // stages, because that is the form every per-instance lookup wants and
-    // doing it here is what makes the lookup cheap enough to run per pair.
-    for (const auto& arrival : reach.stages) {
-        auto alias = aliases.find(arrival.first);
-        auto klass = alias == aliases.end() ? arrival.first : alias->second;
-        auto held = reach.byClass.find(klass);
-        if (held == reach.byClass.end() ||
-            arrival.second < reach.stages.at(held->second))
-            reach.byClass[klass] = arrival.first;
-    }
-
-    return reach;
-}
-
-Attribution attributionInputs(const transition_systemt& system,
-                              const std::vector<InstanceEdge>& edges,
-                              const std::map<irep_idt, irep_idt>& aliases) {
-    Attribution attribution;
-    attribution.delayed = forwardDrives(system.trans_expr.trans(), true);
-    attribution.combinational = forwardDrives(system.trans_expr.invar(), false);
-    attribution.clocks = clockNets(edges, aliases);
-    return attribution;
-}
-
-// Classify module bodies without entering child implementations during lowering.
-BlackboxSet blackboxInstances(const transition_systemt& system,
-                              const std::vector<InstanceEdge>& edges) {
-    std::set<std::string, std::less<>> instances;
-    for (const auto& edge : edges) instances.insert(edge.instance);
-    std::set<std::string> hasBody;
-    const auto owner = [&](std::string_view name, bool includeSelf) -> const std::string* {
-        for (;;) {
-            if (includeSelf) {
-                const auto found = instances.find(name);
-                if (found != instances.end()) return &*found;
-            }
-            const auto dot = name.rfind('.');
-            if (dot == std::string_view::npos) return nullptr;
-            name = name.substr(0, dot);
-            includeSelf = true;
-        }
-    };
-
-    // Every ancestor of an instance has a body, even without internal wires.
-    for (const auto& inner : instances) {
-        const auto* scope = owner(inner, false);
-        while (scope) {
-            hasBody.insert(*scope);
-            scope = owner(*scope, false);
-        }
-    }
-    for (const auto& [id, symbol] : system.symbol_table.symbols) {
-        if (hasBody.size() == instances.size()) break;
-        if (symbol.is_input || symbol.is_output) continue;
-        if (const auto* scope = owner(display(id), false)) hasBody.insert(*scope);
-    }
-    if (hasBody.size() == instances.size()) return {};
-
-    // Constraints in port-only modules can establish a body too. Separate
-    // conjuncts retain independent name sets; a parent binding is not a body.
-    std::vector<const exprt*> roots;
-    std::vector<const exprt*> pending{&system.trans_expr.trans(), &system.trans_expr.invar()};
-    while (!pending.empty()) {
-        const auto* expr = pending.back();
-        pending.pop_back();
-        if (expr->id() == ID_and) {
-            for (auto it = expr->operands().rbegin(); it != expr->operands().rend(); ++it)
-                pending.push_back(&*it);
-        } else roots.push_back(expr);
-    }
-    for (const auto* root : roots) {
-        const std::string* enclosing = nullptr;
-        std::string firstName;
-        bool multipleNames = false, settled = false;
-        visitOperandDagUntil(*root, [&](const exprt& e) {
-            if (e.id() != ID_symbol && e.id() != ID_next_symbol) return false;
-            const auto name = display(e.get(ID_identifier));
-            const auto* scope = owner(name, true);
-            // Different owners meet at an ancestor already counted above.
-            // More names cannot move that common scope down into a new body.
-            if (!scope || hasBody.count(*scope) ||
-                (enclosing && scope != enclosing)) {
-                settled = true;
-                return true;
-            }
-            if (!enclosing) {
-                enclosing = scope;
-                firstName = name;
-            } else multipleNames |= name != firstName;
-            return false;
-        });
-        if (!settled && multipleNames) hasBody.insert(*enclosing);
-    }
-
-    BlackboxSet blackboxes;
-    for (const auto& instance : instances)
-        if (!hasBody.count(instance)) blackboxes.insert(instance);
-    return blackboxes;
-}
-
-AliasClasses aliasClasses(const std::map<irep_idt, irep_idt>& aliases) {
-    AliasClasses classes;
-    for (const auto& alias : aliases) classes[alias.second].push_back(alias.first);
-    return classes;
-}
-
-bool singlePathPlacement = true;
-
-// Follow one full, non-reader child per level. Keep off-path reach records,
-// but mark them unplaced and report where the chain stopped.
-void placeSinglePath(std::vector<PropertyLanding>& rows, std::vector<StoppedAbove>* stopped) {
-    std::map<std::string, std::vector<std::size_t>> byProperty;
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        const auto& row = rows[i];
-        if (row.isAssumption || row.isResetContract) continue;
-        if (row.result != LoweringCoverage::Full &&
-            !(row.result == LoweringCoverage::Partial && row.isAssumptionHere)) continue;
-        byProperty[row.property].push_back(i);
-    }
-    std::size_t unplaced = 0;
-    auto parentOf = [](const PropertyLanding& row) {
-        return row.edge->parentInstance;
-    };
-    for (const auto& [property, indices] : byProperty) {
-        std::map<std::string, std::vector<std::size_t>> children;
-        for (auto i : indices)
-            if (rows[i].result == LoweringCoverage::Full)
-                children[parentOf(rows[i])].push_back(i);
-        std::set<std::string> chain;
-        std::string here, reason = "deepest";
-        for (;;) {
-            const auto next = children.find(here);
-            if (next == children.end() || next->second.empty()) break;
-            if (next->second.size() > 1) { reason = "shared-by-siblings"; break; }
-            const auto& child = rows[next->second.front()];
-            if (child.isAssumptionHere) { reason = "not-established-here"; break; }
-            chain.insert(child.instance);
-            here = child.instance;
-        }
-        if (reason == "deepest" && indices.size() == chain.size()) continue;
-        for (auto i : indices) {
-            auto& row = rows[i];
-            if (chain.count(row.instance)) continue;
-            const bool below = here.empty() || row.instance.rfind(here + ".", 0) == 0;
-            row.placed = false;
-            row.stoppedAt = here;
-            row.stopReason = below ? reason : "off-path";
-            if (below && row.result == LoweringCoverage::Partial && reason == "deepest")
-                row.stopReason = "not-established-here";
-            unplaced++;
-            if (stopped) stopped->push_back({row.property, row.instance, here, row.stopReason});
-        }
-    }
-    if (unplaced)
-        std::cerr << "placement: " << unplaced << " landing(s) not placed by the single-path rule "
-                  << "(the property stays at the parent; see stopped_above in transport.json)\n";
-}
-
-namespace {
-
-// Rows of the search: how many there were, and what deduplication did with them.
-struct RouteTally {
-    std::size_t before = 0, collapsed = 0, disagreed = 0;
-};
-
-// Keep one row for each instance: any arrival beats a refusal, then the
-// shallowest route wins, then the first one found.
-void deduplicateRoutes(std::vector<PropertyLanding>& rows, RouteTally& tally) {
-    tally.before += rows.size();
-    std::set<std::string> arrived;
-    for (const auto& row : rows)
-        if (row.result != LoweringCoverage::Blocked)
-            arrived.insert(row.property + '\0' + row.instance);
-    rows.erase(
-        std::remove_if(rows.begin(), rows.end(), [&](const PropertyLanding& row) {
-            return row.result == LoweringCoverage::Blocked &&
-                   arrived.count(row.property + '\0' + row.instance) != 0;
-        }),
-        rows.end());
-
-    stableSortTransports(rows, [](const PropertyLanding& a, const PropertyLanding& b) {
-        if (a.property != b.property) return a.property < b.property;
-        if (a.instance != b.instance) return a.instance < b.instance;
-        return a.routeDepth < b.routeDepth;
-    });
-    std::map<std::string, LoweringCoverage> kept;
-    rows.erase(
-        std::remove_if(rows.begin(), rows.end(), [&](const PropertyLanding& row) {
-            const auto [known, first] =
-                kept.emplace(row.property + '\0' + row.instance, row.result);
-            if (first) return false;
-            tally.collapsed++;
-            if (known->second != row.result) {
-                tally.disagreed++;
-                std::cerr << "two routes disagree: " << row.property << " at "
-                          << row.instance << " is " << toString(known->second)
-                          << " and " << toString(row.result) << "\n";
-            }
-            return true;
-        }),
-        rows.end());
-}
-
-// Pushes one property at a time down every instance edge it can cross. The
-// edge indexes and the reach cache are shared by all properties.
+// Every step of the search crosses one instance edge.
 class RouteSearch {
 public:
-    RouteSearch(const std::vector<InstanceEdge>& edges,
-                const std::map<irep_idt, irep_idt>& aliases,
-                const Attribution& attribution, const BlackboxSet& blackboxes,
-                const symbolic::CombinationalDefinitions* definitions)
-        : edges(edges), aliases(aliases), attribution(attribution),
-          definitions(definitions), classes(aliasClasses(aliases)) {
-        // Complement definitions across the whole design, read once.
+    RouteSearch(const std::vector<InstanceEdge>& edges, const std::map<irep_idt, irep_idt>& aliases,
+                const symbolic::CombinationalDefinitions& definitions)
+        : aliases(aliases), definitions(definitions) {
         const auto complements = collectComplements(edges);
         crossings.reserve(edges.size());
-        for (const auto& edge : edges)
-            crossings.push_back({std::make_shared<const InstanceEdge>(edge),
-                                 prepareEdge(edge, aliases, blackboxes, complements)});
+        for (const auto& edge : edges) {
+            crossings.push_back({&edge, {}, {}});
+            for (const auto& binding : edge.bindings) index(binding, complements, crossings.back());
+        }
     }
 
-    std::vector<PropertyLanding> lower(const sva::Property& source, RouteTally& tally);
+    // Each landing of a property, whole or in part.
+    std::vector<PropertyLanding> lower(const sva::Property&) const;
 
 private:
     struct Crossing {
-        std::shared_ptr<const InstanceEdge> edge;
-        PreparedEdge prepared;
+        const InstanceEdge* edge;
+        // By the signal in the binding, and by the representative of its aliases.
+        PortIndex direct, canonical;
     };
-
-    // The property as it arrived at an instance, from where it can go deeper.
-    struct Arrival {
+    // The property where it arrived, and without its abort if that may be dropped.
+    struct Arrived {
+        const sva::Property& property;
         exprt sentence;
         bool abortDropped = false;
-        std::string instance;  // empty at the top
-        std::size_t depth = 0;
-        // Rows this arrival came through, top first. The round trip of
-        // anything pushed from here undoes every one of them.
-        std::vector<std::size_t> route;
+        std::vector<symbol_exprt> signals = sva::signals(sentence);
+        std::optional<exprt> body = property.isAssumption || property.isResetContract
+                                        ? std::nullopt : sva::withoutAbort(sentence);
+        std::vector<symbol_exprt> bodySignals = body ? sva::signals(*body) : std::vector<symbol_exprt>{};
+    };
+    struct Carried {
+        PropertyLanding landing;
+        bool whole = true;
+        bool any = false;  // a signal besides clock and reset arrived
     };
 
-    PropertyLanding cross(const Arrived& from, const Crossing& crossing) {
-        return transportDownPrepared(from, crossing.edge, aliases, attribution,
-                                     classes, reachCache, crossing.prepared);
+    irep_idt canonical(const irep_idt& name) const {
+        const auto alias = aliases.find(name);
+        return alias == aliases.end() ? name : alias->second;
     }
+    void index(const PortBinding&, const Complements&, Crossing&) const;
+    Carried carry(const exprt& sentence, const std::vector<symbol_exprt>& signals, const Crossing&) const;
+    std::optional<PropertyLanding> cross(const Arrived&, const Crossing&) const;
+    std::optional<PropertyLanding> crossExpanded(const Arrived&, const Crossing&) const;
 
-    // Replace parent signals that do not cross the edge by their combinational
-    // definitions, and return the landing when that carries the whole property.
-    std::optional<PropertyLanding> crossExpanded(const Arrived& parent, const Crossing& crossing);
-
-    const std::vector<InstanceEdge>& edges;
     const std::map<irep_idt, irep_idt>& aliases;
-    const Attribution& attribution;
-    const symbolic::CombinationalDefinitions* definitions;
-    // Inverted once: the search walks forward and the map is keyed the other way.
-    const AliasClasses classes;
-    std::vector<Crossing> crossings;  // parallel to `edges'
-    ReachCache reachCache;
+    const symbolic::CombinationalDefinitions& definitions;
+    std::vector<Crossing> crossings;
 };
 
-std::optional<PropertyLanding> RouteSearch::crossExpanded(
-    const Arrived& parent, const Crossing& crossing) {
-    const auto& edge = *crossing.edge;
-    const auto& inverse = crossing.prepared.inverse;
-    const auto& direct = crossing.prepared.direct;
-    const auto available = [&](const symbol_exprt& symbol) {
-        const auto id = symbol.get_identifier();
-        const auto alias = aliases.find(id);
-        const auto key = alias == aliases.end() ? id : alias->second;
-        const auto shown = display(id), prefix = edge.instance + '.';
-        return shown.compare(0, prefix.size(), prefix) == 0 ||
-               direct.whole.count(id) || direct.slices.count(id) ||
-               inverse.whole.count(key) || inverse.slices.count(key);
+void RouteSearch::index(const PortBinding& binding, const Complements& complements, Crossing& crossing) const {
+    const auto& port = binding.port;
+    const auto each = [&](const irep_idt& signal, const auto& record) {
+        record(crossing.direct, signal);
+        record(crossing.canonical, canonical(signal));
     };
-    auto expanded = definitions->expand(parent.observations, edge.instance, available);
+    const auto isOutside = [&](const irep_idt& signal) { return !inside(display(signal), crossing.edge->instance); };
+
+    if (binding.kind == BindingKind::Whole) {
+        const auto* source = &binding.parentExpr;
+        while (source->id() == ID_typecast) source = &to_typecast_expr(*source).op();
+        const auto& signal = to_symbol_expr(*source).get_identifier();
+        if (!isOutside(signal)) return;
+        each(signal, [&](PortIndex& ports, const irep_idt& key) {
+            ports.whole.emplace(key, port);
+            if (binding.isOutput) ports.driven.insert({key, port.get_identifier()});
+        });
+        // The net is the complement of another signal, which is then the
+        // complement of this port.
+        const auto complement = complements.find(signal);
+        if (complement != complements.end() && complement->second.type() == port.type())
+            each(complement->second.get_identifier(), [&](PortIndex& ports, const irep_idt& key) {
+                ports.complemented.emplace(key, port);
+                if (binding.isOutput) ports.driven.insert(key);
+            });
+    } else if (binding.kind == BindingKind::Partial) {
+        for (const auto& [signal, slice] : fixedMemberLayout(binding)) {
+            if (!isOutside(signal)) continue;
+            each(signal, [&, &slice = slice](PortIndex& ports, const irep_idt& key) {
+                ports.slices[key].push_back(slice);
+                if (binding.isOutput) ports.driven.insert({key, port.get_identifier()});
+            });
+        }
+    } else if (binding.kind == BindingKind::Computed && !binding.isOutput) {
+        // The front end inlines `assign v = ~s' into the binding as often as it
+        // keeps the wire.
+        const auto& value = binding.parentExpr;
+        if (value.id() != ID_bitnot && value.id() != ID_not) return;
+        const auto& source = to_unary_expr(value).op();
+        if (source.id() == ID_symbol && source.type() == port.type())
+            each(to_symbol_expr(source).get_identifier(),
+                 [&](PortIndex& ports, const irep_idt& key) { ports.complemented.emplace(key, port); });
+    }
+}
+
+// Rewrite the sentence through the bindings of one edge, which hold in every
+// cycle. A signal that no binding carries leaves the landing incomplete.
+RouteSearch::Carried RouteSearch::carry(const exprt& sentence, const std::vector<symbol_exprt>& signals,
+                                        const Crossing& crossing) const {
+    Carried carried;
+    auto& landing = carried.landing;
+    landing.edge = crossing.edge;
+    landing.sentence = sentence;
+    landing.inputsOnly = true;
+    bool complemented = false;
+
+    for (const auto& symbol : signals) {
+        const auto& identifier = symbol.get_identifier();
+        const auto shown = display(identifier);
+        const auto arrives = [&](const std::string& port, bool driven) {
+            landing.bindings.emplace_back(shown, port);
+            if (driven) landing.inputsOnly = false;
+            carried.any |= !clockOrReset(port);
+        };
+        // The signal can already be one of this instance.
+        if (inside(shown, crossing.edge->instance)) {
+            arrives(shown, true);
+            continue;
+        }
+        // Keep the binding of the signal itself when it has one. Two aliases on
+        // one port would lose their equality, which the child alone cannot know.
+        const bool isDirect = crossing.direct.carries(identifier);
+        const auto& ports = isDirect ? crossing.direct : crossing.canonical;
+        const auto key = isDirect ? identifier : canonical(identifier);
+        const auto through = [&](const symbol_exprt& port) {
+            // A net on both an input and an output is driven by the child.
+            arrives(display(port.get_identifier()), ports.driven.count(port.get_identifier()) ||
+                                                        crossing.canonical.driven.count(canonical(identifier)));
+        };
+
+        if (const auto whole = ports.whole.find(key); whole != ports.whole.end()) {
+            // The port can have another type with the same bits, such as a
+            // vector for a packed struct.
+            landing.substitution.emplace(identifier, typecast_exprt::conditional_cast(whole->second, symbol.type()));
+            through(whole->second);
+            continue;
+        }
+        if (const auto slices = ports.slices.find(key); slices != ports.slices.end()) {
+            // The property may read only bits that the port carries.
+            const bool isCarried = std::any_of(slices->second.begin(), slices->second.end(), [&](const Slice& slice) {
+                auto attempt = landing.sentence;
+                bool wholeRead = false;
+                if (!symbolic::rebase(attempt, identifier, slice.port, slice.segments, slice.wholeSignal, &wholeRead))
+                    return false;
+                landing.sentence = std::move(attempt);
+                landing.rebases.push_back({symbol, slice.port, slice.segments, slice.wholeSignal, wholeRead});
+                through(slice.port);
+                return true;
+            });
+            if (!isCarried) carried.whole = false;
+            continue;
+        }
+        const auto complement = ports.complemented.find(key);
+        if (complement != ports.complemented.end() && complement->second.type() == symbol.type()) {
+            landing.substitution.emplace(identifier, symbolic::complementOf(complement->second));
+            complemented = true;
+            through(complement->second);
+            continue;
+        }
+        carried.whole = false;
+    }
+
+    if (signals.empty()) carried.whole = false;
+    if (!carried.whole) {
+        landing.sentence = nil_exprt{};
+    } else {
+        landing.sentence = symbolic::substituteAtoms(std::move(landing.sentence), landing.substitution);
+        if (complemented) symbolic::simplifyComplements(landing.sentence);
+    }
+    return carried;
+}
+
+// The property at one instance, or nothing if it did not arrive.
+std::optional<PropertyLanding> RouteSearch::cross(const Arrived& from, const Crossing& crossing) const {
+    auto carried = carry(from.sentence, from.signals, crossing);
+    carried.landing.abortDropped = from.abortDropped;
+    if (!carried.whole && from.body) {
+        auto body = carry(*from.body, from.bodySignals, crossing);
+        if (body.whole) {
+            carried = std::move(body);
+            carried.landing.abortDropped = true;
+        }
+    }
+    if (!carried.whole && !carried.any) return {};
+
+    auto& landing = carried.landing;
+    landing.property = from.property.name;
+    landing.isAssumption = from.property.isAssumption;
+    landing.isResetContract = from.property.isResetContract;
+    landing.source = from.sentence;
+    // Such an assertion can hold for any input.
+    if (landing.abortDropped || sva::hasLocalVariables(from.sentence)) landing.inputsOnly = false;
+    if (!carried.whole) landing.refusal = "arrives partial";
+    return std::move(landing);
+}
+
+// Replace the parent signals that do not cross the edge by their combinational
+// definitions. Nothing, unless that carries the whole property.
+std::optional<PropertyLanding> RouteSearch::crossExpanded(const Arrived& from, const Crossing& crossing) const {
+    const auto& instance = crossing.edge->instance;
+    auto expanded = definitions.expand(from.signals, instance, [&](const symbol_exprt& symbol) {
+        const auto& id = symbol.get_identifier();
+        return inside(display(id), instance) || crossing.direct.carries(id) || crossing.canonical.carries(canonical(id));
+    });
     if (expanded.empty()) return {};
 
-    const auto rewritten = symbolic::substituteAtoms(parent.sentence, expanded);
-    auto landing = cross({parent.property, rewritten, parent.abortDropped}, crossing);
-    if (landing.result != LoweringCoverage::Full || !landing.roundTrips) return {};
-    landing.source = parent.sentence;
-    landing.expandedDefinitions =
-        std::make_shared<const std::map<irep_idt, exprt>>(std::move(expanded));
-    for (const auto& [id, value] : *landing.expandedDefinitions) {
+    auto landing = cross({from.property, symbolic::substituteAtoms(from.sentence, expanded), from.abortDropped}, crossing);
+    if (!landing || !landing->refusal.empty()) return {};
+    landing->source = from.sentence;
+    for (const auto& [id, value] : expanded) {
         std::ostringstream equation;
         equation << display(id) << " = " << format(value);
-        landing.flowEdges.push_back({"combinational-definition", equation.str(), edge.parentInstance});
+        landing->definitions.push_back(equation.str());
     }
-    landing.evidenceOrigin = parent.property.name;
-    landing.roundTrips = roundTripsToTop(parent.sentence, {&landing});
-    if (!landing.roundTrips) return {};
+    landing->expandedDefinitions = std::move(expanded);
+    if (!roundTripsToTop(from.sentence, {&*landing})) return {};
     return landing;
 }
 
-std::vector<PropertyLanding> RouteSearch::lower(const sva::Property& source,
-                                                RouteTally& tally) {
-    // The first frontier tries every edge, so there is at least one row for
-    // each. A refused row never enters the frontier: a later arrival at the
-    // same instance takes its slot, and otherwise the shallow first refusal
-    // stays. Reserving the slots once avoids copying rows as the vector grows.
-    std::vector<PropertyLanding> rows;
-    rows.reserve(edges.size());
-    std::vector<std::optional<std::size_t>> rowAt(edges.size());
-    std::vector<std::size_t> refused(edges.size(), 0);
-    std::size_t attempts = 0;
+std::vector<PropertyLanding> RouteSearch::lower(const sva::Property& property) const {
+    constexpr std::size_t top = -1;
+    std::vector<PropertyLanding> landings;
+    std::vector<std::size_t> above;  // the landing one step above each, or `top'
+    std::vector<std::size_t> pending{top};
+    std::vector<bool> reached(crossings.size(), false);
+    while (!pending.empty()) {
+        const auto here = pending.back();
+        pending.pop_back();
+        const Arrived from{property, here == top ? property.sentence : landings[here].sentence,
+                           here != top && landings[here].abortDropped};
 
-    std::vector<Arrival> frontier{{source.sentence, false, std::string{}, 0, {}}};
-    std::set<std::string> visited;
-    while (!frontier.empty()) {
-        const auto here = std::move(frontier.back());
-        frontier.pop_back();
-        const Arrived arrival{source, here.sentence, here.abortDropped};
+        for (std::size_t i = 0; i < crossings.size(); ++i) {
+            const auto& crossing = crossings[i];
+            if (reached[i] || (here != top && !inside(crossing.edge->instance, landings[here].edge->instance))) continue;
+            auto landing = cross(from, crossing);
+            if (!landing || !landing->refusal.empty())
+                if (auto expanded = crossExpanded(from, crossing)) landing = std::move(expanded);
+            if (!landing) continue;
+            reached[i] = true;
 
-        for (std::size_t position = 0; position < edges.size(); ++position) {
-            const auto& edge = edges[position];
-            // At the top every edge is below us; deeper, an edge elsewhere in
-            // the hierarchy cannot be reached and must not count as a refusal.
-            if (!here.instance.empty()) {
-                const auto prefix = here.instance + '.';
-                if (edge.instance.compare(0, prefix.size(), prefix) != 0) continue;
+            // Check the round trip through the whole route, not only this step.
+            if (landing->refusal.empty()) {
+                std::vector<const PropertyLanding*> hops{&*landing};
+                for (auto hop = here; hop != top; hop = above[hop]) hops.push_back(&landings[hop]);
+                if (!roundTripsToTop(property.sentence, hops))
+                    landing->refusal = "arrives, but undoing the bindings does not give back the source";
+                else
+                    pending.push_back(landings.size());
             }
-            if (visited.count(edge.instance)) continue;
-
-            auto landing = cross(arrival, crossings[position]);
-            if (definitions && landing.result != LoweringCoverage::Full)
-                if (auto expanded = crossExpanded(arrival, crossings[position]))
-                    landing = std::move(*expanded);
-            ++attempts;
-
-            // Hierarchy depth, not search steps: with aliases followed, one
-            // step can reach a grandchild.
-            landing.depth = edge.depth;
-            landing.routeDepth = here.depth;
-
-            // Below the first edge the round trip is checked against the
-            // original through the whole route, not only the parent's version.
-            if (landing.certified && !here.route.empty()) {
-                std::vector<const PropertyLanding*> hops{&landing};
-                for (auto it = here.route.rbegin(); it != here.route.rend(); ++it)
-                    hops.push_back(&rows[*it]);
-                landing.roundTrips = roundTripsToTop(source.sentence, hops);
-                const auto& previous = rows[here.route.back()];
-                if (!previous.flowEdges.empty()) {
-                    landing.flowEdges.insert(landing.flowEdges.begin(),
-                        previous.flowEdges.begin(), previous.flowEdges.end());
-                    landing.evidenceOrigin = source.name;
-                }
-            }
-
-            const bool arrived = landing.result != LoweringCoverage::Blocked;
-            auto& row = rowAt[position];
-            if (arrived) {
-                visited.insert(edge.instance);
-                // A partial landing is already about only some of the bits. A
-                // slice of a slice would compound an untracked approximation.
-                if (landing.result == LoweringCoverage::Full) {
-                    auto route = here.route;
-                    route.push_back(row.value_or(rows.size()));
-                    frontier.push_back(
-                        {landing.sentence, landing.abortDropped, edge.instance, landing.depth, std::move(route)});
-                }
-            } else {
-                ++refused[position];
-            }
-
-            if (!row) {
-                row = rows.size();
-                rows.push_back(std::move(landing));
-            } else if (arrived) {
-                rows[*row] = std::move(landing);
-            }
+            if (here != top)
+                landing->definitions.insert(landing->definitions.begin(), landings[here].definitions.begin(),
+                                            landings[here].definitions.end());
+            landings.push_back(std::move(*landing));
+            above.push_back(here);
         }
     }
+    return landings;
+}
 
-    // Count the refusals that never got a row of their own. Those replaced by
-    // an arrival are not duplicates.
-    tally.before += attempts - rows.size();
-    for (std::size_t i = 0; i < rowAt.size(); ++i)
-        if (refused[i] > 1 && rows[*rowAt[i]].result == LoweringCoverage::Blocked)
-            tally.collapsed += refused[i] - 1;
-    deduplicateRoutes(rows, tally);
-    return rows;
+// Follow the only child that has the assertion whole and drives a signal of it.
+std::vector<PropertyLanding> singlePath(std::vector<PropertyLanding> landings) {
+    std::map<std::string, std::vector<PropertyLanding*>> children;
+    for (auto& landing : landings)
+        if (landing.refusal.empty()) children[landing.edge->parentInstance].push_back(&landing);
+    std::vector<PropertyLanding> path;
+    for (std::string parent;;) {
+        const auto next = children.find(parent);
+        if (next == children.end() || next->second.size() != 1 || next->second.front()->inputsOnly) return path;
+        path.push_back(std::move(*next->second.front()));
+        parent = path.back().edge->instance;
+    }
 }
 
 }  // namespace
 
-std::vector<PropertyLanding> lowerProperties(
-    const sva::PropertySet& set,
-    const std::vector<InstanceEdge>& edges,
-    const std::map<irep_idt, irep_idt>& aliases,
-    const Attribution& attribution, const BlackboxSet& blackboxes,
-    std::vector<StoppedAbove>* stopped,
-    const symbolic::CombinationalDefinitions* definitions) {
-    RouteTally tally;
-    std::vector<std::vector<PropertyLanding>> lowered;
-    if (!set.properties.empty()) {
-        RouteSearch search(edges, aliases, attribution, blackboxes, definitions);
-        lowered.reserve(set.properties.size());
-        for (const auto& property : set.properties)
-            lowered.push_back(search.lower(property, tally));
-    }
-
+std::vector<PropertyLanding> lowerProperties(const sva::PropertySet& set, const std::vector<InstanceEdge>& edges,
+                                             const std::map<irep_idt, irep_idt>& aliases,
+                                             const symbolic::CombinationalDefinitions& definitions) {
+    const RouteSearch search(edges, aliases, definitions);
     std::vector<PropertyLanding> result;
-    std::size_t count = 0;
-    for (const auto& rows : lowered) count += rows.size();
-    result.reserve(count);
-    for (auto& rows : lowered) {
-        std::move(rows.begin(), rows.end(), std::back_inserter(result));
-        std::vector<PropertyLanding>().swap(rows);
+    for (const auto& property : set.properties) {
+        auto landings = search.lower(property);
+        if (!property.isAssumption && !property.isResetContract) landings = singlePath(std::move(landings));
+        std::move(landings.begin(), landings.end(), std::back_inserter(result));
     }
-    if (tally.collapsed)
-        std::cerr << tally.collapsed << " duplicate (property, instance) row(s) "
-                  << "collapsed, " << tally.disagreed << " with disagreeing verdicts\n";
-
-    stableSortTransports(result, [](const PropertyLanding& a, const PropertyLanding& b) {
+    std::stable_sort(result.begin(), result.end(), [](const PropertyLanding& a, const PropertyLanding& b) {
         if (a.property != b.property) return a.property < b.property;
-        if (a.depth != b.depth) return a.depth < b.depth;
-        return a.instance < b.instance;
+        if (a.edge->depth != b.edge->depth) return a.edge->depth < b.edge->depth;
+        return a.edge->instance < b.edge->instance;
     });
-
-    if (singlePathPlacement) placeSinglePath(result, stopped);
     return result;
 }
 
-void writeText(const std::vector<PropertyLanding>& transports, std::ostream& out) {
-    std::size_t full = 0, partial = 0, blocked = 0, abortDropped = 0;
-    std::size_t roundTripped = 0, constraints = 0, resetContracts = 0;
+std::vector<PropertyLanding> copyToEqualPorts(const PropertyLanding& assumption) {
+    std::map<exprt, std::vector<symbol_exprt>> inputs;
+    for (const auto& binding : assumption.edge->bindings)
+        if (!binding.isOutput && binding.kind == BindingKind::Whole && binding.parentExpr.id() == ID_symbol &&
+            binding.port.type() == binding.parentExpr.type())
+            inputs[binding.parentExpr].push_back(binding.port);
 
-    for (const auto& transport : transports) {
-        out << transport.property << "  ->  " << transport.instance << " : "
-            << transport.module << "   [" << toString(transport.result);
-        if (transport.result != LoweringCoverage::Blocked)
-            out << (transport.isAssumptionHere ? ", assume" : ", assert")
-                << (transport.mentionsInput ? ", contextual" : ", self");
-        if (transport.abortDropped) {
-            out << ", abort-dropped";
-            ++abortDropped;
-        }
-        out << "]\n";
-
-        for (const auto& fate : transport.fates) {
-            const auto codes = fate.reasons();
-            out << "    " << fate.parentSignal;
-            if (fate.reached)
-                out << "  ->  " << fate.childPort;
-            else
-                out << "  --  ";
-            if (!codes.empty())
-                out << "[" << toString(primaryReason(codes)) << "] ";
-            out << fate.blockedBy;
-            if (!fate.witness.empty()) out << " -- " << fate.witness;
-            out << '\n';
-        }
-
-        if (transport.result != LoweringCoverage::Blocked && !transport.roundTrips)
-            out << "    ROUND TRIP FAILED -- substituting sigma back does not "
-                   "recover the property\n";
-
-        if (transport.result != LoweringCoverage::Blocked) {
-            out << "    states " << shown(transport.sentence) << '\n';
-        }
-
-        out << '\n';
-
-        switch (transport.result) {
-            case LoweringCoverage::Full:
-                full++;
-                break;
-            case LoweringCoverage::Partial:
-                partial++;
-                break;
-            case LoweringCoverage::Blocked:
-                blocked++;
-                break;
-        }
-        if (transport.result != LoweringCoverage::Blocked && transport.roundTrips)
-            ++roundTripped;
-        if (transport.isAssumptionHere) {
-            ++constraints;
-            if (transport.isResetContract) ++resetContracts;
-        }
-    }
-
-    out << full << " full, " << partial << " partial, " << blocked
-        << " blocked; " << roundTripped << " of " << (full + partial)
-        << " round-trip\n";
-    if (abortDropped)
-        out << abortDropped << " abort-dropped assertion landing(s): stronger body; "
-               "target implies source; counterexamples require replay\n";
-    out << (full + partial - constraints) << " assertion(s) and "
-        << constraints << " assumption(s)";
-    if (resetContracts != 0)
-        out << " (" << resetContracts
-            << " of them reset-contract landing(s), which are environment "
-               "facts and not intent)";
-    out << "\n";
-}
-
-void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out,
-               const std::vector<sva::UnsupportedProperty>& refused,
-               const std::vector<AuthoredAssumeOverDriven>& driven,
-               const std::vector<StoppedAbove>& stopped) {
-    out << "{\n \"excluded\": [";
-    for (std::size_t i = 0; i < refused.size(); i++)
-        out << (i ? ",\n  " : "\n  ")
-            << "{\"property\": \"" << jsonEscape(refused[i].property)
-            << "\", \"reason\": \"" << jsonEscape(refused[i].reason) << "\"}";
-    out << (refused.empty() ? "" : "\n ") << "],\n";
-    // THE GUARD'S LEDGER, and only when it has something in it. A run that
-    // found none writes the manifest it always wrote, which is what keeps
-    // every recorded baseline in test/tools/ a statement about transport
-    // rather than about this key.
-    if (!driven.empty()) {
-        out << " \"authored_assume_over_driven\": [\n";
-        for (std::size_t i = 0; i < driven.size(); i++)
-            out << "  {\"property\": \"" << jsonEscape(driven[i].property)
-                << "\", \"instance\": \"" << jsonEscape(driven[i].instance)
-                << "\", \"module\": \"" << jsonEscape(driven[i].module)
-                << "\", \"signal\": \"" << jsonEscape(driven[i].signal) << "\"}"
-                << (i + 1 == driven.size() ? "\n" : ",\n");
-        out << " ],\n";
-    }
-    // The placement rule's ledger, only when it removed something, for the
-    // same reason as the guard's ledger above.
-    if (!stopped.empty()) {
-        out << " \"stopped_above\": [\n";
-        for (std::size_t i = 0; i < stopped.size(); i++)
-            out << "  {\"property\": \"" << jsonEscape(stopped[i].property)
-                << "\", \"instance\": \"" << jsonEscape(stopped[i].instance)
-                << "\", \"stopped_at\": \"" << jsonEscape(stopped[i].stoppedAt)
-                << "\", \"reason\": \"" << jsonEscape(stopped[i].reason) << "\"}"
-                << (i + 1 == stopped.size() ? "\n" : ",\n");
-        out << " ],\n";
-    }
-    out << " \"transports\": [\n";
-    for (std::size_t i = 0; i < transports.size(); i++) {
-        const auto& transport = transports[i];
-        out << "  {\"property\": \"" << jsonEscape(transport.property)
-            << "\", \"instance\": \"" << jsonEscape(transport.instance)
-            << "\", \"module\": \"" << jsonEscape(transport.module)
-            << "\", \"result\": \"" << toString(transport.result)
-            << "\", \"round_trip\": " << (transport.roundTrips ? "true" : "false")
-            << ", \"depth\": " << transport.depth
-            << ", \"route_depth\": " << transport.routeDepth
-            << ", \"assume_here\": "
-            << (transport.isAssumptionHere ? "true" : "false")
-            << ", \"certified\": "
-            << (transport.certified ? "true" : "false");
-        if (transport.abortDropped)
-            out << ", \"abort_dropped\": true, \"correspondence_direction\": \"target-implies-source\"";
-        // Only on the rows the placement rule left unplaced; an absent key
-        // means placed, which keeps every earlier manifest readable as is.
-        if (!transport.placed)
-            out << ", \"placed\": false, \"stopped_at\": \"" << jsonEscape(transport.stoppedAt)
-                << "\", \"stop_reason\": \"" << jsonEscape(transport.stopReason) << "\"";
-        // Always emit both observation lists, including empty ones.
-        const auto arrived = transport.arrived();
-        out << ", \"arrived\": [";
-        for (std::size_t a = 0; a < arrived.size(); a++)
-            out << (a ? ", " : "") << "\"" << jsonEscape(arrived[a]) << "\"";
-        out << "], \"dropped\": [";
-        const auto dropped = transport.dropped();
-        for (std::size_t d = 0; d < dropped.size(); d++) {
-            if (d) out << ", ";
-            out << "{\"signal\": \"" << jsonEscape(dropped[d].signal)
-                << "\", \"reason\": \"" << jsonEscape(dropped[d].reason)
-                << "\", \"reasons\": [";
-            for (std::size_t r = 0; r < dropped[d].reasons.size(); r++)
-                out << (r ? ", " : "") << "\"" << jsonEscape(dropped[d].reasons[r])
-                    << "\"";
-            out << "]}";
-        }
-        out << "]";
-        // The premise grade, on the records where the author's keyword makes
-        // it a premise question. An assertion has no grade -- it is Tier-1 or
-        // it is a note -- and printing one there would invite a reader to
-        // treat `sound-as-constraint' as a claim about the assertion.
-        if (transport.isAssumption)
-            out << ", \"assume_grade\": \""
-                << toString(assumeGrade(transport)) << "\"";
-        const auto copies = copyPortAssumptions(transport);
-        if (!copies.empty()) {
-            out << ", \"assumption_copies\": [";
-            for (std::size_t c = 0; c < copies.size(); ++c)
-                out << (c ? ", " : "") << "{\"from\": \""
-                    << jsonEscape(display(copies[c].from.get_identifier()))
-                    << "\", \"to\": \"" << jsonEscape(display(copies[c].to.get_identifier()))
-                    << "\", \"round_trip\": true}";
-            out << "]";
-        }
-        out << ", \"signals\": [";
-        for (std::size_t f = 0; f < transport.fates.size(); f++) {
-            const auto& fate = transport.fates[f];
-            const auto codes = fate.reasons();
-            const auto route = fate.path();
-            if (f != 0) out << ", ";
-            out << "{\"parent\": \"" << jsonEscape(fate.parentSignal)
-                << "\", \"reached\": " << (fate.reached ? "true" : "false")
-                << ", \"child_port\": \"" << jsonEscape(fate.childPort)
-                << "\", \"note\": \"" << jsonEscape(fate.blockedBy) << "\"";
-            if (fate.edge.kind == EdgeFact::Kind::AlreadyLocal)
-                out << ", \"edge\": \"already-local\"";
-            if (!codes.empty()) {
-                out << ", \"primary_reason_code\": \""
-                    << toString(primaryReason(codes)) << "\"";
-                out << ", \"all_reason_codes\": [";
-                // In precedence order, not discovery order, so two runs
-                // agree byte for byte whatever order the premises were
-                // written in.
-                bool firstCode = true;
-                for (auto candidate : PRECEDENCE)
-                    for (auto reason : codes)
-                        if (reason == candidate) {
-                            if (!firstCode) out << ", ";
-                            firstCode = false;
-                            out << "\"" << toString(candidate) << "\"";
-                        }
-                out << "]";
+    const auto signals = sva::signals(assumption.sentence);
+    const std::set<symbol_exprt> read(signals.begin(), signals.end());
+    std::vector<PropertyLanding> copies;
+    for (const auto& [parent, ports] : inputs)
+        for (const auto& from : ports) {
+            if (!read.count(from)) continue;
+            for (const auto& to : ports) {
+                // A port that the assumption already reads stays a separate signal.
+                if (read.count(to)) continue;
+                auto copy = assumption;
+                copy.sentence = symbolic::substituteAtoms(assumption.sentence, {{from.get_identifier(), to}});
+                if (symbolic::substituteAtoms(copy.sentence, {{to.get_identifier(), from}}) != assumption.sentence) continue;
+                for (auto& [signal, port] : copy.bindings)
+                    if (port == display(from.get_identifier())) port = display(to.get_identifier());
+                copies.push_back(std::move(copy));
             }
-            if (!route.empty()) {
-                out << ", \"path\": [";
-                for (std::size_t k = 0; k < route.size(); k++)
-                    out << (k ? ", " : "") << "\"" << route[k] << "\"";
-                out << "]";
-            }
-            if (!fate.witnessKind.empty())
-                out << ", \"witness_kind\": \"" << jsonEscape(fate.witnessKind)
-                    << "\", \"witness\": \"" << jsonEscape(fate.witness) << "\"";
-            out << "}";
         }
-        out << "]";
-        if (!transport.flowEdges.empty()) {
-            out << ", \"edges\": [{\"kind\": \"binding\"}";
-            for (const auto& flow : transport.flowEdges) {
-                out << ", {\"kind\": \"" << jsonEscape(flow.kind) << "\"";
-                if (!flow.record.empty())
-                    out << ", \"record\": \"" << jsonEscape(flow.record) << "\"";
-                if (!flow.detail.empty())
-                    out << ", \"instance\": \"" << jsonEscape(flow.detail) << "\"";
-                out << "}";
-            }
-            out << ", {\"kind\": \"binding\"}]";
-            out << ", \"evidence_origin\": \""
-                << jsonEscape(transport.evidenceOrigin) << "\"";
-        }
-        out << "}" << (i + 1 == transports.size() ? "\n" : ",\n");
-    }
-    out << " ]\n}\n";
+    return copies;
 }
 
 }  // namespace lowering

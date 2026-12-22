@@ -89,9 +89,8 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
         if (auto sentence = local_implication(property.original)) property.sentence = std::move(*sentence);
     }
 
-    const auto lowered = lowering::lowerDesign(design, set, lowering::LoweringConfig{});
+    const auto lowered = lowering::lowerDesign(design, set);
     const auto& edges = lowered.edges;
-    const auto& transports = lowered.transports;
 
     // One clock may have several names: aliases, and a child's input port
     // connected straight to the parent's signal.
@@ -128,29 +127,35 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
                                  "); veval supports a single clock");
     }
 
-    // An assumption that reaches an instance with an assertion but cannot be
-    // stated there is checked without it; the explanation must say so.
-    std::set<std::string> checked;
-    for (const auto& row : transports)
-        if (!row.isAssumption && lowering::isTier1(row)) checked.insert(row.instance);
-    for (const auto& row : transports) {
-        if (!row.isAssumption || row.isResetContract || !checked.count(row.instance)) continue;
-        if (lowering::usableAsAssumption(row)) continue;
-        std::string reason = "arrives " + lowering::toString(row.result);
-        if (!row.stopReason.empty()) reason += ", " + row.stopReason;
-        reporter.send(0, "missing", row.instance + '\t' + row.property + '\t' + reason);
+    std::map<std::string, const lowering::InstanceEdge*> checked;
+    for (const auto& landing : lowered.landings)
+        if (!landing.isAssumption && !landing.isResetContract && landing.refusal.empty())
+            checked.emplace(landing.edge->instance, landing.edge);
+    // An assumption that cannot be stated at a checked instance is missing from
+    // its check; the explanation must say so.
+    std::map<std::pair<std::string, std::string>, std::string> refusals;
+    for (const auto& landing : lowered.landings)
+        refusals.emplace(std::pair(landing.property, landing.edge->instance), landing.refusal);
+    std::set<std::string> assumptions;
+    for (const auto& property : set.properties)
+        if (property.isAssumption && !property.isResetContract) assumptions.insert(property.name);
+    for (const auto& assumption : assumptions) {
+        for (const auto& [instance, edge] : checked) {
+            const auto found = refusals.find({assumption, instance});
+            const auto reason = found == refusals.end() ? std::string("arrives blocked") : found->second;
+            if (!reason.empty()) reporter.send(0, "missing", instance + '\t' + assumption + '\t' + reason);
+        }
     }
     // [design] reset NAME (spec 25, 2.4.5): the input port of each checked
     // instance on the same net as the top's NAME gets the reset in its check.
     if (task.reset) {
         const auto reset = net(task.top->value + "." + task.reset->value.signal);
-        for (const auto& edge : edges) {
-            if (!checked.count(edge.instance)) continue;
-            for (const auto& binding : edge.bindings) {
+        for (const auto& [instance, edge] : checked) {
+            for (const auto& binding : edge->bindings) {
                 const auto port = strip(id2string(binding.port.get_identifier()));
-                const auto prefix = edge.instance + ".";
+                const auto prefix = instance + ".";
                 if (binding.isOutput || port.compare(0, prefix.size(), prefix) != 0 || net(port) != reset) continue;
-                reporter.send(0, "reset", edge.instance + '\t' + port.substr(prefix.size()));
+                reporter.send(0, "reset", instance + '\t' + port.substr(prefix.size()));
                 break;
             }
         }
@@ -159,12 +164,12 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     // leaves its check without the reset.
     for (const auto& property : set.properties) {
         if (!property.isResetContract) continue;
-        for (const auto& instance : checked) {
-            const auto found = lowered.environment.find(instance);
-            bool reset = false;
-            if (found != lowered.environment.end())
-                for (const auto& premise : found->second.premises)
-                    reset = reset || premise.source == environment::Premise::Source::ResetContract;
+        for (const auto& [instance, edge] : checked) {
+            const auto found = lowered.premises.find(instance);
+            const bool reset = found != lowered.premises.end() &&
+                std::any_of(found->second.begin(), found->second.end(), [](const auto& premise) {
+                    return premise.source == environment::Premise::Source::ResetContract;
+                });
             if (!reset)
                 reporter.send(0, "missing", instance + '\t' + property.name + '\t' +
                               "no initial-state reset can be stated here");
@@ -173,33 +178,21 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
 
     const namespacet ns(system.symbol_table);
     lowering::ModuleSpecOptions products;
-    products.boundary = task.top->value;
+    products.top = task.top->value;
     if (task.clock) products.clockPort = task.clock->value;
-    products.samplingClocks = set.samplingClocks;
     products.outDir = (scratch / "veval").string();
-    for (const auto& property : set.properties)
-        if (!property.isResetContract) ++products.boundaryProperties;
-    products.environmentFingerprint = lowered.environmentFingerprint;
-    products.environmentShown = lowered.environmentShown;
-    products.discharge = &lowered.discharge;
-    products.inputFiles = options.files;
-    products.includePaths = options.includePaths;
-    products.syncPerFile = true;
-    fs::create_directories(products.outDir);
     std::vector<VevalLanding> landings;
-    for (const auto& product : lowering::writeModuleSpecs(transports, lowered.aliases, ns, products).products) {
+    for (const auto& product : lowering::writeModuleSpecs(lowered, ns, products)) {
         VevalLanding landing;
         landing.instance = product.instance;
         landing.depth = product.depth;
         landing.product = fs::absolute(product.path);
         landing.wrapper = product.wrapper;
         landing.clock = product.clock;
-        if (const auto found = lowered.environment.find(product.instance); found != lowered.environment.end())
-            for (const auto& premise : found->second.premises) {
-                using Source = environment::Premise::Source;
-                if (premise.source == Source::TieOff) continue; // the product states it
+        if (const auto found = lowered.premises.find(product.instance); found != lowered.premises.end())
+            for (const auto& premise : found->second) {
                 VevalLanding::Premise item{premise.shown, {}, {}};
-                if (premise.source == Source::ResetContract) item.reset = reset_premise(premise.constraint);
+                if (premise.source == environment::Premise::Source::ResetContract) item.reset = reset_premise(premise.predicate);
                 else item.clamp = premise.expression;
                 landing.premises.push_back(std::move(item));
             }

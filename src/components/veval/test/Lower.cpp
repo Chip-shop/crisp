@@ -18,18 +18,13 @@ int main(int argc, char** argv) {
         if (argc == 6) options.includePaths = {argv[5]};
         auto design = veval::frontend::ElaboratedDesign::elaborate(options);
         const auto set = veval::sva::readProperties(design.transitionSystem(), design.messageHandler());
-        const auto lowered = veval::lowering::lowerDesign(design, set, {});
-        for (const auto& row : lowered.transports)
-            if (!row.functionPrintError.empty())
-                std::cout << row.instance << ' ' << row.property << ": " << row.functionPrintError << '\n';
+        const auto lowered = veval::lowering::lowerDesign(design, set);
+        for (const auto& landing : lowered.landings)
+            if (!landing.refusal.empty())
+                std::cout << landing.edge->instance << ' ' << landing.property << ": " << landing.refusal << '\n';
 
-        veval::lowering::ModuleSpecOptions products;
-        products.boundary = options.top;
-        products.outDir = argv[4];
-        products.inputFiles = options.files;
-        products.includePaths = options.includePaths;
         const namespacet ns(design.transitionSystem().symbol_table);
-        veval::lowering::writeModuleSpecs(lowered.transports, lowered.aliases, ns, products);
+        veval::lowering::writeModuleSpecs(lowered, ns, {options.top, {}, argv[4]});
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
