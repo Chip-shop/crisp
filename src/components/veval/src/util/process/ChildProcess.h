@@ -1,4 +1,4 @@
-// Helpers for callers that rely on waitpid/wait4 to own their children.
+// Small process helpers: owned children, close-on-exec descriptors, own path.
 #ifndef VEVAL_UTIL_CHILDPROCESS_H
 #define VEVAL_UTIL_CHILDPROCESS_H
 
@@ -6,8 +6,15 @@
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
+#include <stdexcept>
 #include <string>
+#include <sys/socket.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/proc_info.h>
+#endif
 
 namespace veval::util {
 
@@ -60,6 +67,43 @@ inline bool moveAboveStandardDescriptors(int& fd, std::string& error,
     return true;
 }
 
+
+// Darwin lacks the atomic CLOEXEC variants. This fallback sets the flag before
+// returning; callers must not fork concurrently with descriptor creation.
+inline int closeOnExecPair(int fds[2], bool socket) {
+#ifdef __APPLE__
+    if ((socket ? ::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) : ::pipe(fds)) < 0) return -1;
+    for (int i = 0; i < 2; ++i) {
+        if (::fcntl(fds[i], F_SETFD, FD_CLOEXEC) < 0) {
+            int saved = errno;
+            ::close(fds[0]); ::close(fds[1]); errno = saved; return -1;
+        }
+        if (socket) {
+            int enabled = 1;
+            if (::setsockopt(fds[i], SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof enabled) < 0) {
+                int saved = errno;
+                ::close(fds[0]); ::close(fds[1]); errno = saved; return -1;
+            }
+        }
+    }
+    return 0;
+#else
+    return socket ? ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds)
+                  : ::pipe2(fds, O_CLOEXEC);
+#endif
+}
+
+// Locate the running image independent of argv[0] and changes to cwd.
+inline std::filesystem::path currentExecutable() {
+#ifdef __APPLE__
+    char path[PROC_PIDPATHINFO_MAXSIZE]{};
+    if (::proc_pidpath(::getpid(), path, sizeof path) <= 0)
+        throw std::runtime_error("cannot locate the current executable");
+    return std::filesystem::canonical(path);
+#else
+    return std::filesystem::canonical("/proc/self/exe");
+#endif
+}
 } // namespace veval::util
 
 #endif

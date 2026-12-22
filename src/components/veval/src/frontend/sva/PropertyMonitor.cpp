@@ -40,9 +40,7 @@ std::string asString(const exprt& expr) {
     return frontend::displayName(out.str());
 }
 
-std::string escape(const std::string& s) {
-    return veval::util::jsonEscape(s);
-}
+using util::jsonEscape;
 
 // Collects design symbols, skipping the automaton's own state variable and
 // the `next` form of it.
@@ -643,22 +641,22 @@ void writeJson(const MonitorSet& set, std::ostream& out) {
     out << "{\n \"monitors\": [\n";
     for (std::size_t i = 0; i < set.monitors.size(); i++) {
         const auto& monitor = set.monitors[i];
-        out << "  {\"property\": \"" << escape(monitor.property)
-            << "\", \"source\": \"" << escape(monitor.sourceExpr)
+        out << "  {\"property\": \"" << jsonEscape(monitor.property)
+            << "\", \"source\": \"" << jsonEscape(monitor.sourceExpr)
             << "\", \"safety_only\": "
             << (monitor.isSafetyOnly() ? "true" : "false")
             << ", \"state\": \""
-            << escape(frontend::displayName(
+            << jsonEscape(frontend::displayName(
                    id2string(monitor.stateSymbol.get_identifier())))
-            << "\", \"init\": \"" << escape(asString(monitor.init))
-            << "\", \"trans\": \"" << escape(asString(monitor.trans))
-            << "\", \"error\": \"" << escape(asString(monitor.errorSignal))
+            << "\", \"init\": \"" << jsonEscape(asString(monitor.init))
+            << "\", \"trans\": \"" << jsonEscape(asString(monitor.trans))
+            << "\", \"error\": \"" << jsonEscape(asString(monitor.errorSignal))
             << "\", \"atoms_over\": [";
         auto symbols = monitor.atomSymbols();
         for (std::size_t s = 0; s < symbols.size(); s++) {
             if (s != 0) out << ", ";
             out << "\""
-                << escape(frontend::displayName(
+                << jsonEscape(frontend::displayName(
                        id2string(symbols[s].get_identifier())))
                 << "\"";
         }
@@ -666,8 +664,8 @@ void writeJson(const MonitorSet& set, std::ostream& out) {
     }
     out << " ],\n \"unsupported\": [\n";
     for (std::size_t i = 0; i < set.unsupported.size(); i++) {
-        out << "  {\"property\": \"" << escape(set.unsupported[i].property)
-            << "\", \"reason\": \"" << escape(set.unsupported[i].reason)
+        out << "  {\"property\": \"" << jsonEscape(set.unsupported[i].property)
+            << "\", \"reason\": \"" << jsonEscape(set.unsupported[i].reason)
             << "\"}" << (i + 1 == set.unsupported.size() ? "\n" : ",\n");
     }
     out << " ]\n}\n";

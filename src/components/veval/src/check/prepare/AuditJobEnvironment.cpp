@@ -1,7 +1,5 @@
 #include "AuditJobEnvironment.h"
-#include "ProjectEnvironment.h"
 #include "../../util/process/RunWithResourceLimits.h"
-#include "util/database/LoweringDatabase.h"
 #include "util/MeasureGeneration.h"
 #include <iostream>
 #include <map>

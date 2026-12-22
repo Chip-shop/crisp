@@ -1,9 +1,9 @@
 // Check saved lowering products without running generation again.
-#include "util/process/CurrentExecutablePath.h"
+#include "util/process/ChildProcess.h"
 #include "check/prepare/JobSchema.h"
-#include "check/run/SelectDeepestBranches.h"
+#include "check/run/LandingSelection.h"
 #include "../util/process/RunWithResourceLimits.h"
-#include "util/cli/CheckCommands.h"
+#include "util/cli/Commands.h"
 #include "util/task/TaskInputAndExecution.h"
 #include "util/task/RunProgressLog.h"
 #include "util/database/LoweringDatabase.h"

@@ -1,5 +1,5 @@
-#include "util/process/CurrentExecutablePath.h"
-#include "util/cli/CheckCommands.h"
+#include "util/process/ChildProcess.h"
+#include "util/cli/Commands.h"
 #include "check/run/RunPropertyChecks.h"
 #include "util/process/RunExternalCommand.h"
 #include <cmath>

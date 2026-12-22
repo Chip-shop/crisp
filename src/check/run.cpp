@@ -4,10 +4,8 @@
 #include "version.h"
 
 #include <util/process/ChildProcess.h>
-#include <util/process/CurrentExecutablePath.h>
 #include <util/process/ProcessGroup.h>
-#include <check/run/AncestorRecheck.h>
-#include <check/run/SelectDeepestBranches.h>
+#include <check/run/LandingSelection.h>
 #include <util/files/Sha256.h>
 
 #include <algorithm>

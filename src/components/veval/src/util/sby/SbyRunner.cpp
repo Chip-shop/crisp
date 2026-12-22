@@ -1,6 +1,6 @@
-#include "util/process/CurrentExecutablePath.h"
+#include "util/process/ChildProcess.h"
 #include "util/process/ProcessSession.h"
-#include "SbyRunner.h"
+#include "SbyHarness.h"
 #include "../process/RunWithResourceLimits.h"
 #include <algorithm>
 #include <cmath>

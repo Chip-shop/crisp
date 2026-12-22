@@ -1,4 +1,4 @@
-#include "CheckReport.h"
+#include "RunPropertyChecks.h"
 #include <algorithm>
 #include <map>
 #include <sstream>

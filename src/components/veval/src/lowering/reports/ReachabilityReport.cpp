@@ -13,9 +13,7 @@ namespace lowering {
 
 namespace {
 
-std::string escape(const std::string& text) {
-    return veval::util::jsonEscape(text);
-}
+using util::jsonEscape;
 
 // No observation arrived and no stop was recorded. Empty fates are not untouched.
 bool untouched(const PropertyLanding& transport) {
@@ -131,26 +129,26 @@ void writeJson(const std::vector<ReachRow>& report, std::ostream& out) {
             throw std::runtime_error(message.str());
         }
 
-        out << "  {\"entry\": \"" << escape(row.entry) << "\", \"kind\": \""
+        out << "  {\"entry\": \"" << jsonEscape(row.entry) << "\", \"kind\": \""
             << row.kind << "\", \"design_instances\": " << row.designInstances
             << ",\n   \"full\": [";
         for (std::size_t f = 0; f < row.full.size(); f++)
             out << (f ? ",\n            " : "")
-                << "{\"instance\": \"" << escape(row.full[f].instance)
+                << "{\"instance\": \"" << jsonEscape(row.full[f].instance)
                 << "\", \"depth\": " << row.full[f].depth << ", \"via\": \"binding\"}";
         out << "],\n   \"partial\": [";
         for (std::size_t p = 0; p < row.partial.size(); p++) {
             const auto& partial = row.partial[p];
             out << (p ? ",\n               " : "") << "{\"instance\": \""
-                << escape(partial.instance) << "\", \"depth\": "
+                << jsonEscape(partial.instance) << "\", \"depth\": "
                 << partial.depth << ", \"arrived\": [";
             for (std::size_t a = 0; a < partial.arrived.size(); a++)
-                out << (a ? ", " : "") << "\"" << escape(partial.arrived[a])
+                out << (a ? ", " : "") << "\"" << jsonEscape(partial.arrived[a])
                     << "\"";
             out << "], \"dropped\": [";
             for (std::size_t d = 0; d < partial.dropped.size(); d++) {
                 out << (d ? ", " : "") << "{\"signal\": \""
-                    << escape(partial.dropped[d].signal) << "\", \"reason\": \""
+                    << jsonEscape(partial.dropped[d].signal) << "\", \"reason\": \""
                     << partial.dropped[d].reason << "\", \"reasons\": [";
                 for (std::size_t r = 0; r < partial.dropped[d].reasons.size();
                      r++)
@@ -166,7 +164,7 @@ void writeJson(const std::vector<ReachRow>& report, std::ostream& out) {
         out << "],\n   \"blocked\": [";
         for (std::size_t b = 0; b < row.blocked.size(); b++) {
             out << (b ? ",\n               " : "") << "{\"instance\": \""
-                << escape(row.blocked[b].instance) << "\", \"depth\": "
+                << jsonEscape(row.blocked[b].instance) << "\", \"depth\": "
                 << row.blocked[b].depth << ", \"reason\": \""
                 << row.blocked[b].reason << "\", \"reasons\": [";
             for (std::size_t r = 0; r < row.blocked[b].reasons.size(); r++)

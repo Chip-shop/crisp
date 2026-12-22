@@ -1,7 +1,5 @@
 #include "RunPropertyChecks.h"
-#include "SelectDeepestBranches.h"
-#include "AncestorRecheck.h"
-#include "../results/CheckReport.h"
+#include "LandingSelection.h"
 #include "../../lowering/LoweringStore.h"
 #include "util/process/RunExternalCommand.h"
 #include <algorithm>

@@ -242,9 +242,7 @@ std::string display(const irep_idt& identifier) {
     return frontend::displayName(id2string(identifier));
 }
 
-std::string escape(const std::string& s) {
-    return veval::util::jsonEscape(s);
-}
+using util::jsonEscape;
 
 // One invertible run: port[portLo +: width] == signal[sigLo +: width].
 // A concatenation can contribute several runs; rewriting must cover every read.
@@ -2419,8 +2417,8 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
     out << "{\n \"excluded\": [";
     for (std::size_t i = 0; i < refused.size(); i++)
         out << (i ? ",\n  " : "\n  ")
-            << "{\"property\": \"" << escape(refused[i].property)
-            << "\", \"reason\": \"" << escape(refused[i].reason) << "\"}";
+            << "{\"property\": \"" << jsonEscape(refused[i].property)
+            << "\", \"reason\": \"" << jsonEscape(refused[i].reason) << "\"}";
     out << (refused.empty() ? "" : "\n ") << "],\n";
     // THE GUARD'S LEDGER, and only when it has something in it. A run that
     // found none writes the manifest it always wrote, which is what keeps
@@ -2429,10 +2427,10 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
     if (!driven.empty()) {
         out << " \"authored_assume_over_driven\": [\n";
         for (std::size_t i = 0; i < driven.size(); i++)
-            out << "  {\"property\": \"" << escape(driven[i].property)
-                << "\", \"instance\": \"" << escape(driven[i].instance)
-                << "\", \"module\": \"" << escape(driven[i].module)
-                << "\", \"signal\": \"" << escape(driven[i].signal) << "\"}"
+            out << "  {\"property\": \"" << jsonEscape(driven[i].property)
+                << "\", \"instance\": \"" << jsonEscape(driven[i].instance)
+                << "\", \"module\": \"" << jsonEscape(driven[i].module)
+                << "\", \"signal\": \"" << jsonEscape(driven[i].signal) << "\"}"
                 << (i + 1 == driven.size() ? "\n" : ",\n");
         out << " ],\n";
     }
@@ -2441,19 +2439,19 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
     if (!stopped.empty()) {
         out << " \"stopped_above\": [\n";
         for (std::size_t i = 0; i < stopped.size(); i++)
-            out << "  {\"property\": \"" << escape(stopped[i].property)
-                << "\", \"instance\": \"" << escape(stopped[i].instance)
-                << "\", \"stopped_at\": \"" << escape(stopped[i].stoppedAt)
-                << "\", \"reason\": \"" << escape(stopped[i].reason) << "\"}"
+            out << "  {\"property\": \"" << jsonEscape(stopped[i].property)
+                << "\", \"instance\": \"" << jsonEscape(stopped[i].instance)
+                << "\", \"stopped_at\": \"" << jsonEscape(stopped[i].stoppedAt)
+                << "\", \"reason\": \"" << jsonEscape(stopped[i].reason) << "\"}"
                 << (i + 1 == stopped.size() ? "\n" : ",\n");
         out << " ],\n";
     }
     out << " \"transports\": [\n";
     for (std::size_t i = 0; i < transports.size(); i++) {
         const auto& transport = transports[i];
-        out << "  {\"property\": \"" << escape(transport.property)
-            << "\", \"instance\": \"" << escape(transport.instance)
-            << "\", \"module\": \"" << escape(transport.module)
+        out << "  {\"property\": \"" << jsonEscape(transport.property)
+            << "\", \"instance\": \"" << jsonEscape(transport.instance)
+            << "\", \"module\": \"" << jsonEscape(transport.module)
             << "\", \"result\": \"" << toString(transport.result)
             << "\", \"round_trip\": " << (transport.roundTrips ? "true" : "false")
             << (transport.roundTripsOneHop != transport.roundTrips
@@ -2470,22 +2468,22 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
         // Only on the rows the placement rule left unplaced; an absent key
         // means placed, which keeps every earlier manifest readable as is.
         if (!transport.placed)
-            out << ", \"placed\": false, \"stopped_at\": \"" << escape(transport.stoppedAt)
-                << "\", \"stop_reason\": \"" << escape(transport.stopReason) << "\"";
+            out << ", \"placed\": false, \"stopped_at\": \"" << jsonEscape(transport.stoppedAt)
+                << "\", \"stop_reason\": \"" << jsonEscape(transport.stopReason) << "\"";
         // Always emit both observation lists, including empty ones.
         const auto arrived = transport.arrived();
         out << ", \"arrived\": [";
         for (std::size_t a = 0; a < arrived.size(); a++)
-            out << (a ? ", " : "") << "\"" << escape(arrived[a]) << "\"";
+            out << (a ? ", " : "") << "\"" << jsonEscape(arrived[a]) << "\"";
         out << "], \"dropped\": [";
         const auto dropped = transport.dropped();
         for (std::size_t d = 0; d < dropped.size(); d++) {
             if (d) out << ", ";
-            out << "{\"signal\": \"" << escape(dropped[d].signal)
-                << "\", \"reason\": \"" << escape(dropped[d].reason)
+            out << "{\"signal\": \"" << jsonEscape(dropped[d].signal)
+                << "\", \"reason\": \"" << jsonEscape(dropped[d].reason)
                 << "\", \"reasons\": [";
             for (std::size_t r = 0; r < dropped[d].reasons.size(); r++)
-                out << (r ? ", " : "") << "\"" << escape(dropped[d].reasons[r])
+                out << (r ? ", " : "") << "\"" << jsonEscape(dropped[d].reasons[r])
                     << "\"";
             out << "]}";
         }
@@ -2502,8 +2500,8 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
             out << ", \"assumption_copies\": [";
             for (std::size_t c = 0; c < copies.size(); ++c)
                 out << (c ? ", " : "") << "{\"from\": \""
-                    << escape(display(copies[c].from.get_identifier()))
-                    << "\", \"to\": \"" << escape(display(copies[c].to.get_identifier()))
+                    << jsonEscape(display(copies[c].from.get_identifier()))
+                    << "\", \"to\": \"" << jsonEscape(display(copies[c].to.get_identifier()))
                     << "\", \"round_trip\": true}";
             out << "]";
         }
@@ -2513,10 +2511,10 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
             const auto codes = fate.reasons();
             const auto route = fate.path();
             if (f != 0) out << ", ";
-            out << "{\"parent\": \"" << escape(fate.parentSignal)
+            out << "{\"parent\": \"" << jsonEscape(fate.parentSignal)
                 << "\", \"reached\": " << (fate.reached ? "true" : "false")
-                << ", \"child_port\": \"" << escape(fate.childPort)
-                << "\", \"note\": \"" << escape(fate.blockedBy) << "\"";
+                << ", \"child_port\": \"" << jsonEscape(fate.childPort)
+                << "\", \"note\": \"" << jsonEscape(fate.blockedBy) << "\"";
             if (fate.edge.kind == EdgeFact::Kind::AlreadyLocal)
                 out << ", \"edge\": \"already-local\"";
             if (!codes.empty()) {
@@ -2543,24 +2541,24 @@ void writeJson(const std::vector<PropertyLanding>& transports, std::ostream& out
                 out << "]";
             }
             if (!fate.witnessKind.empty())
-                out << ", \"witness_kind\": \"" << escape(fate.witnessKind)
-                    << "\", \"witness\": \"" << escape(fate.witness) << "\"";
+                out << ", \"witness_kind\": \"" << jsonEscape(fate.witnessKind)
+                    << "\", \"witness\": \"" << jsonEscape(fate.witness) << "\"";
             out << "}";
         }
         out << "]";
         if (!transport.flowEdges.empty()) {
             out << ", \"edges\": [{\"kind\": \"binding\"}";
             for (const auto& flow : transport.flowEdges) {
-                out << ", {\"kind\": \"" << escape(flow.kind) << "\"";
+                out << ", {\"kind\": \"" << jsonEscape(flow.kind) << "\"";
                 if (!flow.record.empty())
-                    out << ", \"record\": \"" << escape(flow.record) << "\"";
+                    out << ", \"record\": \"" << jsonEscape(flow.record) << "\"";
                 if (!flow.detail.empty())
-                    out << ", \"instance\": \"" << escape(flow.detail) << "\"";
+                    out << ", \"instance\": \"" << jsonEscape(flow.detail) << "\"";
                 out << "}";
             }
             out << ", {\"kind\": \"binding\"}]";
             out << ", \"evidence_origin\": \""
-                << escape(transport.evidenceOrigin) << "\"";
+                << jsonEscape(transport.evidenceOrigin) << "\"";
         }
         out << "}" << (i + 1 == transports.size() ? "\n" : ",\n");
     }

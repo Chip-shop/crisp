@@ -1,8 +1,6 @@
-#include "util/process/CurrentExecutablePath.h"
+#include "util/process/ChildProcess.h"
 #include "RunWithResourceLimits.h"
 #include "util/process/ProcessSession.h"
-#include "util/process/ChildProcess.h"
-#include "util/process/ProcessPipeCompatibility.h"
 #include <cerrno>
 #include <cmath>
 #include <cstring>

@@ -1,5 +1,5 @@
 // Keep the original design text, using the native parser to identify the wrapper.
-#include "../../util/cli/CheckCommands.h"
+#include "util/cli/Commands.h"
 #include "../../util/task/TaskInputAndExecution.h"
 #include <verilog/verilog_language.h>
 #include <verilog/verilog_preprocessor.h>

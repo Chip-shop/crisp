@@ -1,7 +1,6 @@
 // The shared frontend uses the CBMC run interface to call Spot. Each
 // invocation must release its capture pipe, including failed redirections.
 #include "ChildProcess.h"
-#include "ProcessPipeCompatibility.h"
 #include <util/run.h>
 
 #include <array>
