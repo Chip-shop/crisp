@@ -187,7 +187,7 @@ veval, `mode kind` and `mode pdr` require Spot's `ltl2tgba` on `PATH`. Set
 `veval only` under `[options]` to lower
 assertions and check their landing instances. `veval on` also checks remaining
 assertions on the whole design. Crisp links its veval support into the checker.
-Run `make veval` to build the standalone veval program.
+Run `make test-veval` for the tests of veval.
 
 ## Lasso certificates
 

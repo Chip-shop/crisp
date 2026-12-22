@@ -19,7 +19,7 @@ CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
 FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
 APP_OBJECTS := build/main.o build/check/run.o $(FRONT_OBJECTS)
 
-.PHONY: crisp clean ebmc slang-ebmc test test-front test-witness test-slang test-slang-unit test-smart deps smart smart-deps veval slang dist FORCE
+.PHONY: crisp clean ebmc slang-ebmc test test-front test-witness test-slang test-slang-unit test-veval test-smart deps smart smart-deps slang dist FORCE
 # The default target: Crisp, EBMC with the Slang front end, and the slang program that rtl-mode strict runs.
 crisp: build/crisp build/ebmc-slang slang
 
@@ -102,6 +102,12 @@ test-slang-unit: build/ebmc-slang
 	+$(EBMC_MAKE) "$(abspath build/tests/test-slang-unit)"
 	build/tests/test-slang-unit
 
+# veval's own tests: 16 CTests on programs built from the objects of build/crisp.
+test-veval: build/ebmc-slang
+	+$(EBMC_MAKE) test-veval
+	$(CMAKE) -S "$(VEVAL)/test" -B build/tests/veval -DBIN="$(abspath build/tests)" -DEBMC="$(abspath $<)"
+	TMPDIR="$(abspath build/tests/veval)" ctest --test-dir build/tests/veval --output-on-failure -j "$(JOBS)"
+
 test: test-front test-witness
 	bash tests/cases/run.sh
 
@@ -149,9 +155,9 @@ smart-deps: $(SMART)/CMakeLists.txt
 	@if test -L "$(SMART_DEPS_ROOT)"; then unlink "$(SMART_DEPS_ROOT)"; fi
 	SMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" CVC5_ROOT="$(abspath $(CVC5_ROOT))" "$(SMART_DEPS_INSTALL)" --build-deps
 
-.PHONY: $(SMART)/build $(VEVAL)/build
+.PHONY: $(SMART)/build
 $(SMART)/build: | $(SMART)/CMakeLists.txt
-$(SMART)/build $(VEVAL)/build:
+$(SMART)/build:
 	@if test -L "$@"; then unlink "$@"; fi; mkdir -p "$@"
 
 smart: ebmc slang smart-deps | $(SMART)/build
@@ -164,7 +170,3 @@ smart: ebmc slang smart-deps | $(SMART)/build
 test-smart: smart crisp
 	$(CMAKE) --build "$(SMART)/build" --target test_smart_ebmc --parallel "$(JOBS)"
 	bash tests/smart/run.sh
-
-veval: $(SLANG_PATCHED)/.patched | $(VEVAL)/build $(CBMC)/src/Makefile
-	$(CMAKE) -S "$(VEVAL)" -B "$(VEVAL)/build" -DCMAKE_BUILD_TYPE=Release -DCRISP_DRIVER_SOURCE_DIR:PATH=
-	$(CMAKE) --build "$(VEVAL)/build" --parallel "$(JOBS)"

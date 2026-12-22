@@ -1,8 +1,7 @@
 #pragma once
 // The lowering from an elaborated design to the inputs of writeModuleSpecs:
 // connectivity, property lowering, the local environment and the assumption
-// dependencies. veval's runLowering and Crisp (src/check/lower.cpp) both call
-// lowerDesign, so the two cannot drift apart: add any new step here.
+// dependencies. Crisp (src/check/lower.cpp) and veval's tests both call it.
 
 #include "frontend/rtl/ElaboratedDesign.h"
 #include "frontend/sva/PropertyMonitor.h"

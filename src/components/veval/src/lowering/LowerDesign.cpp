@@ -4,7 +4,6 @@
 #include "lowering/Symbolic/SignalAliases.h"
 #include "lowering/connectivity/ConnectionMap.h"
 #include "lowering/output/WriteLocalSpecs.h"
-#include "util/MeasureGeneration.h"
 
 #include <ebmc/transition_system.h>
 #include <util/namespace.h>
@@ -12,8 +11,6 @@
 
 #include <algorithm>
 #include <set>
-
-namespace generation = veval::profile;
 
 namespace veval {
 namespace lowering {
@@ -45,7 +42,7 @@ LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::M
     singlePathPlacement = config.placement == "single-path";
     LoweredDesign result;
     auto& edges = result.edges;
-    edges = generation::timed("design.connection-map", [&] { return connectionMap(system); });
+    edges = connectionMap(system);
     // The formal wrapper still binds its ports to the whole DUT. With root
     // placement, none of the edges inside that DUT are proof boundaries.
     if (config.placement == "root") {
@@ -55,25 +52,17 @@ LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::M
         if (edges.size() != 1 || !directWrapperInputs(edges.front(), system))
             throw LoweringRefused("root placement requires one DUT with distinct, directly wired wrapper inputs");
     }
-    result.aliases = generation::timed("design.aliases", [&] { return signalAliases(system); });
-    auto definitions = generation::timed("design.combinational-definitions", [&] {
-        return symbolic::CombinationalDefinitions(system, result.aliases);
-    });
+    result.aliases = signalAliases(system);
+    auto definitions = symbolic::CombinationalDefinitions(system, result.aliases);
     // Attribution explains failures but must not change the lowering result.
-    auto attribution = generation::timed("design.attribution", [&] {
-        return config.blind ? Attribution{} : attributionInputs(system, edges, result.aliases);
-    });
+    auto attribution = config.blind ? Attribution{} : attributionInputs(system, edges, result.aliases);
     // Blackbox detection is independent of the optional attribution pass.
-    auto blackboxes = generation::timed("design.blackboxes", [&] {
-        return blackboxInstances(system, edges);
-    });
+    auto blackboxes = blackboxInstances(system, edges);
     const namespacet ns(system.symbol_table);
     prepareLocalPortTypes(edges, ns);
     auto& transports = result.transports;
-    transports = generation::timed("transport.initial", [&] {
-        return lowerProperties(set, edges, result.aliases, attribution, blackboxes, &result.stoppedAbove,
+    transports = lowerProperties(set, edges, result.aliases, attribution, blackboxes, &result.stoppedAbove,
                                &definitions);
-    });
     prepareProductFunctions(transports, ns);
     if (config.placement == "root") {
         std::set<std::string> boundAssumptions;
@@ -93,9 +82,7 @@ LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::M
     if (config.lowered) config.lowered(result);
 
     // Share the same environment between products and saved-result matching.
-    result.environment = generation::timed("environment", [&] {
-        return environment::environment(transports, edges, system, ns);
-    });
+    result.environment = environment::environment(transports, edges, system, ns);
     const auto& profile = config.profile;
     std::map<std::string, std::set<std::string>> selectedAssumptions;
     if (!profile.isFull()) {

@@ -1,5 +1,5 @@
 // Shared SVA representation and violation-monitor construction. Lowering
-// rewrites design observations; the SBY frontend emits the same encoding.
+// rewrites its design observations.
 // This component does not run a model checker.
 //
 // General temporal conversion uses external Spot; bounded safety and

@@ -27,12 +27,8 @@ $(CRISP_LOWER): $(CRISP_ROOT)/src/check/lower.cpp $(CRISP_ROOT)/src/check/ebmc.m
 -include $(CRISP_LOWER:.o=.d)
 
 # veval's lowering (spec 25), compiled with the engine's flags and linked
-# against the engine's hw-cbmc libraries. veval's own CMake target
-# hw_cbmc_frontend recompiles those hw-cbmc sources, so it is not used; of
-# its two veval files, one is taken. The other, RunFrontendCommand.cpp,
-# replaces CBMC's run(), which the engine uses to start solvers such as yices
-# and Spot; Crisp keeps CBMC's run() for both the engine and veval. veval's code is not -Werror clean under the
-# engine's warning flags, so warnings stay warnings here.
+# against the engine's hw-cbmc libraries. veval's code is not -Werror clean
+# under the engine's warning flags, so warnings stay warnings here.
 CRISP_VEVAL := $(CRISP_ROOT)/src/components/veval/src
 CRISP_VEVAL_SOURCES := \
 	frontend/rtl/ElaboratedDesign.cpp frontend/rtl/PortEquations.cpp \
@@ -97,3 +93,18 @@ $(CRISP_ROOT)/build/tests/unit_tests.o: ../../unit/unit_tests.cpp
 
 $(CRISP_ROOT)/build/tests/test-slang-unit: $(CRISP_SLANG_UNIT) $(CRISP_ROOT)/build/tests/unit_tests.o $(filter-out main.o,$(OBJ)) $(CRISP_SLANG)
 	$(LINKBIN)
+
+# veval's test programs, one for each source in its test directory.
+CRISP_VEVAL_TESTS := $(patsubst %,$(CRISP_ROOT)/build/tests/veval-%,NestedArrayWrites MixedArrayDrivers DualPortRam Lower)
+$(CRISP_VEVAL_TESTS:=.o): $(CRISP_ROOT)/build/tests/veval-%.o: $(CRISP_VEVAL)/../test/%.cpp $(CRISP_ROOT)/src/check/ebmc.mk
+	@mkdir -p "$(@D)"
+	$(CXX) $(filter-out -Werror,$(CP_CXXFLAGS)) -I"$(CRISP_ROOT)/src" -I"$(CRISP_VEVAL)" -c $< -o $@
+	$(CRISP_DEPS)
+
+-include $(CRISP_VEVAL_TESTS:=.d)
+
+$(CRISP_VEVAL_TESTS): %: %.o $(CRISP_VEVAL_OBJECTS) $(filter-out main.o,$(OBJ)) $(CRISP_SLANG)
+	$(LINKBIN)
+
+test-veval: $(CRISP_VEVAL_TESTS)
+.PHONY: test-veval

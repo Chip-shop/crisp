@@ -1,6 +1,5 @@
 #include "util/database/JsonEscape.h"
 #include "PropertyLowering.h"
-#include "util/MeasureGeneration.h"
 #include "lowering/Symbolic/PropertySubstitution.h"
 #include "lowering/environment/CopyPortAssumptions.h"
 
@@ -626,7 +625,6 @@ class OperandSymbols {
         std::vector<irep_idt> names;
     };
     std::vector<CachedNames> cache;
-    std::uint64_t hits = 0, visited = 0;
     CachedNames& slot(const void* key) {
         auto hash = std::hash<const void*>{}(key);
         hash ^= hash >> 17;
@@ -635,10 +633,6 @@ class OperandSymbols {
         return cache[hash & (maxEntries - 1)];
     }
 public:
-    ~OperandSymbols() {
-        profile::count("attribution.symbol-cache-hits", hits);
-        profile::count("attribution.symbol-nodes", visited);
-    }
     std::vector<irep_idt> collect(const exprt& root) {
         if (cache.empty()) cache.resize(maxEntries);
         std::vector<irep_idt> names;
@@ -662,7 +656,6 @@ public:
             if (node.read().ref_count > 1) {
                 const auto& known = slot(key);
                 if (known.key == key) {
-                    ++hits;
                     names.insert(names.end(), known.names.begin(), known.names.end());
                     return;
                 }
@@ -674,7 +667,6 @@ public:
                 if (!pending.empty()) pending.back().complete = false;
                 return;
             }
-            ++visited;
             pending.push_back({&node, 0, names.size(), true});
             if (node.id() == ID_symbol || node.id() == ID_next_symbol)
                 names.push_back(node.get(ID_identifier));
@@ -795,26 +787,20 @@ void forEachDrive(const exprt& relation, bool delayed, Emit emit) {
     });
 }
 
-std::uint64_t normalizeDrives(ForwardDrives& forward) {
-    std::uint64_t edges = 0;
+void normalizeDrives(ForwardDrives& forward) {
     for (auto& entry : forward) {
         auto& targets = entry.second;
         std::sort(targets.begin(), targets.end());
         targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-        edges += targets.size();
     }
-    return edges;
 }
 
 ForwardDrives forwardDrives(const exprt& relation, bool delayed) {
-    profile::Phase timer(delayed ? "attribution.delayed-drives"
-                                : "attribution.combinational-drives");
     ForwardDrives forward;
-    profile::count("attribution.workers", 1);
     forEachDrive(relation, delayed, [&](const irep_idt& target, const irep_idt& source) {
         forward[source].push_back(target);
     });
-    profile::count("attribution.dependency-edges", normalizeDrives(forward));
+    normalizeDrives(forward);
     return forward;
 }
 } // namespace
@@ -1263,7 +1249,6 @@ PreparedEdge prepareEdge(const InstanceEdge& edge,
                          const std::map<irep_idt, irep_idt>& aliases,
                          const BlackboxSet& blackboxes,
                          const Complements& complements) {
-    profile::Measure preparation("transport.edge-index-build");
     auto indexes = invert(edge, aliases, complements);
     return {std::move(indexes[0]), std::move(indexes[1]),
             looksBlackboxed(edge, blackboxes)};
@@ -1955,8 +1940,6 @@ BlackboxSet blackboxInstances(const transition_systemt& system,
                 pending.push_back(&*it);
         } else roots.push_back(expr);
     }
-    profile::count("blackbox.constraints", roots.size());
-    profile::count("blackbox.workers", !roots.empty());
     for (const auto* root : roots) {
         const std::string* enclosing = nullptr;
         std::string firstName;
@@ -2050,13 +2033,11 @@ namespace {
 // Rows of the search: how many there were, and what deduplication did with them.
 struct RouteTally {
     std::size_t before = 0, collapsed = 0, disagreed = 0;
-    profile::Clock::duration dedupElapsed{};
 };
 
 // Keep one row for each instance: any arrival beats a refusal, then the
 // shallowest route wins, then the first one found.
 void deduplicateRoutes(std::vector<PropertyLanding>& rows, RouteTally& tally) {
-    const auto began = profile::Clock::now();
     tally.before += rows.size();
     std::set<std::string> arrived;
     for (const auto& row : rows)
@@ -2090,7 +2071,6 @@ void deduplicateRoutes(std::vector<PropertyLanding>& rows, RouteTally& tally) {
             return true;
         }),
         rows.end());
-    tally.dedupElapsed += profile::Clock::now() - began;
 }
 
 // Pushes one property at a time down every instance edge it can cross. The
@@ -2105,7 +2085,6 @@ public:
           definitions(definitions), classes(aliasClasses(aliases)) {
         // Complement definitions across the whole design, read once.
         const auto complements = collectComplements(edges);
-        profile::Phase indexing("transport.edge-index");
         crossings.reserve(edges.size());
         for (const auto& edge : edges)
             crossings.push_back({std::make_shared<const InstanceEdge>(edge),
@@ -2191,7 +2170,6 @@ std::optional<PropertyLanding> RouteSearch::crossExpanded(
 
 std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
                                                 RouteTally& tally) {
-    profile::Measure sourceWork("transport.source-work");
     // The first frontier tries every edge, so there is at least one row for
     // each. A refused row never enters the frontier: a later arrival at the
     // same instance takes its slot, and otherwise the shallow first refusal
@@ -2205,7 +2183,6 @@ std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
     std::vector<Arrival> frontier{{source, std::string{}, 0, {}}};
     std::set<std::string> visited;
     while (!frontier.empty()) {
-        profile::count("transport.frontier-pops");
         const auto here = std::move(frontier.back());
         frontier.pop_back();
         MonitorReadCache reads(here.monitor);
@@ -2220,7 +2197,6 @@ std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
             }
             if (visited.count(edge.instance)) continue;
 
-            profile::count("transport.down-calls");
             auto landing = cross(reads, crossings[position]);
             if (definitions && landing.result != LoweringCoverage::Full)
                 if (auto expanded = crossExpanded(here.monitor, reads, crossings[position],
@@ -2292,11 +2268,6 @@ std::vector<PropertyLanding> lowerProperties(
     const Attribution& attribution, const BlackboxSet& blackboxes,
     std::vector<StoppedAbove>* stopped,
     const symbolic::CombinationalDefinitions* definitions) {
-    profile::Phase callPhase("transport.call");
-    profile::count("transport.monitors", set.monitors.size());
-    profile::count("transport.edges", edges.size());
-    profile::count("transport.workers", !set.monitors.empty());
-
     RouteTally tally;
     std::vector<std::vector<PropertyLanding>> lowered;
     if (!set.monitors.empty()) {
@@ -2314,11 +2285,6 @@ std::vector<PropertyLanding> lowerProperties(
         std::move(rows.begin(), rows.end(), std::back_inserter(result));
         std::vector<PropertyLanding>().swap(rows);
     }
-    if (profile::enabled()) {
-        try { callPhase.measured["transport.dedup"] += profile::seconds(tally.dedupElapsed); }
-        catch (...) { callPhase.sink->fail("diagnostic measurement allocation failed"); }
-    }
-    profile::count("transport.rows-before-dedup", tally.before);
     if (tally.collapsed)
         std::cerr << tally.collapsed << " duplicate (property, instance) row(s) "
                   << "collapsed, " << tally.disagreed << " with disagreeing verdicts\n";
@@ -2329,7 +2295,6 @@ std::vector<PropertyLanding> lowerProperties(
         return a.instance < b.instance;
     });
 
-    profile::count("transport.rows-after-dedup", result.size());
     if (singlePathPlacement) placeSinglePath(result, stopped);
     return result;
 }

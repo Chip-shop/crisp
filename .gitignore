@@ -8,8 +8,6 @@
 /src/components/smartVerilog/.deps
 /src/components/smartVerilog/otherTools
 /src/components/smartVerilog/build
-/src/components/veval/build
-/src/components/veval/experiment/
 smart-work-*/
 *_assertion.sv
 __pycache__/
