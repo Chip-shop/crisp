@@ -69,6 +69,12 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     set.properties.erase(std::remove_if(set.properties.begin(), set.properties.end(), [&](const auto& p) {
         return !p.isAssumption && !selected(p.name);
     }), set.properties.end());
+    if (design.slangRefused)
+        set.properties.erase(std::remove_if(set.properties.begin(), set.properties.end(), [&](const auto& p) {
+            if (set.samplingClocks.count(p.name)) return false;
+            set.unsupported.push_back({p.name, "its clock is not known, and the design may have several", p.isAssumption});
+            return true;
+        }), set.properties.end());
 
     // Announce the assertions in source order; those veval cannot state get a reason.
     std::size_t index = 0;
@@ -162,23 +168,38 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
             else if (!found->second.empty()) lacks(instance, name, found->second);
         }
 
-    // [design] reset NAME (spec 25, 2.4.5): the input port of a checked
-    // instance on the same net as the top's NAME gets the reset in its check.
-    const auto inputOn = [&](const lowering::InstanceEdge& edge, const std::string& signal) {
+    // The input port of an instance that is on a net of the design.
+    const auto input = [&](const lowering::InstanceEdge& edge, const auto& matches) {
         const auto prefix = edge.instance + ".";
         for (const auto& binding : edge.bindings) {
             const auto shown = strip(id2string(binding.port.get_identifier()));
-            if (binding.isOutput || shown.compare(0, prefix.size(), prefix) != 0 || net(shown) != signal) continue;
-            if (auto port = shown.substr(prefix.size()); edge.ports.count(port)) return port;
+            if (binding.isOutput || shown.compare(0, prefix.size(), prefix) != 0) continue;
+            const auto port = shown.substr(prefix.size());
+            if (edge.ports.count(port) && matches(port, net(shown))) return port;
         }
         return std::string{};
+    };
+    const auto inputOn = [&](const lowering::InstanceEdge& edge, const std::string& signal) {
+        return input(edge, [&](const auto&, const auto& on) { return on == signal; });
     };
 
     const namespacet ns(system.symbol_table);
     lowering::ModuleSpecOptions products;
     products.top = task.top->value;
-    if (task.clock) products.clockPort = task.clock->value;
     products.outDir = (scratch / "veval").string();
+    // Sample a product where the flops of the instance step with the source
+    // properties: at the port on their clock, whatever its name is. A port on
+    // another net, such as a gated clock, is not that clock.
+    std::string sampled;
+    if (!clocks.empty()) sampled = *clocks.begin();
+    else if (task.clock) sampled = net(task.top->value + "." + task.clock->value);
+    for (const auto& [instance, edge] : checked) {
+        // Without a net, all flops step together: find a clock by its name.
+        const auto port = !sampled.empty() ? inputOn(*edge, sampled) : input(*edge, [](const auto& name, const auto&) {
+            return name == "clock" || name.compare(0, 3, "clk") == 0;
+        });
+        if (!port.empty()) products.clockPorts.emplace(instance, port);
+    }
     std::vector<VevalLanding> landings;
     for (const auto& product : lowering::writeModuleSpecs(lowered, ns, products)) {
         VevalLanding landing;
@@ -187,6 +208,7 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
         landing.product = fs::absolute(product.path);
         landing.wrapper = product.wrapper;
         landing.missing = missing[product.instance];
+        // [design] reset NAME (spec 25, 2.4.5): the port on the net of the top's NAME gets the reset.
         if (task.reset) {
             const auto& reset = task.reset->value;
             const auto port = inputOn(*checked.at(product.instance), net(task.top->value + "." + reset.signal));

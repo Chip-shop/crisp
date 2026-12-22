@@ -60,6 +60,10 @@ public:
     // that all diagnostics come out the same way.
     message_handlert& messageHandler() const;
 
+    // Slang refused this design, and this is the native reading, where all
+    // flops step together. The clocks of the design may differ.
+    bool slangRefused = false;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

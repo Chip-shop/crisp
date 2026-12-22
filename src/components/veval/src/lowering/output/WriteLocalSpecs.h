@@ -7,6 +7,7 @@
 
 #include "lowering/LowerDesign.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,15 +27,15 @@ struct LocalSpecProduct {
     std::string instance;
     std::size_t depth = 0;     // below the top
     std::string wrapper;       // module name in the file
-    std::string clock;         // sampling clock of every property in the file
     std::vector<Assertion> assertions;
 };
 
 struct ModuleSpecOptions {
     std::string top;
-    // The input that clocks every instance; empty finds one by its name.
-    std::string clockPort;
     std::string outDir;
+    // The input port of an instance on the net that the properties are sampled
+    // on. Without one, the wrapper has a clock of its own.
+    std::map<std::string, std::string> clockPorts;
 };
 
 // Spell the port types that a wrapper cannot declare as plain vectors.
