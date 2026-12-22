@@ -1135,6 +1135,8 @@ has 'two_ports_top.p_below  unknown'
 run 3 veval clock_default
 has 'default_clock_top.p_same  proved'
 has 'default_clock_top.p_other  unknown'
+run 0 veval delay
+[[ $(grep -c '^  delay_top\.p_[a-z]*  passed .*passed in delay_top\.u_child (veval), bmc depth 5' out) == 5 ]]
 run 3 veval no_reset
 has 'local counterexample in reset_top.u_child'
 run 0 veval aliases

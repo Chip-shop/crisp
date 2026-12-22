@@ -44,6 +44,7 @@ clock_gated_off
 clock_slots
 clock_slots_off
 clock_default
+delay
 
 [files]
 assumed: veval-assumed.sv
@@ -91,6 +92,7 @@ clock_gated_off: veval-clock.sv
 clock_slots: veval-clock.sv
 clock_slots_off: veval-clock.sv
 clock_default: veval-clock.sv
+delay: veval-delay.sv
 
 [design]
 assumed: top assumed_top
@@ -151,6 +153,7 @@ clock_gated_off: top gated_clock_top
 clock_slots: top two_ports_top
 clock_slots_off: top two_ports_top
 clock_default: top default_clock_top
+delay: top delay_top
 
 [options]
 veval only
@@ -185,6 +188,8 @@ clock_slots_off: frontend slang
 clock_slots_off: mode bmc
 clock_slots_off: veval off
 clock_default: frontend slang
+delay: frontend slang
+delay: mode bmc
 
 [resource]
 unfinished: timeout 2
