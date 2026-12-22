@@ -123,7 +123,6 @@ int runLowering(const CommandLineOptions& invocation) {
     std::vector<veval::lowering::AuthoredAssumeOverDriven> authoredOverDriven;
     veval::lowering::LoweringConfig config;
     config.placement = invocation.placement;
-    config.threads = invocation.generationThreads.value_or(1);
     config.blind = invocation.blind;
     config.profile = profile;
     config.lowered = [&](const veval::lowering::LoweredDesign& lowered) {

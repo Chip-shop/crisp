@@ -24,8 +24,6 @@ struct ReachRow {
     struct Landing {
         std::string instance;
         std::size_t depth = 0;
-        // binding / symeval, according to the recorded route.
-        std::string via;
     };
 
     struct Partial {

@@ -18,13 +18,6 @@ std::string jsonEscape(const std::string& text) {
     return veval::util::jsonEscape(text);
 }
 
-std::string shellQuote(const std::string& text) {
-    std::string quoted = "'";
-    for (char ch : text)
-        quoted += ch == '\'' ? "'\\''" : std::string(1, ch);
-    return quoted + "'";
-}
-
 std::string commandOutput(const std::string& command) {
     std::string output;
     auto* pipe = popen(command.c_str(), "r");

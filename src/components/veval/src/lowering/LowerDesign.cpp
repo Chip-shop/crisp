@@ -61,18 +61,18 @@ LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::M
     });
     // Attribution explains failures but must not change the lowering result.
     auto attribution = generation::timed("design.attribution", [&] {
-        return config.blind ? Attribution{} : attributionInputs(system, edges, result.aliases, config.threads);
+        return config.blind ? Attribution{} : attributionInputs(system, edges, result.aliases);
     });
     // Blackbox detection is independent of the optional attribution pass.
     auto blackboxes = generation::timed("design.blackboxes", [&] {
-        return blackboxInstances(system, edges, config.threads);
+        return blackboxInstances(system, edges);
     });
     const namespacet ns(system.symbol_table);
     prepareLocalPortTypes(edges, ns);
     auto& transports = result.transports;
     transports = generation::timed("transport.initial", [&] {
         return lowerProperties(set, edges, result.aliases, attribution, blackboxes, &result.stoppedAbove,
-                               config.threads, &definitions);
+                               &definitions);
     });
     prepareProductFunctions(transports, ns);
     if (config.placement == "root") {

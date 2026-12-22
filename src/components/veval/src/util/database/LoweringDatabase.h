@@ -23,7 +23,6 @@ class Database {
     std::unordered_map<std::string, sqlite3_stmt *> statements;
     sqlite3_stmt *statement(const std::string &);
     sqlite3_stmt *prepare(const std::string &, const std::vector<J> &);
-    Budget *budget = nullptr;
 
   public:
     fs::path path;
@@ -43,14 +42,6 @@ class Database {
     std::vector<std::string> deferIndexes();
     void commit();
     void rollback();
-    void watch(Budget *);
-    void node(const J &);
-    void route(const J &);
-    void discharge(const J &);
-    void history(const J &);
-    void arrival(const J &);
-    void relation(const J &);
-    void binding(const J &edge);
     void attempt(const J &result, const fs::path &path, const std::string &arm);
     // Optional S1 driver bookkeeping; existing producers/readers retain schema 1.
     void checkSchema();

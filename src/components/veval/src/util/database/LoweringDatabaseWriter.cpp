@@ -1,7 +1,6 @@
 #include "LoweringDatabaseWriter.h"
 #include "LoweringDatabase.h"
 #include "frontend/rtl/ElaboratedDesign.h"
-#include "util/process/ParallelBatches.h"
 #include "util/MeasureGeneration.h"
 #include <sstream>
 #include <unistd.h>
@@ -26,7 +25,7 @@ void writeDatabase(const fs::path &log, const lowering::DesignGraph &graph,
                    const std::vector<lowering::PropertyLanding> &transports,
                    const lowering::AssumptionDependencyReport &discharge,
                    const std::vector<lowering::InstanceEdge> &edges,
-                   const sva::MonitorSet &sources, std::size_t workers) {
+                   const sva::MonitorSet &sources) {
     auto final = fs::absolute(log / "consflow.sqlite");
     checkDatabaseDestination(log);
     auto pending = final.string() + ".pending." + std::to_string(getpid());
@@ -61,27 +60,18 @@ void writeDatabase(const fs::path &log, const lowering::DesignGraph &graph,
                         {u.property, kind(u.isAssumption, u.isResetContract), "refused", u.reason});
             {
                 profile::Phase phase("logs.database.nodes");
-                util::parallelBatches(graph.nodes.size(), 64, workers,
-                    [&](std::size_t begin, std::size_t end) {
-                        std::vector<std::vector<std::string>> encoded(end - begin);
-                        for (auto i = begin; i < end; ++i)
-                            for (const auto &binding : graph.nodes[i].fixedBindings)
-                                encoded[i - begin].push_back(canonical(json_irept(false).convert_from_irep(binding)));
-                        return encoded;
-                    }, [&](std::size_t begin, auto encoded) {
-                        for (std::size_t j = 0; j < encoded.size(); ++j) {
-                            const auto &n = graph.nodes[begin + j];
-                            db.execValues("INSERT INTO instances VALUES(?,?,?,?,?,?)",
-                                {n.instance, n.module, std::int64_t(n.depth), n.parent, n.scope, n.environmentProfile});
-                            std::int64_t ordinal = 0;
-                            for (const auto &p : n.premises)
-                                db.execValues("INSERT INTO node_premises VALUES(?,?,?,?,?)",
-                                    {n.instance, ordinal++, p.assume, p.arrival, p.grade});
-                            ordinal = 0;
-                            for (const auto &binding : encoded[j])
-                                db.execValues("INSERT INTO fixed_bindings VALUES(?,?,?)", {n.instance, ordinal++, binding});
-                        }
-                    });
+                for (const auto &n : graph.nodes) {
+                    db.execValues("INSERT INTO instances VALUES(?,?,?,?,?,?)",
+                        {n.instance, n.module, std::int64_t(n.depth), n.parent, n.scope, n.environmentProfile});
+                    std::int64_t ordinal = 0;
+                    for (const auto &p : n.premises)
+                        db.execValues("INSERT INTO node_premises VALUES(?,?,?,?,?)",
+                            {n.instance, ordinal++, p.assume, p.arrival, p.grade});
+                    ordinal = 0;
+                    for (const auto &binding : n.fixedBindings)
+                        db.execValues("INSERT INTO fixed_bindings VALUES(?,?,?)",
+                            {n.instance, ordinal++, canonical(json_irept(false).convert_from_irep(binding))});
+                }
             }
             {
                 profile::Phase phase("logs.database.routes");
@@ -124,44 +114,23 @@ void writeDatabase(const fs::path &log, const lowering::DesignGraph &graph,
             }
             {
                 profile::Phase phase("logs.database.bindings");
-                // The general formatter may construct IR temporaries. Run it
-                // before workers borrow the immutable identifier table.
-                const auto uncommon = [&] {
-                    std::unordered_map<const lowering::PortBinding *, std::string> values;
-                    for (const auto &e : edges) for (const auto &b : e.bindings)
-                        if (b.kind != lowering::BindingKind::Computed && b.parentExpr.id() != ID_symbol) {
-                            std::ostringstream text; text << format(b.parentExpr);
-                            values.emplace(&b, frontend::displayName(text.str()));
-                        }
-                    return values;
-                }();
-                using BindingText = std::pair<std::string, std::string>;
-                util::parallelBatches(edges.size(), 64, workers,
-                    [&](std::size_t begin, std::size_t end) {
-                        std::vector<std::vector<BindingText>> encoded(end - begin);
-                        for (auto i = begin; i < end; ++i) {
-                            auto &values = encoded[i - begin]; values.reserve(edges[i].bindings.size());
-                            for (const auto &b : edges[i].bindings) {
-                                std::string parent;
-                                if (b.kind != lowering::BindingKind::Computed)
-                                    parent = b.parentExpr.id() == ID_symbol
-                                        ? frontend::displayName(id2string(to_symbol_expr(b.parentExpr).get_identifier())) : uncommon.at(&b);
-                                values.emplace_back(frontend::displayName(id2string(b.port.get_identifier())), std::move(parent));
-                            }
-                        }
-                        return encoded;
-                    }, [&](std::size_t begin, auto encoded) {
-                        for (std::size_t j = 0; j < encoded.size(); ++j) {
-                            const auto &e = edges[begin + j];
-                            db.execValues("INSERT OR REPLACE INTO source_edges VALUES(?,?)", {e.instance, e.module});
-                            db.execValues("DELETE FROM source_bindings WHERE instance=?", {e.instance});
-                            for (std::size_t k = 0; k < e.bindings.size(); ++k) {
-                                const auto &b = e.bindings[k]; const auto &s = encoded[j][k];
-                                db.execValues("INSERT INTO source_bindings VALUES(?,?,?,?,?,?)",
-                                    {e.instance, std::int64_t(k), s.first, s.second, b.isOutput ? "out" : "in", lowering::toString(b.kind)});
-                            }
-                        }
-                    });
+                // Computed connections have no single parent signal: their text stays empty.
+                const auto parentText = [](const lowering::PortBinding &b) -> std::string {
+                    if (b.kind == lowering::BindingKind::Computed) return {};
+                    if (b.parentExpr.id() == ID_symbol)
+                        return frontend::displayName(id2string(to_symbol_expr(b.parentExpr).get_identifier()));
+                    std::ostringstream text; text << format(b.parentExpr);
+                    return frontend::displayName(text.str());
+                };
+                for (const auto &e : edges) {
+                    db.execValues("INSERT OR REPLACE INTO source_edges VALUES(?,?)", {e.instance, e.module});
+                    db.execValues("DELETE FROM source_bindings WHERE instance=?", {e.instance});
+                    std::int64_t ordinal = 0;
+                    for (const auto &b : e.bindings)
+                        db.execValues("INSERT INTO source_bindings VALUES(?,?,?,?,?,?)",
+                            {e.instance, ordinal++, frontend::displayName(id2string(b.port.get_identifier())),
+                             parentText(b), b.isOutput ? "out" : "in", lowering::toString(b.kind)});
+                }
             }
             db.meta("source_bindings_complete", "1");
             db.meta("complete", "1");

@@ -121,8 +121,6 @@ Database::~Database() {
         sqlite3_close(db);
 }
 sqlite3_stmt *Database::statement(const std::string &sql) {
-    if (budget)
-        budget->check();
     auto &s = statements[sql];
     if (!s && sqlite3_prepare_v2(db, sql.c_str(), -1, &s, nullptr) != SQLITE_OK)
         throw std::runtime_error("SQLite prepare: " + std::string(sqlite3_errmsg(db)));
@@ -175,15 +173,12 @@ int Database::execValues(const std::string &sql, std::initializer_list<SqlValue>
         if (rc != SQLITE_OK) throw std::runtime_error("SQLite bind failed");
     }
     const int rc = sqlite3_step(s);
-    if (rc == SQLITE_INTERRUPT) throw Expired("lowering database deadline exhausted");
     if (rc != SQLITE_DONE) throw std::runtime_error("SQLite: " + std::string(sqlite3_errmsg(db)));
     return sqlite3_changes(db);
 }
 void Database::exec(const std::string &sql, const std::vector<J> &args) {
     auto s = prepare(sql, args);
     int rc = sqlite3_step(s);
-    if (rc == SQLITE_INTERRUPT)
-        throw Expired("lowering database deadline exhausted");
     if (rc != SQLITE_DONE && rc != SQLITE_ROW)
         throw std::runtime_error("SQLite: " + std::string(sqlite3_errmsg(db)));
     sqlite3_reset(s);
@@ -216,8 +211,6 @@ std::vector<J> Database::rows(const std::string &sql, const std::vector<J> &args
         }
         result.push_back(std::move(row));
     }
-    if (rc == SQLITE_INTERRUPT)
-        throw Expired("lowering database deadline exhausted");
     if (rc != SQLITE_DONE)
         throw std::runtime_error("SQLite query: " + std::string(sqlite3_errmsg(db)));
     sqlite3_reset(s);
@@ -253,93 +246,10 @@ void Database::commit() {
     exec("COMMIT");
 }
 void Database::rollback() {
-    auto previous = budget;
-    watch(nullptr);
     if (!sqlite3_get_autocommit(db))
         exec("ROLLBACK");
-    watch(previous);
-}
-void Database::watch(Budget *b) {
-    budget = b;
-    sqlite3_progress_handler(db,b?1000:0,b?+[](void *p)->int {
-        auto budget=static_cast<Budget*>(p);return cancelled()||budget->left()==0;
-    }:nullptr,b);
 }
 
-void Database::node(const J &n) {
-    exec("INSERT INTO instances VALUES(?,?,?,?,?,?)",
-         {n["instance"], n["module"], n["depth"], n["parent"], n["scope"],
-          n["environment_profile"]});
-    size_t i = 0;
-    for (auto &p : items(n["premises"]))
-        exec("INSERT INTO node_premises VALUES(?,?,?,?,?)",
-             {n["instance"], num(i++), p["assume"], p["arrival"], p["grade"]});
-    i = 0;
-    for (auto &p : items(n["fixed_bindings"]))
-        exec("INSERT INTO fixed_bindings VALUES(?,?,?)",
-             {n["instance"], num(i++), str(canonical(p))});
-}
-void Database::route(const J &r) {
-    exec("INSERT INTO routes(entry,instance,result,stop_reason) VALUES(?,?,?,?)",
-         {r["entry"], r["instance"], r["result"], r["stop_reason"]});
-    J id = json_numbert(std::to_string(sqlite3_last_insert_rowid(db)));
-    size_t i = 0;
-    for (auto &h : items(r["route"]))
-        exec("INSERT INTO route_hops VALUES(?,?,?,?,?,?,?,?)",
-             {id, num(i++), h["edge"], h["kind"], h["relation"], h["composite"], h["span"],
-              h["detail"]});
-    const auto &c = r["correspondence"];
-    if (truth(c))
-        exec("INSERT INTO correspondences VALUES(?,?,?,?,?,?,?,?)",
-             {id, r["instance"], c["status"], c["direction"], c["source_entry"],
-              c["target_sentence"], c["target_clock"], c["target_edge"]});
-}
-void Database::discharge(const J &r) {
-    exec("INSERT OR REPLACE INTO discharge_records VALUES(?,?,?,?)",
-         {r["property"], r["instance"], r["classification"], r["granted_over_driven"]});
-    exec("DELETE FROM discharge_sites WHERE entry=? AND consumer=?",
-         {r["property"], r["instance"]});
-    size_t i = 0;
-    for (auto &o : items(r["discharge"]))
-        exec("INSERT INTO discharge_sites VALUES(?,?,?,?,?,?)",
-             {r["property"], r["instance"], num(i++), o["instance"], o["status"], o["property"]});
-}
-void Database::history(const J &r) {
-    exec("INSERT OR REPLACE INTO premise_tiers VALUES(?,?,?)",
-         {r["property"], r["instance"], r["tier"]});
-}
-void Database::arrival(const J &r) {
-    auto found = rows("SELECT 1 AS found FROM transport_landings WHERE entry=? AND instance=?",
-                      {r["property"], r["instance"]});
-    if (!found.empty())
-        return; // Preserve the old first-record arrival rule.
-    exec("INSERT INTO transport_landings VALUES(?,?)", {r["property"], r["instance"]});
-    size_t i = 0;
-    for (auto &s : items(r["arrived"]))
-        exec("INSERT INTO arrival_signals VALUES(?,?,?,?)",
-             {r["property"], r["instance"], num(i++), s});
-}
-void Database::relation(const J &r) {
-    auto version = text(r["schema"], "consflow-symeval/2");
-    if (version != "consflow-symeval/2" && version != "consflow-symeval/3")
-        throw std::runtime_error("unsupported symeval schema: " + version);
-    auto &a = r["antecedent"], &f = r["field"];
-    exec("INSERT OR REPLACE INTO symeval_records VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-         {r["id"], r["schema"], r["status"], r["instance"], r["module"], r["source_property"],
-          r["source_text"], r["target_text"], r["obligation"]["status"], a["property"],
-          a["instance"], a["role"], a["status"], a["tier"], f["derived_entry"], f["source_role"],
-          f["target_role"]});
-    if (truth(f))
-        exec("INSERT OR REPLACE INTO field_certificates VALUES(?,?)", {r["id"], str(canonical(f))});
-}
-void Database::binding(const J &e) {
-    exec("INSERT OR REPLACE INTO source_edges VALUES(?,?)", {e["instance"], e["module"]});
-    exec("DELETE FROM source_bindings WHERE instance=?", {e["instance"]});
-    size_t i = 0;
-    for (auto &b : items(e["bindings"]))
-        exec("INSERT INTO source_bindings VALUES(?,?,?,?,?,?)",
-             {e["instance"], num(i++), b["port"], b["parent_expr"], b["direction"], b["kind"]});
-}
 void Database::attempt(const J &r, const fs::path &p, const std::string &arm) {
     auto &t = r["target"];
     exec("INSERT OR REPLACE INTO attempts VALUES(?,?,?,?,?,?,?,?,?,?)",

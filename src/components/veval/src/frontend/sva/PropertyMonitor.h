@@ -79,10 +79,6 @@ struct Monitor {
     // Non-false when the property has a liveness part.
     exprt livenessSignal;
 
-    // Upper bound on encoded states, saturated at size_t's maximum. Safety
-    // monitors use one bit per NFA state, representing a set of active runs.
-    std::size_t stateCount() const;
-
     // Every accepting state has an unconditional self-loop, so the property
     // is decided by reachability alone.
     bool isSafetyOnly() const { return livenessSignal.is_false(); }
@@ -147,12 +143,6 @@ bool engineDropsAsAssumption(const exprt& normalized);
 
 // Convert every property of the design into a monitor.
 MonitorSet monitors(const transition_systemt&, message_handlert&);
-
-// Build a monitor for "the Boolean antecedent is never reached". A bounded
-// refutation witnesses reachability. Reject non-implications or temporal antecedents.
-std::optional<Monitor> antecedentCoverMonitor(const Monitor&,
-                                              message_handlert&,
-                                              std::string& refusal);
 
 // Keep names containing any pattern. An empty pattern list keeps everything;
 // a nonempty list matching no converted or unsupported entry is an error.

@@ -97,14 +97,6 @@ struct InstanceEdge {
     std::string productPortError;
 };
 
-// Compare names, types and parameter values with a standalone elaboration.
-// Returns an empty string on agreement, otherwise a description of a difference.
-// This optional diagnostic walks both subtrees; it is not cached per edge.
-std::string elaborationMismatch(const transition_systemt& parent,
-                                const InstanceEdge&,
-                                const transition_systemt& child,
-                                const std::string& childTop);
-
 // One edge per elaborated module instance below the design top.
 std::vector<InstanceEdge> connectionMap(const transition_systemt&);
 

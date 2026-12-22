@@ -8,43 +8,15 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
-#include <cmath>
-#include <limits>
-#include <stdexcept>
 #include <csignal>
 #include <cstring>
 #include <functional>
 #include <string>
 #include <thread>
 #include <sys/wait.h>
-#include <sys/resource.h>
 #include <unistd.h>
 
 namespace veval::util {
-
-inline long groupMemoryKb(double gib) {
-    const long double kb = static_cast<long double>(gib) * 1024 * 1024;
-    if (!std::isfinite(gib) || gib < 0 ||
-        kb > static_cast<long double>(std::numeric_limits<long>::max()))
-        throw std::invalid_argument("context RLIMIT_AS cap conversion overflow/invalid");
-    return static_cast<long>(kb);
-}
-
-inline std::string applyGroupMemoryLimit(long kilobytes) {
-    if (kilobytes <= 0) return {};
-#ifdef __APPLE__
-    return "context address-space limits are unavailable on macOS";
-#else
-    if (static_cast<unsigned long long>(kilobytes) >
-        std::numeric_limits<rlim_t>::max() / 1024u)
-        return "context RLIMIT_AS cap overflow";
-    const auto bytes = static_cast<rlim_t>(kilobytes) * 1024u;
-    const rlimit cap{bytes, bytes};
-    if (::setrlimit(RLIMIT_AS, &cap) < 0)
-        return std::string("context RLIMIT_AS: ") + std::strerror(errno);
-    return {};
-#endif
-}
 
 struct GroupWait {
     int status = 0;

@@ -22,4 +22,6 @@ struct Arguments {
     const std::vector<std::string> &all(const std::string &) const;
     std::string required(const std::string &) const;
 };
+// -j N is accepted for old scripts; expressions and interned names are not thread-safe.
+void noteSingleThread(std::size_t requested);
 } // namespace veval::verification

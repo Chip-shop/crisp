@@ -19,20 +19,7 @@ class namespacet;
 namespace veval {
 namespace lowering {
 
-// Shared SVA rendering; nullopt means the shape cannot be printed.
-std::optional<std::string> renderProperty(const exprt&, const namespacet&);
-std::optional<std::string> renderProperty(const exprt& expression,
-                                          const exprt& original,
-                                          const namespacet& ns);
-// Explicit clock override, otherwise infer an input named clock or starting with clk.
-std::string productClockPort(const InstanceEdge&, const std::string& overridePort = {});
-
 struct AssumptionDependencyReport;
-
-// Record a field premise omitted by the selected environment profile.
-struct FieldProductOmission {
-    std::string recordId, instance, property, sourceProperty, productFile, profile;
-};
 
 // Tier2 counts describe classification even when notes are disabled.
 struct ModuleSpecStats {
@@ -53,7 +40,6 @@ struct ModuleSpecStats {
     std::size_t stale = 0;
     // Actual output paths in publication order; callers must not reconstruct filenames.
     std::vector<std::string> specFiles;
-    std::vector<FieldProductOmission> fieldOmissions;
 };
 
 // Saved verdict annotations imported when regenerating products. These fields

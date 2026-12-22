@@ -2226,34 +2226,6 @@ void verilog_synthesist::synth_module_instance_builtin(
 
 /*******************************************************************\
 
-Function: verilog_synthesist::find_module_symbols
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-std::vector<irep_idt>
-verilog_synthesist::find_module_symbols(const symbolt &module_symbol) const
-{
-  std::vector<irep_idt> result;
-
-  auto lower = symbol_table.symbol_module_map.lower_bound(module_symbol.module);
-  auto upper = symbol_table.symbol_module_map.upper_bound(module_symbol.module);
-
-  for(auto it = lower; it != upper; it++)
-  {
-    result.push_back(it->second);
-  }
-
-  return result;
-}
-
-/*******************************************************************\
-
 Function: verilog_synthesist::expand_module_instance
 
   Inputs:
@@ -3250,53 +3222,6 @@ void verilog_synthesist::synth_assert_assume_cover(
   }
 
   symbol.value = std::move(cond);
-}
-
-/*******************************************************************\
-
-Function: verilog_synthesist::synth_assume
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-void verilog_synthesist::synth_assume(
-  const verilog_assume_statementt &statement)
-{
-  construct=constructt::OTHER;
-
-  auto condition = synth_expr(statement.condition(), symbol_statet::CURRENT);
-
-  // add the guard
-  condition = guarded_expr(condition);
-
-  // add it as an invariant
-  invars.push_back(condition);
-}
-
-/*******************************************************************\
-
-Function: verilog_synthesist::synth_assume
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-void verilog_synthesist::synth_assume(
-  const verilog_assert_assume_cover_module_itemt &module_item)
-{
-  auto condition = synth_expr(to_binary_expr(module_item).op0(), symbol_statet::SYMBOL);
-
-  // add it as an invariant
-  invars.push_back(condition);
 }
 
 /*******************************************************************\
@@ -5079,72 +5004,4 @@ static transt verilog_synthesis_indexed(
 
     throw ebmc_errort{};
   }
-}
-
-/*******************************************************************\
-
-Function: verilog_synthesis
-
-  Inputs:
-
- Outputs:
-
- Purpose:
-
-\*******************************************************************/
-
-bool verilog_synthesis(
-  exprt &expr,
-  const irep_idt &module_identifier,
-  verilog_standardt standard,
-  message_handlert &message_handler,
-  const namespacet &ns)
-{
-  symbol_tablet symbol_table;
-
-  const auto errors_before =
-    message_handler.get_message_count(messaget::M_ERROR);
-
-  verilog_synthesist verilog_synthesis(
-    standard,
-    false,
-    false,
-    ns,
-    symbol_table,
-    module_identifier,
-    message_handler);
-
-  try
-  {
-    expr = verilog_synthesis.synth_expr(
-      expr, verilog_synthesist::symbol_statet::SYMBOL);
-  }
-
-  catch(int e)
-  {
-    verilog_synthesis.error();
-  }
-
-  catch(const char *e)
-  {
-    verilog_synthesis.error() << e << messaget::eom;
-  }
-
-  catch(const std::string &e)
-  {
-    verilog_synthesis.error() << e << messaget::eom;
-  }
-
-  catch(const verilog_typecheck_baset::errort &e)
-  {
-    if(e.what().empty())
-      verilog_synthesis.error();
-    else
-    {
-      verilog_synthesis.error().source_location = e.source_location();
-      verilog_synthesis.error() << e.what() << messaget::eom;
-    }
-  }
-
-  return message_handler.get_message_count(messaget::M_ERROR) != errors_before;
 }

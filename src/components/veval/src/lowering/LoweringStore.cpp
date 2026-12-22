@@ -1,5 +1,4 @@
 #include "util/process/CurrentExecutablePath.h"
-#include "util/process/ParallelFor.h"
 #include "LoweringStore.h"
 #include "../check/run/RunPropertyChecks.h"
 #include "util/task/CommandArgumentsAndFiles.h"
@@ -74,7 +73,7 @@ std::string loweringKey(const Input &input,const J &inventory,const J &effective
 fs::path ensureLowering(Process &caller,const Input &input,const J &inventory,const J &effective,
                         const fs::path &binary,const fs::path &requested,
                         std::size_t generationThreads) {
-    const auto workers = veval::util::effectiveGenerationThreads(generationThreads);
+    veval::verification::noteSingleThread(generationThreads);
     const auto bundle=fs::absolute(requested).lexically_normal();
     fs::create_directories(bundle);
     const auto key=loweringKey(input,inventory,effective);
@@ -156,7 +155,7 @@ fs::path ensureLowering(Process &caller,const Input &input,const J &inventory,co
     const auto manifest=object({{"schema",str("consflow-lowering/1")},{"key",str(key)},
         {"inputs",identities},{"generator",object({{"path",str(binary.string())},{"sha256",str(veval::verification::fileDigest(binary))}})},
         {"generation_tools",generationTools(binary)},
-        {"generation_threads",num(workers)},
+        {"generation_threads",num(1)},
         {"root",str(root)},{"top",str(input.top)},{"placement",effective["placement"]},
         {"wall_s",num(monotonic()-started)},{"stages",timings}});
     save(bundle/"manifest.json",manifest);

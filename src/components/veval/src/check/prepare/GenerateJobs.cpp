@@ -4,7 +4,6 @@
 #include "util/database/LoweringDatabase.h"
 #include "check/prepare/ReadLocalSpec.h"
 #include "util/MeasureGeneration.h"
-#include "util/process/ParallelFor.h"
 #include <charconv>
 #include <algorithm>
 #include <cmath>
@@ -147,7 +146,7 @@ static int jobs(const Arguments &a) {
     const auto parsed = std::from_chars(requested.data(), requested.data() + requested.size(), threads);
     if (parsed.ec != std::errc{} || parsed.ptr != requested.data() + requested.size() || !threads)
         throw std::runtime_error("generation threads must be a positive integer");
-    threads = util::effectiveGenerationThreads(threads);
+    noteSingleThread(threads);
     if (a.has("--jobs") && a.has("--store"))
         throw std::runtime_error("choose --jobs DIR or --store DATABASE");
     const fs::path source = absolute(a.required("--out"));
@@ -203,16 +202,12 @@ static int jobs(const Arguments &a) {
     }
     std::sort(paths.begin(), paths.end());
     // No Tier-1 sentences means a valid empty Job set.
-    const auto workers = util::workerCount(paths.size(), threads);
-    std::vector<Files> files(workers);
-    std::vector<J> jobsByProduct(paths.size(), list()), skippedByProduct(paths.size(), list());
+    Files files;
     veval::profile::Phase construction("jobs.build");
-    veval::profile::count("jobs.workers", workers);
-    util::parallelFor(paths.size(), threads, [&](std::size_t i, std::size_t worker) {
-        const auto& path = paths[i];
-        auto& everything = jobsByProduct[i];
-        auto& skipped = skippedByProduct[i];
-        Product p(path, files[worker]);
+    veval::profile::count("jobs.workers", !paths.empty());
+    for (const auto& path : paths) {
+        append(products, str(path.string()));
+        Product p(path, files);
         J inputs = sharedInputs;
         append(inputs, object({{"role", str("product")}, {"path", str(absolute(path.string()))},
             {"sha256", str(fileDigest(path))}, {"include_dir_index", J()}}));
@@ -235,11 +230,6 @@ static int jobs(const Arguments &a) {
             if (!truth(entry["source_entry"])) throw std::runtime_error("assertion lacks source entry: " + label);
             append(everything, makeJob(p, label, entry, productJob));
         }
-    });
-    for (std::size_t i = 0; i < paths.size(); ++i) {
-        append(products, str(paths[i].string()));
-        for (auto& job : jobsByProduct[i].make_array()) append(everything, std::move(job));
-        for (auto& skip : skippedByProduct[i].make_array()) append(skipped, std::move(skip));
     }
     construction.stop();
     if (a.has("--log"))

@@ -43,7 +43,7 @@ CRISP_VEVAL_SOURCES := \
 	lowering/Symbolic/CombinationalDefinitions.cpp lowering/Symbolic/SignalAliases.cpp \
 	lowering/connectivity/ConnectionMap.cpp lowering/environment/AssumptionDependencies.cpp \
 	lowering/environment/CopyPortAssumptions.cpp lowering/output/WriteLocalSpecs.cpp \
-	lowering/propagation/LandingEligibility.cpp lowering/propagation/PropertyLowering.cpp \
+	lowering/propagation/PropertyLowering.cpp \
 	lowering/connectivity/SignalReachability.cpp lowering/reports/ReachabilityReport.cpp \
 	lowering/reports/ExportHierarchyGraph.cpp \
 	util/database/Json.cpp \

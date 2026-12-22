@@ -348,7 +348,6 @@ protected:
   void synth_initial(const verilog_initialt &);
   void
   synth_assert_assume_cover(const verilog_assert_assume_cover_module_itemt &);
-  void synth_assume(const verilog_assert_assume_cover_module_itemt &);
   void synth_continuous_assign(const verilog_continuous_assignt &);
   void synth_force_rec(exprt &lhs, exprt &rhs, transt &);
   void synth_module_instance(const verilog_instt &, transt &);
@@ -376,7 +375,6 @@ protected:
   void synth_assign(const verilog_assignt &);
   void
   synth_assert_assume_cover(const verilog_assert_assume_cover_statementt &);
-  void synth_assume(const verilog_assume_statementt &);
   void synth_prepostincdec(const verilog_statementt &);
   void synth_assignments(transt &);
 
@@ -391,8 +389,6 @@ protected:
 
   exprt symbol_expr(const symbolt &, curr_or_nextt curr_or_next) const;
 
-  void extract_expr(exprt &dest, unsigned bit);
-
   void synth_assignments(
     const symbolt &symbol,
     curr_or_nextt curr_or_next,
@@ -402,8 +398,6 @@ protected:
   exprt synth_case_values(
     const exprt &values,
     const exprt &case_operand);
-
-  std::vector<irep_idt> find_module_symbols(const symbolt &module_symbol) const;
 
   void expand_module_instance(
     const symbolt &module_symbol,

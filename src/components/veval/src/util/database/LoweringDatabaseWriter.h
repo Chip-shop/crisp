@@ -10,5 +10,5 @@ void writeDatabase(const std::filesystem::path &log, const lowering::DesignGraph
                    const std::vector<lowering::PropertyLanding> &transports,
                    const lowering::AssumptionDependencyReport &discharge,
                    const std::vector<lowering::InstanceEdge> &edges,
-                   const sva::MonitorSet &sources, std::size_t workers = 1);
+                   const sva::MonitorSet &sources);
 } // namespace veval::result_validation

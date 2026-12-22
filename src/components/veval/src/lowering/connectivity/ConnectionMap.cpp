@@ -21,7 +21,6 @@
 #include <functional>
 #include <algorithm>
 #include <map>
-#include <set>
 #include <unordered_set>
 #include <ostream>
 #include <sstream>
@@ -127,20 +126,6 @@ std::vector<ConstantBinding> constantBindingParts(const PortBinding& binding) {
 }
 
 namespace {
-
-// Include packed widths and array dimensions when comparing elaborations.
-std::string typeDigest(const typet& type) {
-    std::ostringstream out;
-    out << type.id();
-
-    if (type.id() == ID_unsignedbv || type.id() == ID_signedbv)
-        out << '[' << to_bitvector_type(type).get_width() << ']';
-    else if (type.id() == ID_array)
-        out << '[' << format(to_array_type(type).size()) << ']'
-            << typeDigest(to_array_type(type).element_type());
-
-    return out.str();
-}
 
 }  // namespace
 
@@ -445,74 +430,7 @@ std::vector<InstanceEdge> connectionMap(
 
 namespace {
 
-// Relative names and type digests for the entire subtree, not just its ports.
-std::set<std::string> signalsUnder(const transition_systemt& system,
-                                   const std::string& prefix) {
-    std::set<std::string> result;
-
-    for (const auto& identifier : system.symbol_table.sorted_symbol_names()) {
-        const auto& symbol = system.symbol_table.lookup_ref(identifier);
-        if (symbol.type.id() == ID_verilog_module_instance) continue;
-
-        auto shown = frontend::displayName(id2string(identifier));
-        if (shown.compare(0, prefix.size(), prefix) != 0) continue;
-        auto entry = shown.substr(prefix.size()) + '\t' + typeDigest(symbol.type);
-        // Parameter values may differ without changing any signal names or types.
-        if (symbol.is_macro) entry += '\t' + asString(symbol.value);
-        result.insert(entry);
-    }
-
-    return result;
-}
-
 }  // namespace
-
-std::string elaborationMismatch(const transition_systemt& parent,
-                                const InstanceEdge& edge,
-                                const transition_systemt& child,
-                                const std::string& childTop) {
-    auto standalone =
-        signalsUnder(child, frontend::displayName(childTop) + '.');
-    auto instantiated = signalsUnder(parent, edge.instance + '.');
-
-    if (instantiated == standalone) return {};
-
-    // Report a concrete difference from each side, as well as the counts.
-    std::string message = "elaborated on its own, `" + edge.module +
-                          "' is not the module `" + edge.instance +
-                          "' is: it has " + std::to_string(standalone.size()) +
-                          " signals against " +
-                          std::to_string(instantiated.size()) +
-                          ". Almost certainly the standalone elaboration took "
-                          "the module's default parameters";
-
-    auto describe = [](const std::string& entry) {
-        auto tab = entry.find('\t');
-        if (tab == std::string::npos) return entry;
-        auto type = entry.substr(tab + 1);
-        auto value = type.find('\t');
-        if (value != std::string::npos)
-            type = type.substr(0, value) + " = " + type.substr(value + 1);
-        return entry.substr(0, tab) + "' as " + type + ", `" +
-               entry.substr(0, tab);
-    };
-
-    for (const auto& signal : instantiated)
-        if (standalone.count(signal) == 0) {
-            message += "; the instance has `" + describe(signal) +
-                       "' and it does not";
-            break;
-        }
-
-    for (const auto& signal : standalone)
-        if (instantiated.count(signal) == 0) {
-            message += "; it has `" + describe(signal) +
-                       "' and the instance does not";
-            break;
-        }
-
-    return message;
-}
 
 void writeJson(const std::vector<InstanceEdge>& edges, std::ostream& out) {
     out << "{\n \"edges\": [\n";

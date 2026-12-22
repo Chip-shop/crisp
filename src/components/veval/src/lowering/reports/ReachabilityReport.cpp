@@ -17,13 +17,6 @@ std::string escape(const std::string& text) {
     return veval::util::jsonEscape(text);
 }
 
-// A symeval hop re-expresses the entry before ordinary binding propagation.
-std::string via(const PropertyLanding& transport) {
-    for (const auto& edge : transport.flowEdges)
-        if (edge.kind == "symeval") return "symeval";
-    return "binding";
-}
-
 // No observation arrived and no stop was recorded. Empty fates are not untouched.
 bool untouched(const PropertyLanding& transport) {
     for (const auto& fate : transport.fates) {
@@ -90,7 +83,7 @@ std::vector<ReachRow> reachReport(const std::vector<PropertyLanding>& transports
             switch (transport->result) {
                 case LoweringCoverage::Full:
                     row.full.push_back(
-                        {instance, transport->depth, via(*transport)});
+                        {instance, transport->depth});
                     break;
                 case LoweringCoverage::Partial: {
                     ReachRow::Partial partial;
@@ -144,8 +137,7 @@ void writeJson(const std::vector<ReachRow>& report, std::ostream& out) {
         for (std::size_t f = 0; f < row.full.size(); f++)
             out << (f ? ",\n            " : "")
                 << "{\"instance\": \"" << escape(row.full[f].instance)
-                << "\", \"depth\": " << row.full[f].depth << ", \"via\": \""
-                << row.full[f].via << "\"}";
+                << "\", \"depth\": " << row.full[f].depth << ", \"via\": \"binding\"}";
         out << "],\n   \"partial\": [";
         for (std::size_t p = 0; p < row.partial.size(); p++) {
             const auto& partial = row.partial[p];
