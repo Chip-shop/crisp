@@ -31,7 +31,6 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
 | `lowering/propagation/` | The search for landings, the round-trip check, and the choice of the landings to check. |
 | `lowering/environment/` | Reset contracts and clamps. |
 | `lowering/output/` | `PrintLanding.*` writes a sentence as SystemVerilog, and `WriteLocalSpecs.*` the file around it. |
-| `lowering/LandingSelection.h` | The order in which Crisp checks the landings of a property. |
 | `util/verilog/` | Verilog printing of expressions, types and functions. |
 
 ## Reading a design

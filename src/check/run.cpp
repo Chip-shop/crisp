@@ -5,8 +5,6 @@
 #include "witness.hpp"
 #include "version.h"
 
-#include <lowering/LandingSelection.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -737,29 +735,16 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         return result;
     }
     const auto& jobs = lowering.landings;
-    using veval::verification::SourceInstance;
-    std::map<SourceInstance, std::string> ids;
-    std::set<SourceInstance> candidates;
-    std::set<std::string> instances;
-    for (std::size_t i = 0; i < jobs.size(); ++i) {
-        ids[{jobs[i].property, jobs[i].instance}] = std::to_string(i);
-        candidates.insert({jobs[i].property, jobs[i].instance});
-        instances.insert(jobs[i].instance);
-    }
-    std::map<std::string, std::string> parents; // nearest enclosing instance with a landing
-    for (const auto& instance : instances) {
-        for (auto up = instance; up.rfind('.') != std::string::npos;) {
-            up.erase(up.rfind('.'));
-            if (instances.count(up)) {
-                parents[instance] = up;
-                break;
-            }
-        }
-    }
-    std::map<std::size_t, std::deque<std::size_t>, std::greater<>> work;
-    const auto enqueue = [&](std::size_t index) { work[jobs[index].depth].push_back(index); };
-    for (const auto& leaf : veval::verification::deepestBranchLandings(candidates, parents))
-        enqueue(std::stoul(ids.at(leaf)));
+    // The landings of a property are nested: an instance comes before the ones below it.
+    std::map<std::string, std::vector<std::size_t>> chains;
+    for (std::size_t i = 0; i < jobs.size(); ++i) chains[jobs[i].property].push_back(i);
+    std::map<std::size_t, std::deque<std::size_t>, std::greater<>> work; // by depth
+    const auto enqueue_deepest = [&](std::vector<std::size_t>& chain) {
+        if (chain.empty()) return;
+        work[jobs[chain.back()].depth].push_back(chain.back());
+        chain.pop_back();
+    };
+    for (auto& [property, chain] : chains) enqueue_deepest(chain);
 
     std::map<std::string, Property> decided;
     std::map<std::string, std::vector<std::string>> notes;
@@ -769,7 +754,6 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         const auto& job = jobs[next->second.front()];
         next->second.pop_front();
         if (next->second.empty()) work.erase(next);
-        if (decided.count(job.property)) continue;
         if (Clock::now() >= deadline) {
             result.timed_out = true;
             break;
@@ -826,9 +810,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
             } else {
                 detail = timeout + " publishing local VCD" + context;
             }
-            const auto parent = veval::verification::ancestorRecheck({job.property, job.instance}, "completed",
-                                                                     "refuted", ids, parents, task.top->value);
-            if (!parent.empty()) enqueue(std::stoul(parent));
+            enqueue_deepest(chains.at(job.property));
         } else {
             notes[job.property].push_back(job.instance + ": no local conclusion (" + detail + ")" + context);
             detail += context;
@@ -1209,6 +1191,14 @@ private:
         progress_.record("control", {goal.name, goal.status, "goal vacuity on the uncut chip", vacuity_}, o.name.value);
     }
 
+    // `a`, `b`, or `none' for an empty list.
+    template <typename List>
+    static std::string code_list(const List& items, std::string none = {}) {
+        std::string text;
+        for (const auto& item : items) text += (text.empty() ? "`" : ", `") + item + "`";
+        return text.empty() ? none : text;
+    }
+
     static std::string cell(std::string text) {
         for (auto& c : text) if (c == '|' || c == '\n') c = c == '|' ? '/' : ' ';
         return text;
@@ -1244,9 +1234,11 @@ private:
         out << "|---|---|---|---|---|---:|---|---|\n";
         for (const auto& outcome : outcomes_) {
             const auto& o = *outcome.obligation;
-            std::string uses, cuts;
+            std::string uses;
             for (const auto& use : o.uses) uses += (uses.empty() ? "" : ", ") + use.value;
-            for (const auto& cut : o.cuts) cuts += (cuts.empty() ? "`" : ", `") + cut.value + "`";
+            std::vector<std::string> patterns;
+            for (const auto& cut : o.cuts) patterns.push_back(cut.value);
+            const auto cuts = code_list(patterns);
             if (outcome.runs.empty()) {
                 out << "| " << o.name.value << " | | `" << cell(o.property->value) << "` | " << mode_text(o) << " | "
                     << outcome.status << ": " << cell(outcome.detail) << " | | " << cell(uses) << " | " << cell(cuts)
@@ -1263,20 +1255,10 @@ private:
                 out << "- `" << outcome.obligation->name.value << (run.instance.empty() ? "" : "/" + run.instance)
                     << "`\n";
                 if (!run.location.empty()) out << "  - property source: " << run.location << '\n';
-                out << "  - used lemmas: ";
-                if (outcome.lemmas.empty()) out << "(none)";
-                for (std::size_t i = 0; i < outcome.lemmas.size(); ++i)
-                    out << (i ? ", " : "") << '`' << outcome.lemmas[i] << '`';
-                out << '\n';
-                if (!run.cuts.empty()) {
-                    out << "  - cut patterns: ";
-                    for (std::size_t i = 0; i < run.cuts.size(); ++i) out << (i ? ", " : "") << '`' << run.cuts[i] << '`';
-                    out << "\n  - resolved cuts (canonical:width kind): ";
-                    if (run.resolved.empty()) out << "(none; EBMC stopped before cutting)";
-                    for (std::size_t i = 0; i < run.resolved.size(); ++i)
-                        out << (i ? ", " : "") << '`' << run.resolved[i] << '`';
-                    out << '\n';
-                }
+                out << "  - used lemmas: " << code_list(outcome.lemmas, "(none)") << '\n';
+                if (!run.cuts.empty())
+                    out << "  - cut patterns: " << code_list(run.cuts) << "\n  - resolved cuts (canonical:width kind): "
+                        << code_list(run.resolved, "(none; EBMC stopped before cutting)") << '\n';
                 out << "  - EBMC options: `" << (run.ebmc.empty() ? "(not run)" : run.ebmc.substr(run.ebmc.find(':') + 2))
                     << "`\n";
             }
@@ -1308,9 +1290,7 @@ private:
                 all_cuts.insert(run.cuts.begin(), run.cuts.end());
                 all_resolved.insert(run.resolved.begin(), run.resolved.end());
             }
-        std::string cut_list, resolved_list;
-        for (const auto& cut : all_cuts) cut_list += (cut_list.empty() ? "`" : ", `") + cut + "`";
-        for (const auto& cut : all_resolved) resolved_list += (resolved_list.empty() ? "`" : ", `") + cut + "`";
+        const auto cut_list = code_list(all_cuts), resolved_list = code_list(all_resolved);
         out << "| ① same-version rerun | Mechanical: one Crisp build ran every obligation with "
             << (ebmc.empty() ? "EBMC" : ebmc) << "; input hashes below. |\n";
         out << "| ② projection, ③ wiring, ⑦ rebinding/width, ⑧ parameters | By construction: each worker elaborates top `"
