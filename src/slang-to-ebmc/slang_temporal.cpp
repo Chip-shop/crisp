@@ -7,8 +7,7 @@
 
 #include "slang_clock.h"
 #include "slang_sva.h"
-
-#include <functional>
+#include "slang_sva_cost.h"
 
 namespace slang_to_ebmc
 {
@@ -94,396 +93,420 @@ bool safe_selector(const SelectorSyntax &sel)
 // closed. Bound named bodies are screened through `bodies`; the flag marks a
 // property whose initialized locals add a capture antecedent (one term).
 using bodiest = std::map<SourceLocation, std::pair<const SyntaxNode *, bool>>;
-const char *sequence_hazard(const SyntaxNode &root, const bodiest &bodies)
+
+// A written count or delay with a known constant value of at most 2^31 - 2:
+// a decimal literal, or a based one in a verified spelling (lowercase 'b,
+// 'sb, 'd or 'sd with plain binary or decimal digits, e.g. 32'sb1) with a
+// written size of at least 32 bits. Native keeps a literal's own type and
+// spelling (an unsized decimal from 2^31 is negative, an unsized signed
+// based one sign-extends its digits, 8'He reads as a real) and adds one
+// within that type. Delays only add span and alternatives, which the budget
+// bounds.
+std::optional<std::uint64_t> written_count(const ExpressionSyntax &e)
 {
-  constexpr std::size_t limit = 4096;
-  struct costt
+  std::string_view digits;
+  unsigned radix = 10, size = 0;
+  const auto *v = e.as_if<IntegerVectorExpressionSyntax>();
+  if(e.kind == SyntaxKind::IntegerLiteralExpression)
+    digits = e.getFirstToken().rawText();
+  else if(v)
   {
-    bool operand = false; // a sequence or property operand
-    bool empty = false, unbounded = false;
-    std::size_t terms = 0, matches = 1, span = 0;
-  };
-  const char *reason = nullptr;
-  std::set<const SyntaxNode *> open;
-  const auto fail = [&](const char *why)
-  {
-    if(!reason)
-      reason = why;
-  };
-  const auto excessive = [&]()
-  { fail("repetition expansion exceeds 4096 terms"); };
-  const auto sum = [](std::size_t a, std::size_t b)
-  { return std::min(limit + 1, a + b); };
-  const auto product = [&](std::size_t a, std::size_t b)
-  {
-    if(b && a > limit / b)
-      return excessive(), limit + 1;
-    return a * b;
-  };
-  const auto check = [&](const costt &c)
-  {
-    if(c.terms > limit || c.matches > limit)
-      excessive();
-    return c;
-  };
-  // A written count or delay with a known constant value of at most 2^31 - 2:
-  // a decimal literal, or a based one in a verified spelling (lowercase 'b,
-  // 'sb, 'd or 'sd with plain binary or decimal digits, e.g. 32'sb1) with a
-  // written size of at least 32 bits. Native keeps a literal's own type and
-  // spelling (an unsized decimal from 2^31 is negative, an unsized signed
-  // based one sign-extends its digits, 8'He reads as a real) and adds one
-  // within that type. Delays only add span and alternatives, which the budget
-  // bounds.
-  const auto literal = [](const ExpressionSyntax &e) -> std::optional<std::uint64_t>
-  {
-    std::string_view digits;
-    unsigned radix = 10, size = 0;
-    const auto *v = e.as_if<IntegerVectorExpressionSyntax>();
-    if(e.kind == SyntaxKind::IntegerLiteralExpression)
-      digits = e.getFirstToken().rawText();
-    else if(v)
-    {
-      for(char c : v->size.rawText())
-      {
-        if(c == '_')
-          continue;
-        if(c < '0' || c > '9')
-          return {};
-        size = std::min(size * 10 + unsigned(c - '0'), 33u); // only >= 32
-      }
-      const auto base = v->base.rawText();
-      if(base == "'b" || base == "'sb")
-        radix = 2;
-      else if(base == "'d" || base == "'sd")
-        radix = 10;
-      else
-        return {};
-      digits = v->value.rawText();
-    }
-    else
-      return {};
-    std::uint64_t value = 0;
-    bool any = false;
-    for(char c : digits)
+    for(char c : v->size.rawText())
     {
       if(c == '_')
         continue;
-      any = true;
-      const unsigned d = c >= '0' && c <= '9' ? c - '0' : radix; // x, z, ?
-      if(d >= radix)
+      if(c < '0' || c > '9')
         return {};
-      value = value * radix + d;
-      if(value > UINT32_MAX)
-        return {}; // not representable: fails closed
+      size = std::min(size * 10 + unsigned(c - '0'), 33u); // only >= 32
     }
-    if(!any || value > 0x7ffffffe || (v && size < 32)) // also 0'b0
+    const auto base = v->base.rawText();
+    if(base == "'b" || base == "'sb")
+      radix = 2;
+    else if(base == "'d" || base == "'sd")
+      radix = 10;
+    else
       return {};
-    return value;
-  };
-  const auto count = [&](const ExpressionSyntax &e) -> std::optional<unsigned>
-  {
-    const auto n = literal(e);
-    if(n && *n <= limit)
-      return unsigned(*n);
-    fail(
-      n || e.kind == SyntaxKind::IntegerLiteralExpression
-        ? "repetition expansion exceeds 4096 terms"
-        : "nonliteral repetition count");
+    digits = v->value.rawText();
+  }
+  else
     return {};
-  };
-  std::function<costt(const SyntaxNode &)> seq, walk;
-  // A repetition of an operand with cost c.
-  const auto repeat =
-    [&](const SequenceRepetitionSyntax *r, costt c, bool boolean) -> costt
+  std::uint64_t value = 0;
+  bool any = false;
+  for(char c : digits)
   {
-    if(!r)
-      return c;
-    if(r->op.kind == TokenKind::Plus)
-      return fail("unbounded or invalid repetition"), c;
-    if(c.empty)
-      fail("repeated sequence with empty match");
-    if(r->op.kind == TokenKind::Equals || r->op.kind == TokenKind::MinusArrow)
+    if(c == '_')
+      continue;
+    any = true;
+    const unsigned d = c >= '0' && c <= '9' ? c - '0' : radix; // x, z, ?
+    if(d >= radix)
+      return {};
+    value = value * radix + d;
+    if(value > UINT32_MAX)
+      return {}; // not representable: fails closed
+  }
+  if(!any || value > 0x7ffffffe || (v && size < 32)) // also 0'b0
+    return {};
+  return value;
+}
+
+class sequence_screent
+{
+public:
+  explicit sequence_screent(const bodiest &bodies) : bodies(bodies)
+  {
+  }
+
+  const char *hazard(const SyntaxNode &property)
+  {
+    walk(property);
+    return reason;
+  }
+
+private:
+  struct costt : sequence_costt
+  {
+    // A sequence or property operand, not a plain Boolean or an event.
+    bool operand = false;
+    costt() = default;
+    costt(const sequence_costt &c) : sequence_costt(c), operand(true)
     {
-      auto *bit = r->selector ? r->selector->as_if<BitSelectSyntax>() : nullptr;
-      auto n = bit ? count(*bit->expr) : std::nullopt;
-      if(!boolean || !n || !*n)
-        fail("nonconsecutive repetition count or operand");
-      // Iteration may inspect every remaining tick (check_sequence).
-      return {true, false, false, n ? *n : limit + 1, limit, limit};
     }
-    std::optional<unsigned> lo, hi;
-    bool unbounded = false, written_range = false;
-    if(!r->selector)
-      lo = 0, unbounded = true; // [*], same as [*0:$]
-    else if(auto *bit = r->selector->as_if<BitSelectSyntax>())
-      lo = hi = count(*bit->expr);
-    else if(auto *range = r->selector->as_if<RangeSelectSyntax>();
-            range && range->kind == SyntaxKind::SimpleRangeSelect)
-    {
-      written_range = true;
-      lo = count(*range->left);
-      if(range->right->getFirstToken().kind == TokenKind::Dollar)
-        unbounded = true;
-      else
-        hi = count(*range->right);
-    }
-    else
-      return fail("unbounded or invalid repetition"), c;
-    if(!lo || (!unbounded && !hi))
-      return c;
-    if(unbounded)
-    {
-      // Native bounds [*n:$] by the remaining frames, which can be < n >= 2.
-      if(*lo > 1)
-        fail("unbounded or invalid repetition");
-      if(!boolean || c.unbounded)
-        excessive();
-      return {true, *lo == 0, true, c.terms, c.matches, limit + 1};
-    }
-    if(*hi < *lo)
-      return fail("unbounded or invalid repetition"), c;
-    if(written_range && *hi == 0)
-      fail("invalid or all-empty repetition range");
-    if(c.unbounded)
+  };
+
+  const bodiest &bodies;
+  std::set<const SyntaxNode *> open;
+  const char *reason = nullptr; // the first one
+
+  void fail(const char *why)
+  {
+    if(!reason)
+      reason = why;
+  }
+  void excessive()
+  {
+    fail("repetition expansion exceeds 4096 terms");
+  }
+  costt check(const costt &c)
+  {
+    if(c.excessive())
       excessive();
-    // Sum n copies and m^n match paths for each allowed length n.
-    costt result{true, *lo == 0, false, 0, 0, std::min<std::size_t>(limit + 1, std::size_t{*hi} * c.span)};
-    std::size_t paths = 1;
-    for(unsigned n = 0; n <= *hi && !reason; ++n)
-    {
-      if(n)
-        paths = product(paths, c.matches);
-      if(n >= *lo)
-      {
-        result.terms = sum(result.terms, n ? product(n, c.terms) : 1);
-        result.matches = sum(result.matches, paths);
-        check(result);
-      }
-    }
-    return result;
-  };
-  // A named body: a sequence matches like its body; a property costs what
-  // its body does.
-  const auto named = [&](const ExpressionSyntax &e, bool &is_named) -> costt
-  {
-    // The instance keeps the range of the name inside any parentheses.
-    const ExpressionSyntax *name = &e;
-    while(auto *p = name->as_if<ParenthesizedExpressionSyntax>())
-      name = p->expression;
-    auto it = bodies.find(name->sourceRange().start());
-    is_named = it != bodies.end();
-    const costt boolean{true, false, false, 1, 1, 1};
-    if(!is_named || !open.insert(it->second.first).second)
-      return boolean;
-    const auto &body = *it->second.first;
-    auto c = body.as_if<SequenceExprSyntax>() ? seq(body) : walk(body);
-    open.erase(&body);
-    if(it->second.second)
-    {
-      // The capture antecedent is a one-tick sequence operand.
-      c.operand = true;
-      c.terms = sum(c.terms, 1);
-      c.span = std::max<std::size_t>(c.span, 1);
-    }
     return c;
-  };
-  seq = [&](const SyntaxNode &n) -> costt
+  }
+
+  static const ExpressionSyntax &unparenthesized(const ExpressionSyntax &e)
   {
-    // Slang's event expressions are sequence syntax too; a clocking event
-    // is not an operand.
-    if(n.as_if<EventExpressionSyntax>())
-      return costt{};
-    if(auto *s = n.as_if<SimpleSequenceExprSyntax>())
-    {
-      bool is_named = false;
-      const auto body = named(*s->expr, is_named);
-      return check(repeat(s->repetition, body, !is_named));
-    }
-    if(auto *p = n.as_if<ParenthesizedSequenceExprSyntax>())
-    {
-      // A parenthesized one-cycle Boolean repeats like a Boolean.
-      const auto c = seq(*p->expr);
-      const bool boolean = !c.empty && !c.unbounded && c.terms == 1 &&
-                           c.matches == 1 && c.span == 1;
-      return check(repeat(p->repetition, c, boolean));
-    }
-    if(auto *d = n.as_if<DelayedSequenceExprSyntax>())
-    {
-      // Nested as native does: ((first ##d1 e1) ##d2 e2) ...
-      std::optional<costt> lhs;
-      if(d->first)
-        lhs = seq(*d->first);
-      for(auto *e : d->elements)
-      {
-        const auto rhs = seq(*e->expr);
-        costt node{
-          true,
-          (lhs && lhs->empty) || rhs.empty,
-          (lhs && lhs->unbounded) || rhs.unbounded,
-          sum(lhs ? lhs->terms : 0, rhs.terms),
-          product(lhs ? lhs->matches : 1, rhs.matches),
-          (lhs ? lhs->span : 0) + rhs.span};
-        auto *range = e->range ? e->range->as_if<RangeSelectSyntax>() : nullptr;
-        // ##[m:n], and ##[+] or ##[*], which slang keeps without a range
-        const bool shorthand = !e->range && !e->delayVal &&
-                               (e->op.kind == TokenKind::Plus ||
-                                e->op.kind == TokenKind::Star);
-        const bool unbounded =
-          shorthand ||
-          (range && range->right->getFirstToken().kind == TokenKind::Dollar);
-        if((range || shorthand) && node.empty)
-          fail("empty sequence in ranged delay");
-        std::size_t hi = 0;
-        // The first pass rejects every unbounded delay (##[+], ##[*],
-        // ##[m:$]); so does the retry.
-        if(unbounded)
-          fail("unbounded or invalid sequence delay");
-        else if(range)
-        {
-          // Each value of the range is a separate match point.
-          auto lo = literal(*range->left), up = literal(*range->right);
-          if(!lo || !up || *up < *lo)
-            fail("unbounded or invalid sequence delay");
-          else
-          {
-            hi = std::min<std::uint64_t>(*up, limit + 1);
-            node.matches = product(
-              node.matches,
-              std::min<std::uint64_t>(*up - *lo + 1, limit + 1));
-          }
-        }
-        else if(e->delayVal)
-        {
-          // A fixed delay only adds span; a non-literal value saturates it,
-          // which only a within can consume. A literal outside the rule
-          // above fails closed.
-          const ExpressionSyntax *written = e->delayVal;
-          while(auto *paren = written->as_if<ParenthesizedExpressionSyntax>())
-            written = paren->expression;
-          auto n = literal(*written);
-          if(
-            !n && (written->kind == SyntaxKind::IntegerVectorExpression ||
-                   written->as_if<LiteralExpressionSyntax>()))
-            fail("unbounded or invalid sequence delay");
-          hi = n ? std::min<std::uint64_t>(*n, limit + 1) : limit + 1;
-        }
-        // As check_sequence: add, take one for the shared tick, then clamp.
-        node.span += hi;
-        if(lhs && node.span)
-          --node.span;
-        node.span = std::min(node.span, limit + 1);
-        lhs = check(node);
-      }
-      return lhs ? *lhs : costt{};
-    }
-    if(auto *b = n.as_if<BinarySequenceExprSyntax>())
-    {
-      const auto left = seq(*b->left), right = seq(*b->right);
-      const bool choice = b->kind == SyntaxKind::OrSequenceExpr;
-      costt c{
-        true,
-        left.empty || right.empty,
-        left.unbounded || right.unbounded,
-        sum(left.terms, right.terms),
-        choice ? sum(left.matches, right.matches)
-               : product(left.matches, right.matches),
-        std::max(left.span, right.span)};
-      // The guard of throughout lowers to a Boolean: only the sequence counts.
-      if(b->kind == SyntaxKind::ThroughoutSequenceExpr)
-        return check(right);
-      // Each endpoint of the containing sequence permits a fresh start of
-      // the inner sequence at every tick through that endpoint.
-      if(b->kind == SyntaxKind::WithinSequenceExpr)
-        c.matches = product(c.matches, std::max<std::size_t>(1, c.span));
-      return check(c);
-    }
-    if(auto *f = n.as_if<FirstMatchSequenceExprSyntax>())
-    {
-      auto c = seq(*f->expr);
-      if(c.empty)
-        fail("empty sequence in first_match");
-      return c;
-    }
-    if(auto *c = n.as_if<ClockingSequenceExprSyntax>())
-      return seq(*c->expr);
-    return costt{true, false, false, 1, 1, 1};
-  };
-  // Properties combine their sequence and property operands as the first
-  // pass does: terms add up, matches multiply (add up for or and case). A
-  // plain Boolean lowers to a bool there and is not counted, except where a
-  // sequence is required (an implication's antecedent).
-  const auto boolean_property = [&](const SyntaxNode &n)
+    const auto *inner = &e;
+    while(auto *p = inner->as_if<ParenthesizedExpressionSyntax>())
+      inner = p->expression;
+    return *inner;
+  }
+
+  std::optional<unsigned> count(const ExpressionSyntax &);
+  costt repeat(const SequenceRepetitionSyntax *, const costt &, bool boolean);
+  costt named(const ExpressionSyntax &, bool &is_named);
+  costt delayed(const DelayedSequenceExprSyntax &);
+  std::size_t delay(const DelayedSequenceElementSyntax &, costt &);
+  costt binary(const BinarySequenceExprSyntax &);
+  costt sequence(const SyntaxNode &);
+  bool boolean_property(const SyntaxNode &) const;
+  costt cases(const CasePropertyExprSyntax &);
+  costt walk(const SyntaxNode &);
+};
+
+std::optional<unsigned> sequence_screent::count(const ExpressionSyntax &e)
+{
+  const auto n = written_count(e);
+  if(n && *n <= expansion_limit)
+    return unsigned(*n);
+  if(n || e.kind == SyntaxKind::IntegerLiteralExpression)
+    excessive();
+  else
+    fail("nonliteral repetition count");
+  return {};
+}
+
+// A repetition of an operand with cost c.
+sequence_screent::costt sequence_screent::repeat(
+  const SequenceRepetitionSyntax *r,
+  const costt &c,
+  bool boolean)
+{
+  if(!r)
+    return c;
+  if(r->op.kind == TokenKind::Plus)
+    return fail("unbounded or invalid repetition"), c;
+  if(c.has_empty)
+    fail("repeated sequence with empty match");
+  if(r->op.kind == TokenKind::Equals || r->op.kind == TokenKind::MinusArrow)
   {
-    auto *p = n.as_if<SimplePropertyExprSyntax>();
-    auto *s = p ? p->expr->as_if<SimpleSequenceExprSyntax>() : nullptr;
-    if(!s || s->repetition)
-      return false;
-    const ExpressionSyntax *name = s->expr;
-    while(auto *q = name->as_if<ParenthesizedExpressionSyntax>())
-      name = q->expression;
-    return !bodies.count(name->sourceRange().start());
-  };
-  walk = [&](const SyntaxNode &n) -> costt
+    auto *bit = r->selector ? r->selector->as_if<BitSelectSyntax>() : nullptr;
+    auto n = bit ? count(*bit->expr) : std::nullopt;
+    if(!boolean || !n || !*n)
+      fail("nonconsecutive repetition count or operand");
+    return sequence_costt::nonconsecutive(n ? *n : expansion_limit + 1);
+  }
+  std::optional<unsigned> lo, hi;
+  bool unbounded = false, written_range = false;
+  if(!r->selector)
+    lo = 0, unbounded = true; // [*], same as [*0:$]
+  else if(auto *bit = r->selector->as_if<BitSelectSyntax>())
+    lo = hi = count(*bit->expr);
+  else if(auto *range = r->selector->as_if<RangeSelectSyntax>();
+          range && range->kind == SyntaxKind::SimpleRangeSelect)
   {
-    if(n.as_if<TimingControlSyntax>() || n.as_if<EventExpressionSyntax>())
-      return costt{};
-    if(n.as_if<SequenceExprSyntax>())
-      return seq(n);
-    if(boolean_property(n))
-      return costt{};
-    if(auto *cases = n.as_if<CasePropertyExprSyntax>())
-    {
-      // Each arm costs at least one term (check_sequence).
-      costt total{true, false, false, 0, 0, 0};
-      for(auto *item : cases->items)
-      {
-        const PropertyExprSyntax *arm = nullptr;
-        if(auto *i = item->as_if<StandardPropertyCaseItemSyntax>())
-          arm = i->expr;
-        else if(auto *i = item->as_if<DefaultPropertyCaseItemSyntax>())
-          arm = i->expr;
-        if(!arm)
-          continue;
-        const auto a = walk(*arm);
-        total.empty |= a.empty;
-        total.unbounded |= a.unbounded;
-        total.terms = sum(total.terms, std::max<std::size_t>(1, a.terms));
-        total.matches = sum(total.matches, a.operand ? a.matches : 1);
-        total.span = std::max(total.span, a.span);
-      }
-      return check(total);
-    }
-    const bool choice = n.kind == SyntaxKind::OrPropertyExpr;
-    costt total{false, false, false, 0, choice ? 0u : 1u, 0};
-    const auto add = [&](const costt &c)
-    {
-      if(!c.operand)
-        return;
-      total.operand = true;
-      total.empty |= c.empty;
-      total.unbounded |= c.unbounded;
-      total.terms = sum(total.terms, c.terms);
-      total.matches = choice ? sum(total.matches, c.matches)
-                             : product(total.matches, c.matches);
-      total.span = std::max(total.span, c.span);
-    };
-    auto *b = n.as_if<BinaryPropertyExprSyntax>();
-    if(
-      b && (n.kind == SyntaxKind::ImplicationPropertyExpr ||
-            n.kind == SyntaxKind::FollowedByPropertyExpr))
-    {
-      auto *left = b->left->as_if<SimplePropertyExprSyntax>();
-      add(left ? seq(*left->expr) : walk(*b->left));
-      add(walk(*b->right));
-    }
+    written_range = true;
+    lo = count(*range->left);
+    if(range->right->getFirstToken().kind == TokenKind::Dollar)
+      unbounded = true;
     else
-      for(uint32_t i = 0; i < n.getChildCount(); ++i)
-        if(auto *child = n.childNode(i))
-          add(walk(*child));
-    return total.operand ? check(total) : total;
+      hi = count(*range->right);
+  }
+  else
+    return fail("unbounded or invalid repetition"), c;
+  if(!lo || (!unbounded && !hi))
+    return c;
+  if(unbounded)
+  {
+    // Native bounds [*n:$] by the remaining frames, which can be < n >= 2.
+    if(*lo > 1)
+      fail("unbounded or invalid repetition");
+    if(!boolean || c.unbounded)
+      excessive();
+    return sequence_costt{c.terms, c.matches, expansion_limit + 1, *lo == 0, 1};
+  }
+  if(*hi < *lo)
+    return fail("unbounded or invalid repetition"), c;
+  if(written_range && *hi == 0)
+    fail("invalid or all-empty repetition range");
+  if(c.unbounded)
+    excessive();
+  return check(c.repeated(*lo, *hi));
+}
+
+// A named body: a sequence matches like its body; a property costs what
+// its body does.
+sequence_screent::costt
+sequence_screent::named(const ExpressionSyntax &e, bool &is_named)
+{
+  // The instance keeps the range of the name inside any parentheses.
+  auto it = bodies.find(unparenthesized(e).sourceRange().start());
+  is_named = it != bodies.end();
+  if(!is_named || !open.insert(it->second.first).second)
+    return sequence_costt::boolean();
+  const auto &body = *it->second.first;
+  auto c = body.as_if<SequenceExprSyntax>() ? sequence(body) : walk(body);
+  open.erase(&body);
+  if(it->second.second)
+  {
+    // The capture antecedent is a one-tick sequence operand.
+    c.operand = true;
+    c.terms = saturated_sum(c.terms, 1);
+    c.span = std::max<std::size_t>(c.span, 1);
+  }
+  return c;
+}
+
+// The largest number of ticks before an element. A range multiplies the
+// matches of the node.
+std::size_t
+sequence_screent::delay(const DelayedSequenceElementSyntax &e, costt &node)
+{
+  constexpr std::uint64_t most = expansion_limit + 1;
+  auto *range = e.range ? e.range->as_if<RangeSelectSyntax>() : nullptr;
+  // ##[m:n], and ##[+] or ##[*], which slang keeps without a range
+  const bool shorthand =
+    !e.range && !e.delayVal &&
+    (e.op.kind == TokenKind::Plus || e.op.kind == TokenKind::Star);
+  if((range || shorthand) && node.has_empty)
+    fail("empty sequence in ranged delay");
+  // The first pass rejects every unbounded delay (##[+], ##[*],
+  // ##[m:$]); so does the retry.
+  if(
+    shorthand ||
+    (range && range->right->getFirstToken().kind == TokenKind::Dollar))
+    fail("unbounded or invalid sequence delay");
+  else if(range)
+  {
+    // Each value of the range is a separate match point.
+    const auto lo = written_count(*range->left);
+    const auto up = written_count(*range->right);
+    if(lo && up && *lo <= *up)
+    {
+      node.matches =
+        saturated_product(node.matches, std::min(*up - *lo + 1, most));
+      return std::min(*up, most);
+    }
+    fail("unbounded or invalid sequence delay");
+  }
+  else if(e.delayVal)
+  {
+    // A fixed delay only adds span; a non-literal value saturates it,
+    // which only a within can consume. A literal outside the rule
+    // of written_count fails closed.
+    const auto &written = unparenthesized(*e.delayVal);
+    const auto n = written_count(written);
+    if(
+      !n && (written.kind == SyntaxKind::IntegerVectorExpression ||
+             written.as_if<LiteralExpressionSyntax>()))
+      fail("unbounded or invalid sequence delay");
+    return std::min(n.value_or(most), most);
+  }
+  return 0;
+}
+
+sequence_screent::costt
+sequence_screent::delayed(const DelayedSequenceExprSyntax &d)
+{
+  // Nested as native does: ((first ##d1 e1) ##d2 e2) ...
+  std::optional<costt> lhs;
+  if(d.first)
+    lhs = sequence(*d.first);
+  for(auto *e : d.elements)
+  {
+    const auto rhs = sequence(*e->expr);
+    costt node = lhs ? *lhs : costt{};
+    node.operand = true;
+    node.add(rhs, false, true);
+    if(node.matches > expansion_limit)
+      excessive();
+    const auto ticks = delay(*e, node);
+    node.delay(ticks, lhs.has_value());
+    lhs = check(node);
+  }
+  return lhs ? *lhs : costt{};
+}
+
+sequence_screent::costt
+sequence_screent::binary(const BinarySequenceExprSyntax &b)
+{
+  const auto left = sequence(*b.left), right = sequence(*b.right);
+  sequence_costt c = left;
+  c.add(right, b.kind == SyntaxKind::OrSequenceExpr);
+  // The guard of throughout lowers to a Boolean: only the sequence counts.
+  if(b.kind == SyntaxKind::ThroughoutSequenceExpr)
+  {
+    if(c.matches > expansion_limit)
+      excessive();
+    return check(right);
+  }
+  if(b.kind == SyntaxKind::WithinSequenceExpr)
+    c.within();
+  return check(c);
+}
+
+sequence_screent::costt sequence_screent::sequence(const SyntaxNode &n)
+{
+  // Slang's event expressions are sequence syntax too; a clocking event
+  // is not an operand.
+  if(n.as_if<EventExpressionSyntax>())
+    return {};
+  if(auto *s = n.as_if<SimpleSequenceExprSyntax>())
+  {
+    bool is_named = false;
+    const auto body = named(*s->expr, is_named);
+    return check(repeat(s->repetition, body, !is_named));
+  }
+  if(auto *p = n.as_if<ParenthesizedSequenceExprSyntax>())
+  {
+    // A parenthesized one-cycle Boolean repeats like a Boolean.
+    const auto c = sequence(*p->expr);
+    const bool boolean = !c.has_empty && !c.unbounded && c.terms == 1 &&
+                         c.matches == 1 && c.span == 1;
+    return check(repeat(p->repetition, c, boolean));
+  }
+  if(auto *d = n.as_if<DelayedSequenceExprSyntax>())
+    return delayed(*d);
+  if(auto *b = n.as_if<BinarySequenceExprSyntax>())
+    return binary(*b);
+  if(auto *f = n.as_if<FirstMatchSequenceExprSyntax>())
+  {
+    auto c = sequence(*f->expr);
+    if(c.has_empty)
+      fail("empty sequence in first_match");
+    return c;
+  }
+  if(auto *c = n.as_if<ClockingSequenceExprSyntax>())
+    return sequence(*c->expr);
+  return sequence_costt::boolean();
+}
+
+bool sequence_screent::boolean_property(const SyntaxNode &n) const
+{
+  auto *p = n.as_if<SimplePropertyExprSyntax>();
+  auto *s = p ? p->expr->as_if<SimpleSequenceExprSyntax>() : nullptr;
+  return s && !s->repetition &&
+         !bodies.count(unparenthesized(*s->expr).sourceRange().start());
+}
+
+sequence_screent::costt
+sequence_screent::cases(const CasePropertyExprSyntax &cases)
+{
+  // Each arm costs at least one term (check_sequence).
+  sequence_costt total{0, 0, 0};
+  for(auto *item : cases.items)
+  {
+    const PropertyExprSyntax *arm = nullptr;
+    if(auto *i = item->as_if<StandardPropertyCaseItemSyntax>())
+      arm = i->expr;
+    else if(auto *i = item->as_if<DefaultPropertyCaseItemSyntax>())
+      arm = i->expr;
+    if(!arm)
+      continue;
+    auto a = walk(*arm);
+    a.terms = std::max<std::size_t>(1, a.terms);
+    if(!a.operand)
+      a.matches = 1;
+    total.add(a, true);
+  }
+  return check(total);
+}
+
+// Properties combine their sequence and property operands as the first
+// pass does: terms add up, matches multiply (add up for or and case). A
+// plain Boolean lowers to a bool there and is not counted, except where a
+// sequence is required (an implication's antecedent).
+sequence_screent::costt sequence_screent::walk(const SyntaxNode &n)
+{
+  if(n.as_if<TimingControlSyntax>() || n.as_if<EventExpressionSyntax>())
+    return {};
+  if(n.as_if<SequenceExprSyntax>())
+    return sequence(n);
+  if(boolean_property(n))
+    return {};
+  if(auto *c = n.as_if<CasePropertyExprSyntax>())
+    return cases(*c);
+  const bool choice = n.kind == SyntaxKind::OrPropertyExpr;
+  costt total;
+  total.matches = choice ? 0 : 1;
+  const auto add = [&](const costt &c)
+  {
+    if(!c.operand)
+      return;
+    total.operand = true;
+    total.add(c, choice);
+    if(total.matches > expansion_limit && !choice)
+      excessive();
   };
-  walk(root);
-  return reason;
+  auto *b = n.as_if<BinaryPropertyExprSyntax>();
+  if(
+    b && (n.kind == SyntaxKind::ImplicationPropertyExpr ||
+          n.kind == SyntaxKind::FollowedByPropertyExpr))
+  {
+    auto *left = b->left->as_if<SimplePropertyExprSyntax>();
+    add(left ? sequence(*left->expr) : walk(*b->left));
+    add(walk(*b->right));
+  }
+  else
+    for(uint32_t i = 0; i < n.getChildCount(); ++i)
+      if(auto *child = n.childNode(i))
+        add(walk(*child));
+  return total.operand ? check(total) : total;
+}
+
+// Why the native rewriter cannot take the property, or null.
+const char *sequence_hazard(const SyntaxNode &root, const bodiest &bodies)
+{
+  return sequence_screent{bodies}.hazard(root);
 }
 
 // Charge the selector once, in addition to the combined cost of all
@@ -632,11 +655,267 @@ bool declared_disable(const AssertionExpr &body)
          nullptr;
 }
 
-// A negated timed implication is rewritten as followed-by. Iff uses each
-// arm in both polarities, while not and an implies antecedent invert it.
-// Track both term expansion and path-summed delay depth so deep nesting
-// stays classified as unsafe while shallow expansion/compound-sequence cost
-// guards can be distinguished on retry.
+namespace
+{
+// The expansion of a temporal property. A negated timed implication is
+// rewritten as followed-by. Iff uses each arm in both polarities, while not
+// and an implies antecedent invert it. Track both term expansion and
+// path-summed delay depth so deep nesting stays classified as unsafe while
+// shallow expansion/compound-sequence cost guards can be distinguished on
+// retry.
+class temporal_expansiont
+{
+public:
+  explicit temporal_expansiont(bool retry) : retry(retry)
+  {
+  }
+
+  temporal_hazardt hazard(const AssertionExpr &property, bool cover)
+  {
+    visit(property, cover, false);
+    // Sequence matching on a finite prefix does not wrap at a lasso edge.
+    if(followed_by && unbounded)
+      unsafe("unbounded followed-by property");
+    // The sequence rewriter has its own budget. Decline a temporal
+    // expansion that could replicate an independently expanding sequence.
+    if(expands && compound_sequence)
+      record(
+        temporal_hazard_kindt::cost,
+        "temporal expansion with compound sequence");
+    return result;
+  }
+
+private:
+  struct costt
+  {
+    size_t terms = 1;
+    size_t depth = 0;
+
+    // Another operand at the same tick.
+    void add(const costt &c)
+    {
+      terms = saturated_sum(terms, c.terms);
+      depth = std::max(depth, c.depth);
+    }
+  };
+
+  const bool retry;
+  temporal_hazardt result;
+  bool followed_by = false, unbounded = false;
+  bool expands = false, compound_sequence = false;
+
+  void record(temporal_hazard_kindt kind, const char *why)
+  {
+    if(kind > result.kind)
+      result = {kind, why};
+  }
+  void unsafe(const char *why)
+  {
+    record(temporal_hazard_kindt::unsafe, why);
+  }
+
+  size_t repeat_depth(size_t operand, const SequenceRepetition &);
+  // `neg`: under a negation. `both`: in both polarities, under an iff.
+  costt visit(const AssertionExpr &, bool neg, bool both);
+  costt expand(const AssertionExpr &, bool neg, bool both);
+  costt unary(const UnaryAssertionExpr &, bool neg, bool both);
+  costt binary(const BinaryAssertionExpr &, bool neg, bool both);
+  costt concatenation(const SequenceConcatExpr &, bool neg, bool both);
+};
+
+size_t
+temporal_expansiont::repeat_depth(size_t operand, const SequenceRepetition &rep)
+{
+  // Nonconsecutive/goto and unbounded repetitions do not build a finite
+  // chain of next operators in SVA_to_LTL (and sequence_hazard screens
+  // their bounds independently).
+  if(rep.kind != SequenceRepetition::Consecutive || !rep.range.max)
+  {
+    unbounded = true;
+    return operand;
+  }
+  if(*rep.range.max == 0)
+    return 0;
+  return saturated_sum(
+    operand, saturated_product(*rep.range.max - 1, saturated_sum(operand, 1)));
+}
+
+temporal_expansiont::costt
+temporal_expansiont::unary(const UnaryAssertionExpr &u, bool neg, bool both)
+{
+  unbounded |= !u.range && (u.op == U::Always || u.op == U::SEventually);
+  auto c = visit(u.expr, neg != (u.op == U::Not), both);
+  if(u.range)
+  {
+    const auto *syntax = written_operator<UnarySelectPropertyExprSyntax>(u);
+    const size_t lo = u.range->min;
+    if(
+      !syntax || !syntax->selector ||
+      (!safe_selector(*syntax->selector) &&
+       !parameterized_assertion(*syntax)) ||
+      !u.range->max || lo > *u.range->max || *u.range->max > expansion_limit)
+    {
+      unsafe("unsafe temporal bound");
+      return {0, 0};
+    }
+    expands = true;
+    c.terms = interval_cost(c.terms, lo, *u.range->max);
+    c.depth = saturated_sum(c.depth, *u.range->max);
+  }
+  else if(u.op == U::NextTime || u.op == U::SNextTime)
+  {
+    ++c.terms;
+    c.depth = saturated_sum(c.depth, 1);
+  }
+  return c;
+}
+
+temporal_expansiont::costt
+temporal_expansiont::binary(const BinaryAssertionExpr &b, bool neg, bool both)
+{
+  const bool same_tick =
+    b.op == B::OverlappedImplication || b.op == B::OverlappedFollowedBy;
+  const bool next_tick =
+    b.op == B::NonOverlappedImplication || b.op == B::NonOverlappedFollowedBy;
+  if(b.op == B::OverlappedFollowedBy || b.op == B::NonOverlappedFollowedBy)
+  {
+    followed_by = true;
+    if(retry || !followed_by_sequence(b.left))
+      unsafe("followed-by");
+  }
+  else if((same_tick || next_tick) && (neg || both) && !is_state(b.left))
+    unsafe("negated timed implication");
+  unbounded |= b.op == B::Until || b.op == B::SUntil || b.op == B::UntilWith ||
+               b.op == B::SUntilWith;
+  const bool iff = both || b.op == B::Iff;
+  auto c = visit(b.left, neg != (b.op == B::Implies), iff);
+  const auto left_depth = c.depth;
+  const auto right = visit(b.right, neg, iff);
+  c.add(right);
+  if(same_tick || next_tick)
+    c.depth = saturated_sum(left_depth, right.depth + next_tick);
+  if(b.op == B::Iff)
+  {
+    expands = true;
+    c.terms = saturated_product(c.terms, 2);
+  }
+  return c;
+}
+
+temporal_expansiont::costt temporal_expansiont::concatenation(
+  const SequenceConcatExpr &concat,
+  bool neg,
+  bool both)
+{
+  // A concatenation of fixed delays and state predicates has at most one
+  // match point and linear cost; count its elements without marking it an
+  // independently expanding sequence. Sum maximum delay and element span
+  // along both fixed and compound concatenations.
+  bool fixed = !concat.elements.empty();
+  size_t span = 0;
+  for(const auto &e : concat.elements)
+  {
+    if(!e.delay.max || e.delay.min != *e.delay.max || !is_state(*e.sequence))
+      fixed = false;
+    const auto elem = visit(*e.sequence, neg, both);
+    const size_t delay = e.delay.max ? *e.delay.max : e.delay.min;
+    span = saturated_sum(span, saturated_sum(delay, elem.depth));
+  }
+  if(!fixed)
+    compound_sequence = true;
+  return {fixed ? concat.elements.size() : 1, span};
+}
+
+temporal_expansiont::costt
+temporal_expansiont::expand(const AssertionExpr &expr, bool neg, bool both)
+{
+  if(auto *s = expr.as_if<SimpleAssertionExpr>())
+  {
+    compound_sequence |= s->repetition.has_value();
+    costt c;
+    if(auto *call = s->expr.as_if<AssertionInstanceExpression>())
+    {
+      if(call->isRecursiveProperty)
+        c.depth = expansion_limit + 1;
+      else
+        c = visit(call->body, neg, both);
+    }
+    if(s->repetition)
+      c.depth = repeat_depth(c.depth, *s->repetition);
+    return c;
+  }
+  if(auto *u = expr.as_if<UnaryAssertionExpr>())
+    return unary(*u, neg, both);
+  if(auto *b = expr.as_if<BinaryAssertionExpr>())
+    return binary(*b, neg, both);
+  if(auto *cond = expr.as_if<ConditionalAssertionExpr>())
+  {
+    auto c = visit(cond->ifExpr, neg, both);
+    if(cond->elseExpr)
+      c.add(visit(*cond->elseExpr, neg, both));
+    return c;
+  }
+  if(auto *cases = expr.as_if<CaseAssertionExpr>())
+  {
+    costt c{case_cost, 0};
+    for(auto &item : cases->items)
+      c.add(visit(*item.body, neg, both));
+    if(cases->defaultCase)
+      c.add(visit(*cases->defaultCase, neg, both));
+    return c;
+  }
+  if(auto *ab = expr.as_if<AbortAssertionExpr>())
+  {
+    if(!retry && !safe_disable(ab->expr, true))
+      unsafe("variable completion under assertion abort");
+    return visit(ab->expr, neg, both);
+  }
+  if(auto *clk = expr.as_if<ClockingAssertionExpr>())
+    return visit(clk->expr, neg, both);
+  if(auto *d = expr.as_if<DisableIffAssertionExpr>())
+  {
+    if(!retry && !safe_disable(d->expr))
+      unsafe("variable completion under disable iff");
+    return visit(d->expr, neg, both);
+  }
+  if(auto *concat = expr.as_if<SequenceConcatExpr>())
+    return concatenation(*concat, neg, both);
+  compound_sequence = true;
+  if(auto *match = expr.as_if<SequenceWithMatchExpr>())
+  {
+    auto c = visit(match->expr, neg, both);
+    if(match->repetition)
+      c.depth = repeat_depth(c.depth, *match->repetition);
+    return c;
+  }
+  if(auto *first = expr.as_if<FirstMatchAssertionExpr>())
+    return visit(first->seq, neg, both);
+  if(auto *sw = expr.as_if<StrongWeakAssertionExpr>())
+    return visit(sw->expr, neg, both);
+  return {1, expansion_limit + 1};
+}
+
+temporal_expansiont::costt
+temporal_expansiont::visit(const AssertionExpr &expr, bool neg, bool both)
+{
+  if(result.kind == temporal_hazard_kindt::unsafe)
+    return {0, 0};
+  const auto c = expand(expr, neg, both);
+  if(c.depth > expansion_limit)
+  {
+    unsafe("temporal nesting deeper than 4096 cycles");
+    return {0, 0};
+  }
+  if(c.terms > expansion_limit)
+  {
+    record(
+      temporal_hazard_kindt::cost, "temporal expansion exceeds 4096 terms");
+    return {expansion_limit + 1, c.depth};
+  }
+  return c;
+}
+} // namespace
+
 temporal_hazardt
 temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
 {
@@ -645,243 +924,7 @@ temporal_hazard(const AssertionExpr &a, bool disabled, bool cover, bool retry)
     !(cover ? followed_by_sequence(a) && !is_property(a) : safe_disable(a)))
     return {
       temporal_hazard_kindt::unsafe, "variable completion under disable iff"};
-  temporal_hazardt result;
-  const auto record = [&](temporal_hazard_kindt kind, const char *why)
-  {
-    if(kind > result.kind)
-      result = {kind, why};
-  };
-  constexpr size_t limit = 4096;
-  const auto sat_add = [](size_t x, size_t y) -> size_t
-  {
-    return x > limit || y > limit || x + y > limit ? limit + 1 : x + y;
-  };
-  const auto sat_mul = [](size_t x, size_t y) -> size_t
-  {
-    if(x == 0 || y == 0)
-      return 0;
-    return x > limit || y > limit || x > limit / y ? limit + 1 : x * y;
-  };
-  bool followed_by = false, unbounded = false;
-  const auto repeat_depth =
-    [&](size_t elem_depth, const SequenceRepetition &rep) -> size_t
-  {
-    // Nonconsecutive/goto and unbounded repetitions do not build a finite
-    // chain of next operators in SVA_to_LTL (and sequence_hazard screens
-    // their bounds independently).
-    if(rep.kind != SequenceRepetition::Consecutive || !rep.range.max)
-    {
-      unbounded = true;
-      return elem_depth;
-    }
-    if(*rep.range.max == 0)
-      return 0;
-    return sat_add(
-      elem_depth, sat_mul(*rep.range.max - 1, sat_add(elem_depth, 1)));
-  };
-  struct costt
-  {
-    size_t terms = 1;
-    size_t depth = 0;
-  };
-  bool expands = false, compound_sequence = false;
-  const auto visit =
-    [&](auto &&self, const AssertionExpr &expr, bool neg, bool both) -> costt
-  {
-    if(result.kind == temporal_hazard_kindt::unsafe)
-      return {0, 0};
-    costt c{1, 0};
-    if(auto *s = expr.as_if<SimpleAssertionExpr>())
-    {
-      compound_sequence |= s->repetition.has_value();
-      if(auto *call = s->expr.as_if<AssertionInstanceExpression>())
-      {
-        if(call->isRecursiveProperty)
-          c.depth = limit + 1;
-        else
-          c = self(self, call->body, neg, both);
-      }
-      if(s->repetition)
-        c.depth = repeat_depth(c.depth, *s->repetition);
-    }
-    else if(auto *u = expr.as_if<UnaryAssertionExpr>())
-    {
-      unbounded |= !u->range && (u->op == U::Always || u->op == U::SEventually);
-      c = self(self, u->expr, neg != (u->op == U::Not), both);
-      if(u->range)
-      {
-        const auto *syntax =
-          written_operator<UnarySelectPropertyExprSyntax>(*u);
-        const size_t lo = u->range->min;
-        if(
-          !syntax || !syntax->selector ||
-          (!safe_selector(*syntax->selector) &&
-           !parameterized_assertion(*syntax)) ||
-          !u->range->max || lo > *u->range->max || *u->range->max > limit)
-        {
-          record(temporal_hazard_kindt::unsafe, "unsafe temporal bound");
-          return {0, 0};
-        }
-        expands = true;
-        c.terms = interval_cost(c.terms, lo, *u->range->max);
-        c.depth = sat_add(c.depth, *u->range->max);
-      }
-      else if(u->op == U::NextTime || u->op == U::SNextTime)
-      {
-        ++c.terms;
-        c.depth = sat_add(c.depth, 1);
-      }
-    }
-    else if(auto *b = expr.as_if<BinaryAssertionExpr>())
-    {
-      if(
-        b->op == B::OverlappedFollowedBy || b->op == B::NonOverlappedFollowedBy)
-      {
-        followed_by = true;
-        if(retry || !followed_by_sequence(b->left))
-          record(temporal_hazard_kindt::unsafe, "followed-by");
-      }
-      unbounded |= b->op == B::Until || b->op == B::SUntil ||
-                   b->op == B::UntilWith || b->op == B::SUntilWith;
-      if(
-        (neg || both) &&
-        (b->op == B::OverlappedImplication ||
-         b->op == B::NonOverlappedImplication) &&
-        !is_state(b->left))
-        record(temporal_hazard_kindt::unsafe, "negated timed implication");
-      const bool iff = both || b->op == B::Iff;
-      const auto left = self(self, b->left, neg != (b->op == B::Implies), iff);
-      const auto right = self(self, b->right, neg, iff);
-      c.terms = std::min(limit + 1, left.terms + right.terms);
-      if(
-        b->op == B::OverlappedImplication || b->op == B::OverlappedFollowedBy)
-        c.depth = sat_add(left.depth, right.depth);
-      else if(
-        b->op == B::NonOverlappedImplication ||
-        b->op == B::NonOverlappedFollowedBy)
-        c.depth = sat_add(sat_add(left.depth, right.depth), 1);
-      else
-        c.depth = std::max(left.depth, right.depth);
-      if(b->op == B::Iff)
-      {
-        expands = true;
-        c.terms = std::min(limit + 1, c.terms * 2);
-      }
-    }
-    else if(auto *cond = expr.as_if<ConditionalAssertionExpr>())
-    {
-      c = self(self, cond->ifExpr, neg, both);
-      if(cond->elseExpr)
-      {
-        const auto other = self(self, *cond->elseExpr, neg, both);
-        c.terms = std::min(limit + 1, c.terms + other.terms);
-        c.depth = std::max(c.depth, other.depth);
-      }
-    }
-    else if(auto *cases = expr.as_if<CaseAssertionExpr>())
-    {
-      c = {case_cost, 0};
-      for(auto &item : cases->items)
-      {
-        const auto arm = self(self, *item.body, neg, both);
-        c.terms = std::min(limit + 1, c.terms + arm.terms);
-        c.depth = std::max(c.depth, arm.depth);
-      }
-      if(cases->defaultCase)
-      {
-        const auto arm = self(self, *cases->defaultCase, neg, both);
-        c.terms = std::min(limit + 1, c.terms + arm.terms);
-        c.depth = std::max(c.depth, arm.depth);
-      }
-    }
-    else if(auto *ab = expr.as_if<AbortAssertionExpr>())
-    {
-      if(!retry && !safe_disable(ab->expr, true))
-        record(
-          temporal_hazard_kindt::unsafe,
-          "variable completion under assertion abort");
-      c = self(self, ab->expr, neg, both);
-    }
-    else if(auto *clk = expr.as_if<ClockingAssertionExpr>())
-      c = self(self, clk->expr, neg, both);
-    else if(auto *d = expr.as_if<DisableIffAssertionExpr>())
-    {
-      if(!retry && !safe_disable(d->expr))
-        record(
-          temporal_hazard_kindt::unsafe,
-          "variable completion under disable iff");
-      c = self(self, d->expr, neg, both);
-    }
-    else if(auto *concat = expr.as_if<SequenceConcatExpr>())
-    {
-      // A concatenation of fixed delays and state predicates has at most one
-      // match point and linear cost; count its elements without marking it an
-      // independently expanding sequence. Sum maximum delay and element span
-      // along both fixed and compound concatenations.
-      bool fixed = !concat->elements.empty();
-      size_t span = 0;
-      for(const auto &e : concat->elements)
-      {
-        if(
-          !e.delay.max || e.delay.min != *e.delay.max || !is_state(*e.sequence))
-          fixed = false;
-        const auto elem = self(self, *e.sequence, neg, both);
-        const size_t delay = e.delay.max ? *e.delay.max : e.delay.min;
-        span = sat_add(span, sat_add(delay, elem.depth));
-      }
-      c.depth = span;
-      if(fixed)
-        c.terms = concat->elements.size();
-      else
-        compound_sequence = true;
-    }
-    else if(auto *match = expr.as_if<SequenceWithMatchExpr>())
-    {
-      compound_sequence = true;
-      c = self(self, match->expr, neg, both);
-      if(match->repetition)
-        c.depth = repeat_depth(c.depth, *match->repetition);
-    }
-    else if(auto *first = expr.as_if<FirstMatchAssertionExpr>())
-    {
-      compound_sequence = true;
-      c = self(self, first->seq, neg, both);
-    }
-    else if(auto *sw = expr.as_if<StrongWeakAssertionExpr>())
-    {
-      compound_sequence = true;
-      c = self(self, sw->expr, neg, both);
-    }
-    else
-    {
-      compound_sequence = true;
-      c.depth = limit + 1;
-    }
-    if(c.depth > limit)
-    {
-      record(
-        temporal_hazard_kindt::unsafe,
-        "temporal nesting deeper than 4096 cycles");
-      return {0, 0};
-    }
-    if(c.terms > limit)
-    {
-      record(
-        temporal_hazard_kindt::cost, "temporal expansion exceeds 4096 terms");
-      return {limit + 1, c.depth};
-    }
-    return c;
-  };
-  visit(visit, a, cover, false);
-  // Sequence matching on a finite prefix does not wrap at a lasso edge.
-  if(followed_by && unbounded)
-    record(temporal_hazard_kindt::unsafe, "unbounded followed-by property");
-  // The sequence rewriter has its own budget. Decline a temporal
-  // expansion that could replicate an independently expanding sequence.
-  if(expands && compound_sequence)
-    record(
-      temporal_hazard_kindt::cost, "temporal expansion with compound sequence");
-  return result;
+  return temporal_expansiont{retry}.hazard(a, cover);
 }
 
 namespace
@@ -928,7 +971,8 @@ int64_t history_walk(
   {
     int64_t end = o;
     for(auto &e : c->elements)
-      end = walk(*e.sequence, (&e == c->elements.data() ? o : end) + e.delay.min);
+      end =
+        walk(*e.sequence, (&e == c->elements.data() ? o : end) + e.delay.min);
     return end;
   }
   if(auto *m = a.as_if<SequenceWithMatchExpr>())
@@ -944,8 +988,8 @@ int64_t history_walk(
   else if(auto *b = a.as_if<BinaryAssertionExpr>())
   {
     const auto left = walk(b->left, o);
-    const bool now = b->op == B::OverlappedImplication ||
-                     b->op == B::OverlappedFollowedBy;
+    const bool now =
+      b->op == B::OverlappedImplication || b->op == B::OverlappedFollowedBy;
     const bool next = b->op == B::NonOverlappedImplication ||
                       b->op == B::NonOverlappedFollowedBy;
     // After an empty antecedent match, |=> starts at o, not o + 1.
@@ -1284,7 +1328,8 @@ clock_auditt audit_clock_domains(Compilation &compilation)
           (name.size() >= 5 && name.substr(name.size() - 5) == "_gclk"))
           mark_unrecognized(call.sourceRange.start());
       }
-      else if(const auto *sub = std::get<const SubroutineSymbol *>(call.subroutine))
+      else if(
+        const auto *sub = std::get<const SubroutineSymbol *>(call.subroutine))
         if(visited_subs.insert(sub).second)
           sub->visit(v);
       v.visitDefault(call);
@@ -1361,7 +1406,10 @@ void temporal_retryt::bind(
           self.visitDefault(call);
         });
       s.propertySpec.visit(named);
-      if(auto *stmt = s.syntax ? s.syntax->as_if<ConcurrentAssertionStatementSyntax>() : nullptr)
+      if(
+        auto *stmt = s.syntax
+                       ? s.syntax->as_if<ConcurrentAssertionStatementSyntax>()
+                       : nullptr)
         if(auto *reason = sequence_hazard(*stmt->propertySpec, bodies))
           throw ebmc_errort{}.with_exit_code(2).with_location(
             location(sources, s.sourceRange.start()))
@@ -1427,9 +1475,7 @@ const char *temporal_retryt::unsafe(
     for(uint32_t i = 0; i < item.getChildCount(); ++i)
       if(auto *child = item.childNode(i))
       {
-        terms += self(self, *child);
-        if(terms > 4096)
-          return 4097;
+        terms = saturated_sum(terms, self(self, *child));
       }
     auto k = item.kind;
     if(auto *id = item.as_if<syntax::IdentifierNameSyntax>())
@@ -1438,7 +1484,7 @@ const char *temporal_retryt::unsafe(
     {
       expands = true;
       if(!u->selector || !safe_selector(*u->selector))
-        return 4097;
+        return expansion_limit + 1;
       if(auto *r = u->selector->as_if<syntax::RangeSelectSyntax>())
       {
         const auto lo = *small_tick(*r->left), hi = *small_tick(*r->right);
@@ -1469,8 +1515,8 @@ const char *temporal_retryt::unsafe(
     return terms;
   };
   const auto cost = visit(visit, *stmt->propertySpec);
-  return cost > 4096 || unverified || (neg && implication && timed) ||
-             (expands && timed)
+  return cost > expansion_limit || unverified ||
+             (neg && implication && timed) || (expands && timed)
            ? unverified_property
            : nullptr;
 }

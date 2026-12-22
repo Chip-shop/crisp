@@ -18,6 +18,7 @@
 
 #include "slang_clock.h"
 #include "slang_sva.h"
+#include "slang_sva_cost.h"
 
 #include <algorithm>
 
@@ -551,24 +552,35 @@ std::size_t sva_lowerert::check_sequence(
   SourceLocation at,
   bool trigger) const
 {
-  constexpr std::size_t limit = 4096;
   const auto excessive = [&]()
   { ctx.gap(at, "repetition expansion exceeds 4096 terms"); };
-  const auto product = [&](std::size_t a, std::size_t b)
+  const auto check = [&](const sequence_costt &c)
   {
-    if(b && a > limit / b)
+    if(c.excessive())
       excessive();
-    return a * b;
+    return c;
   };
-  struct sizet
+  const auto repetition = [&](auto &&visit, const exprt &e) -> sequence_costt
   {
-    std::size_t terms = 0;
-    std::size_t matches = 1;
-    bool has_empty = false;
-    std::size_t span = 0;
-    unsigned stars = 0;
+    const auto &rep = to_sva_sequence_repetition_star_expr(e);
+    if(rep.is_unbounded())
+      // A Boolean star is bounded at matching time by the remaining frames.
+      return {1, 1, expansion_limit, true, 1};
+    const auto lo = numeric_cast_v<std::size_t>(
+      rep.is_range() ? rep.from() : rep.repetitions());
+    const auto hi = rep.is_range() ? numeric_cast_v<std::size_t>(rep.to()) : lo;
+    if(hi > expansion_limit)
+      excessive();
+    const auto child = visit(visit, rep.op());
+    if(trigger && child.matches > 1)
+      ctx.gap(at, "repeated sequence with multiple matches");
+    if(child.unbounded)
+      excessive();
+    if(child.has_empty)
+      ctx.gap(at, "repeated sequence with empty match");
+    return check(child.repeated(lo, hi));
   };
-  const auto visit = [&](auto &&self, const exprt &e) -> sizet
+  const auto visit = [&](auto &&self, const exprt &e) -> sequence_costt
   {
     if(e.id() == ID_sva_sequence_property_instance)
       return self(
@@ -576,73 +588,31 @@ std::size_t sva_lowerert::check_sequence(
     if(e.id() == ID_sva_case)
     {
       // Case items live in an untyped list, outside the ordinary operand walk.
-      sizet total{0, 0, false, 0};
+      sequence_costt total{0, 0, 0};
       for(const auto &item : to_sva_case_expr(e).case_items())
       {
-        const auto arm = self(self, item.result());
-        if(arm.stars)
+        auto arm = self(self, item.result());
+        if(arm.unbounded)
           excessive();
-        total.terms += std::max<std::size_t>(1, arm.terms);
-        total.matches += arm.matches;
-        total.has_empty |= arm.has_empty;
-        total.span = std::max(total.span, arm.span);
-        if(total.terms > limit || total.matches > limit)
-          excessive();
+        arm.terms = std::max<std::size_t>(1, arm.terms);
+        total.add(arm, true);
+        check(total);
       }
       return total;
     }
     if(e.id() == ID_sva_boolean)
-      return {1, 1, false, 1};
+      return sequence_costt::boolean();
     if(
       e.id() == ID_sva_sequence_goto_repetition ||
       e.id() == ID_sva_sequence_non_consecutive_repetition)
-    {
-      const auto count = numeric_cast_v<std::size_t>(
-        to_sva_sequence_repetition_expr(e).repetitions());
-      if(count > limit)
-        excessive();
-      // Iteration may inspect every remaining tick. Do not multiply
-      // these histories by another set of possible match points.
-      return {count, limit, false, limit};
-    }
+      return check(sequence_costt::nonconsecutive(numeric_cast_v<std::size_t>(
+        to_sva_sequence_repetition_expr(e).repetitions())));
     if(e.id() == ID_sva_sequence_repetition_star)
-    {
-      const auto &rep = to_sva_sequence_repetition_star_expr(e);
-      if(rep.is_unbounded())
-        // A Boolean star is bounded at matching time by the remaining frames.
-        return {1, 1, true, limit, 1};
-      const auto lo = numeric_cast_v<std::size_t>(
-        rep.is_range() ? rep.from() : rep.repetitions());
-      const auto hi =
-        rep.is_range() ? numeric_cast_v<std::size_t>(rep.to()) : lo;
-      if(hi > limit)
-        excessive();
-      const auto child = self(self, rep.op());
-      if(trigger && child.matches > 1)
-        ctx.gap(at, "repeated sequence with multiple matches");
-      if(child.stars)
-        excessive();
-      if(child.has_empty)
-        ctx.gap(at, "repeated sequence with empty match");
-      // Sum n copies and m^n match paths for each allowed length n.
-      sizet result{0, 0, lo == 0, std::min(limit + 1, hi * child.span)};
-      std::size_t paths = 1;
-      for(std::size_t n = 0; n <= hi; ++n)
-      {
-        if(n)
-          paths = product(paths, child.matches);
-        if(n >= lo)
-        {
-          result.terms += n ? product(n, child.terms) : 1;
-          result.matches += paths;
-          if(result.terms > limit || result.matches > limit)
-            excessive();
-        }
-      }
-      return result;
-    }
-    sizet result;
+      return repetition(self, e);
+
+    sequence_costt result;
     const bool choice = e.id() == ID_sva_or;
+    const bool concatenation = e.id() == ID_sva_cycle_delay;
     if(choice)
       result.matches = 0;
     for(const auto &op : e.operands())
@@ -650,19 +620,10 @@ std::size_t sva_lowerert::check_sequence(
         op.type().id() == ID_verilog_sva_sequence ||
         op.type().id() == ID_verilog_sva_property)
       {
-        const auto child = self(self, op);
-        result.stars += child.stars;
-        result.has_empty |= child.has_empty;
-        result.terms += child.terms;
-        result.span = e.id() == ID_sva_cycle_delay
-                        ? result.span + child.span
-                        : std::max(result.span, child.span);
-        result.matches = choice ? result.matches + child.matches
-                                : product(result.matches, child.matches);
-        if(result.terms > limit || result.matches > limit)
-          excessive();
+        result.add(self(self, op), choice, concatenation);
+        check(result);
       }
-    if(e.id() == ID_sva_cycle_delay)
+    if(concatenation)
     {
       const auto &delay = to_sva_cycle_delay_expr(e);
       const auto lo = numeric_cast_v<std::size_t>(delay.from());
@@ -672,23 +633,16 @@ std::size_t sva_lowerert::check_sequence(
         if(result.has_empty)
           ctx.gap(at, "empty sequence in ranged delay");
         hi = numeric_cast_v<std::size_t>(delay.to());
-        result.matches = product(result.matches, hi - lo + 1);
+        result.matches = saturated_product(result.matches, hi - lo + 1);
       }
-      result.span += hi;
-      if(delay.lhs().is_not_nil() && result.span)
-        --result.span;
-      result.span = std::min(result.span, limit + 1);
+      result.delay(hi, delay.lhs().is_not_nil());
     }
     if(e.id() == ID_sva_sequence_within)
-    {
-      // Each endpoint of the containing sequence permits a fresh start
-      // of the inner sequence at every tick through that endpoint.
-      result.matches =
-        product(result.matches, std::max<std::size_t>(1, result.span));
-    }
+      result.within();
+    check(result);
     // Allow at most quadratic endpoint enumeration. Keep stars out of
     // constructs that multiply alternatives or duplicate the sequence.
-    if(result.stars > 2 || (result.stars && result.matches != 1))
+    if(result.unbounded > 2 || (result.unbounded && result.matches != 1))
       excessive();
     if(e.id() == ID_sva_sequence_first_match && result.has_empty)
       ctx.gap(at, "empty sequence in first_match");
@@ -696,8 +650,9 @@ std::size_t sva_lowerert::check_sequence(
   };
   const auto size = visit(visit, property);
   if(
-    trigger && (size.stars || size.has_empty || size.span > limit ||
-                size.matches * size.span > 65536))
+    trigger &&
+    (size.unbounded || size.has_empty || size.span > expansion_limit ||
+     size.matches * size.span > 65536))
     ctx.gap(at, "empty, unbounded or excessive sequence expansion");
   return size.span;
 }
@@ -891,6 +846,87 @@ static bool inferred_clock(const ClockingAssertionExpr &timed)
          analysis::ClockInference::isInferredClockCall(event->expr);
 }
 
+// Diagnostics name a property by its written form.
+static void set_written_source(exprt &property, const AssertionExpr &written)
+{
+  if(!written.syntax)
+    return;
+  auto source = written.syntax->toString();
+  std::replace(source.begin(), source.end(), '\n', ' ');
+  set_property_source(property, source);
+}
+
+// ##n and ##[m:n] between the elements of a sequence.
+exprt sva_lowerert::sequence_concatenation(
+  const SequenceConcatExpr &concat,
+  AssertionKind kind,
+  SourceLocation at) const
+{
+  exprt lhs = nil_exprt{};
+  for(const auto &element : concat.elements)
+  {
+    auto rhs = assertion_expr(*element.sequence, kind, true);
+    const auto start = element.delayRange.start();
+    if(!start)
+    {
+      if(lhs.is_not_nil())
+        ctx.gap(at, "missing sequence delay");
+      lhs = std::move(rhs);
+      continue;
+    }
+
+    const auto &range = element.delay;
+    auto it = ctx.design.delays.find(start);
+    if(!range.max || *range.max < range.min || it == ctx.design.delays.end())
+      ctx.gap(start, "unbounded or invalid sequence delay");
+    const auto &written = *it->second;
+    if(written.delayVal)
+      lhs = sva_cycle_delay_exprt{
+        std::move(lhs),
+        delay_bound(*written.delayVal, range.min),
+        std::move(rhs)};
+    else if(
+      const auto *bounds = written.range->as_if<syntax::RangeSelectSyntax>())
+      lhs = sva_cycle_delay_exprt{
+        std::move(lhs),
+        delay_bound(*bounds->left, range.min),
+        delay_bound(*bounds->right, *range.max),
+        std::move(rhs)};
+    else
+      ctx.gap(start, "cycle delay selector");
+    lhs.add_source_location() = location(ctx.sources, start);
+  }
+  if(lhs.id() != ID_sva_cycle_delay)
+    ctx.gap(at, "missing delayed sequence");
+  return lhs;
+}
+
+// The operands of and, or, intersect, within and throughout are sequences.
+// Property-level and/or are not sequence composition. Require a sequence
+// on each side, except for the Boolean guard of throughout.
+std::optional<exprt> sva_lowerert::sequence_composition(
+  const BinaryAssertionExpr &binary,
+  AssertionKind kind,
+  SourceLocation at) const
+{
+  using B = BinaryAssertionOperator;
+  const auto id = binary.op == B::And          ? ID_sva_and
+                  : binary.op == B::Or         ? ID_sva_or
+                  : binary.op == B::Intersect  ? ID_sva_sequence_intersect
+                  : binary.op == B::Within     ? ID_sva_sequence_within
+                  : binary.op == B::Throughout ? ID_sva_sequence_throughout
+                                               : irep_idt{};
+  if(id.empty())
+    return {};
+  const bool throughout = binary.op == B::Throughout;
+  auto lhs = assertion_expr(binary.left, kind, !throughout);
+  if(throughout && lhs.type().id() != ID_bool)
+    ctx.gap(at, "non-Boolean throughout guard");
+  auto rhs = assertion_expr(binary.right, kind, true);
+  return node(
+    id, verilog_sva_sequence_typet{}, {std::move(lhs), std::move(rhs)});
+}
+
 exprt sva_lowerert::assertion_expr(
   const AssertionExpr &a,
   AssertionKind kind,
@@ -969,69 +1005,12 @@ exprt sva_lowerert::assertion_expr(
   }
 
   if(const auto *concat = a.as_if<SequenceConcatExpr>())
-  {
-    exprt lhs = nil_exprt{};
-    for(const auto &element : concat->elements)
-    {
-      auto rhs = assertion_expr(*element.sequence, kind, true);
-      const auto start = element.delayRange.start();
-      if(!start)
-      {
-        if(lhs.is_not_nil())
-          ctx.gap(at, "missing sequence delay");
-        lhs = std::move(rhs);
-        continue;
-      }
-
-      const auto &range = element.delay;
-      auto it = ctx.design.delays.find(start);
-      if(!range.max || *range.max < range.min || it == ctx.design.delays.end())
-        ctx.gap(start, "unbounded or invalid sequence delay");
-      const auto &written = *it->second;
-      if(written.delayVal)
-        lhs = sva_cycle_delay_exprt{
-          std::move(lhs),
-          delay_bound(*written.delayVal, range.min),
-          std::move(rhs)};
-      else if(
-        const auto *bounds = written.range->as_if<syntax::RangeSelectSyntax>())
-        lhs = sva_cycle_delay_exprt{
-          std::move(lhs),
-          delay_bound(*bounds->left, range.min),
-          delay_bound(*bounds->right, *range.max),
-          std::move(rhs)};
-      else
-        ctx.gap(start, "cycle delay selector");
-      lhs.add_source_location() = location(ctx.sources, start);
-    }
-    if(lhs.id() != ID_sva_cycle_delay)
-      ctx.gap(at, "missing delayed sequence");
-    return finish(std::move(lhs));
-  }
-
+    return finish(sequence_concatenation(*concat, kind, at));
   if(const auto *binary = a.as_if<BinaryAssertionExpr>())
   {
     using B = BinaryAssertionOperator;
-    if(
-      binary->op == B::And || binary->op == B::Or ||
-      binary->op == B::Intersect || binary->op == B::Within ||
-      binary->op == B::Throughout)
-    {
-      // Property-level and/or are not sequence composition. Require a
-      // sequence on each side, except for the Boolean guard of throughout.
-      const bool throughout = binary->op == B::Throughout;
-      auto lhs = assertion_expr(binary->left, kind, !throughout);
-      if(throughout && lhs.type().id() != ID_bool)
-        ctx.gap(at, "non-Boolean throughout guard");
-      auto rhs = assertion_expr(binary->right, kind, true);
-      const auto id = binary->op == B::And         ? ID_sva_and
-                      : binary->op == B::Or        ? ID_sva_or
-                      : binary->op == B::Intersect ? ID_sva_sequence_intersect
-                      : binary->op == B::Within    ? ID_sva_sequence_within
-                                                   : ID_sva_sequence_throughout;
-      return finish(node(
-        id, verilog_sva_sequence_typet{}, {std::move(lhs), std::move(rhs)}));
-    }
+    if(auto composed = sequence_composition(*binary, kind, at))
+      return finish(std::move(*composed));
     if(sequence)
       ctx.gap(at, "sequence operand required");
     const bool followed_by = binary->op == B::OverlappedFollowedBy ||
@@ -1058,8 +1037,190 @@ exprt sva_lowerert::assertion_expr(
   ctx.gap(at, "property " + std::string(toString(kind)));
 }
 
-// Keep each atom's local event through hierarchy binding. Only the leading
-// event launches an attempt and is qualified by a procedural site guard.
+// A concurrent assertion in event slots (--slang-clock-mode multi). Keep
+// each atom's local event through hierarchy binding. Only the leading event
+// launches an attempt and is qualified by a procedural site guard.
+struct sva_lowerert::clocked_propertyt
+{
+  sva_lowerert &sva;
+  SourceLocation at;
+  bool module_level;
+
+  const lowering_contextt &ctx = sva.ctx;
+  // The sampling events of the first and the latest atom.
+  exprt first = nil_exprt{}, last = nil_exprt{};
+  const Expression *disable = nullptr;
+  bool implication = false, abort = false;
+  exprt scope_edge = nil_exprt{}, explicit_edge = nil_exprt{};
+
+  // `delay` ticks lead to the item from the previous atom, written as a
+  // range if `range`.
+  exprt lower(const AssertionExpr &, exprt edge, unsigned delay, bool range);
+  exprt concatenation(
+    const SequenceConcatExpr &,
+    const exprt &edge,
+    unsigned delay,
+    bool range,
+    SourceLocation);
+  void atom(const exprt &edge, unsigned delay, bool range, SourceLocation);
+  exprt predicate(const Expression &, const exprt &edge, bool control) const;
+};
+
+exprt sva_lowerert::clocked_propertyt::predicate(
+  const Expression &e,
+  const exprt &edge,
+  bool control) const
+{
+  if(has_effect(e, false, &ctx.design, true))
+    ctx.gap(e.sourceRange.start(), "effectful assertion operand");
+  auto &samples = sva.assertions.samples;
+  samples.edge = &edge;
+  samples.control = control;
+  const ScopeGuard restore(
+    [&]
+    {
+      samples.edge = nullptr;
+      samples.control = false;
+    });
+  return boolean(sva.exprs.expression(e), ctx.semantics.four_state);
+}
+
+// Record the sampling event of an atom.
+void sva_lowerert::clocked_propertyt::atom(
+  const exprt &edge,
+  unsigned delay,
+  bool range,
+  SourceLocation loc)
+{
+  if(edge.is_nil())
+    ctx.gap(loc, "missing sampling event");
+  if(first.is_nil())
+  {
+    if(!module_level && edge != *sva.current.process_event)
+      ctx.timing_gap(loc, "conflicting assertion clocks");
+    first = edge;
+  }
+  else if(edge != last && (delay > 1 || range))
+    ctx.gap(loc, "cross-clock delay requires ##0 or ##1");
+  last = edge;
+  explicit_edge.make_nil();
+  if(abort && scope_edge.is_nil())
+    scope_edge = edge;
+}
+
+exprt sva_lowerert::clocked_propertyt::concatenation(
+  const SequenceConcatExpr &sequence,
+  const exprt &edge,
+  unsigned delay,
+  bool range,
+  SourceLocation loc)
+{
+  exprt lhs = nil_exprt{};
+  for(const auto &part : sequence.elements)
+  {
+    const auto start = part.delayRange.start();
+    if(!start)
+    {
+      lhs = lower(*part.sequence, edge, delay, range);
+      continue;
+    }
+    const auto ticks = part.delay.min;
+    if(part.delay.max != ticks)
+      ctx.gap(start, "variable or unbounded sequence delay");
+    if(ticks > 4096)
+      ctx.gap(start, "sequence delay exceeds 4096 wait stages");
+    if(lhs.is_nil())
+    {
+      // A leading ##k has an implicit true source at the local event.
+      atom(edge, delay, range, loc);
+      lhs = node(ID_verilog_clocked, bool_typet{}, {edge, true_exprt{}});
+    }
+    auto written = ctx.design.delays.find(start);
+    const bool ranged =
+      written != ctx.design.delays.end() && written->second->range;
+    auto rhs = lower(*part.sequence, edge, ticks, ranged);
+    lhs = sva_cycle_delay_exprt{
+      std::move(lhs), from_integer(ticks, integer_typet{}), std::move(rhs)};
+  }
+  return lhs;
+}
+
+exprt sva_lowerert::clocked_propertyt::lower(
+  const AssertionExpr &item,
+  exprt edge,
+  unsigned delay,
+  bool range)
+{
+  const auto loc = item.syntax ? item.syntax->sourceRange().start() : at;
+  if(const auto *clock = item.as_if<ClockingAssertionExpr>())
+  {
+    if(!inferred_clock(*clock))
+    {
+      edge = sva.exprs.sampling_edge(clock->clocking);
+      if(explicit_edge.is_not_nil() && explicit_edge != edge)
+        ctx.timing_gap(loc, "conflicting assertion clocks");
+      explicit_edge = edge;
+    }
+    return lower(clock->expr, edge, delay, range);
+  }
+  if(const auto *d = item.as_if<DisableIffAssertionExpr>())
+  {
+    if(disable || first.is_not_nil() || abort)
+      ctx.gap(loc, "nested disable iff in --slang-multi-clock");
+    disable = &d->condition;
+    return lower(d->expr, edge, delay, range);
+  }
+  if(const auto *s = item.as_if<SimpleAssertionExpr>(); s && !s->repetition)
+  {
+    if(const auto *call = s->expr.as_if<AssertionInstanceExpression>())
+    {
+      if(!call->localVars.empty())
+        ctx.gap(loc, "assertion locals in --slang-multi-clock");
+      return lower(call->body, edge, delay, range);
+    }
+    atom(edge, delay, range, loc);
+    return node(
+      ID_verilog_clocked,
+      bool_typet{},
+      {edge, predicate(s->expr, edge, false)});
+  }
+  if(const auto *sequence = item.as_if<SequenceConcatExpr>())
+    if(auto lhs = concatenation(*sequence, edge, delay, range, loc);
+       lhs.is_not_nil())
+      return lhs;
+  using B = BinaryAssertionOperator;
+  if(const auto *b = item.as_if<BinaryAssertionExpr>();
+     b && !implication &&
+     (b->op == B::OverlappedImplication ||
+      b->op == B::NonOverlappedImplication))
+  {
+    implication = true;
+    auto lhs = lower(b->left, edge, delay, range);
+    auto rhs =
+      lower(b->right, edge, b->op == B::NonOverlappedImplication, false);
+    if(b->op == B::OverlappedImplication)
+      return sva_overlapped_implication_exprt{std::move(lhs), std::move(rhs)};
+    return sva_non_overlapped_implication_exprt{std::move(lhs), std::move(rhs)};
+  }
+  if(const auto *op = item.as_if<AbortAssertionExpr>(); op && !abort)
+  {
+    abort = true;
+    auto operand = lower(op->expr, edge, delay, range);
+    if(op->isSync && edge != scope_edge)
+      ctx.timing_gap(loc, "ambiguous synchronous abort clock");
+    auto condition = predicate(op->condition, scope_edge, true);
+    if(op->isSync)
+      condition =
+        node(ID_verilog_clocked, bool_typet{}, {scope_edge, condition});
+    return sva_abort_exprt{
+      abort_id(*op), std::move(condition), std::move(operand)};
+  }
+  ctx.gap(
+    loc,
+    "temporal concurrent or deferred assertion outside the deterministic "
+    "fragment");
+}
+
 exprt sva_lowerert::clocked_predicate(
   const ConcurrentAssertionStatement &a,
   bool module_level)
@@ -1075,169 +1236,760 @@ exprt sva_lowerert::clocked_predicate(
     ctx.timing_gap(
       at, "concurrent assertion outside an edge-triggered process");
 
-  const auto predicate =
-    [&](const Expression &e, const exprt &edge, bool control)
-  {
-    if(has_effect(e, false, &ctx.design, true))
-      ctx.gap(e.sourceRange.start(), "effectful assertion operand");
-    auto &samples = assertions.samples;
-    samples.edge = &edge;
-    samples.control = control;
-    const ScopeGuard restore(
-      [&]
-      {
-        samples.edge = nullptr;
-        samples.control = false;
-      });
-    return boolean(exprs.expression(e), ctx.semantics.four_state);
-  };
-
-  exprt first = nil_exprt{}, last = nil_exprt{};
-  const Expression *disable = nullptr;
-  bool implication = false, abort = false;
-  exprt scope_edge = nil_exprt{}, explicit_edge = nil_exprt{};
-  const auto lower = [&](
-                       auto &&self,
-                       const AssertionExpr &item,
-                       exprt edge,
-                       unsigned delay,
-                       bool range) -> exprt
-  {
-    const auto loc = item.syntax ? item.syntax->sourceRange().start() : at;
-    if(const auto *clock = item.as_if<ClockingAssertionExpr>())
-    {
-      if(!inferred_clock(*clock))
-      {
-        edge = exprs.sampling_edge(clock->clocking);
-        if(explicit_edge.is_not_nil() && explicit_edge != edge)
-          ctx.timing_gap(loc, "conflicting assertion clocks");
-        explicit_edge = edge;
-      }
-      return self(self, clock->expr, edge, delay, range);
-    }
-    if(const auto *d = item.as_if<DisableIffAssertionExpr>())
-    {
-      if(disable || first.is_not_nil() || abort)
-        ctx.gap(loc, "nested disable iff in --slang-multi-clock");
-      disable = &d->condition;
-      return self(self, d->expr, edge, delay, range);
-    }
-    const auto atom = [&]
-    {
-      if(edge.is_nil())
-        ctx.gap(loc, "missing sampling event");
-      if(first.is_nil())
-      {
-        if(!module_level && edge != *current.process_event)
-          ctx.timing_gap(loc, "conflicting assertion clocks");
-        first = edge;
-      }
-      else if(edge != last && (delay > 1 || range))
-        ctx.gap(loc, "cross-clock delay requires ##0 or ##1");
-      last = edge;
-      explicit_edge.make_nil();
-      if(abort && scope_edge.is_nil())
-        scope_edge = edge;
-    };
-    if(const auto *s = item.as_if<SimpleAssertionExpr>(); s && !s->repetition)
-    {
-      if(const auto *call = s->expr.as_if<AssertionInstanceExpression>())
-      {
-        if(!call->localVars.empty())
-          ctx.gap(loc, "assertion locals in --slang-multi-clock");
-        return self(self, call->body, edge, delay, range);
-      }
-      atom();
-      return node(
-        ID_verilog_clocked,
-        bool_typet{},
-        {edge, predicate(s->expr, edge, false)});
-    }
-    if(const auto *seq = item.as_if<SequenceConcatExpr>())
-    {
-      exprt lhs = nil_exprt{};
-      for(const auto &part : seq->elements)
-      {
-        const auto start = part.delayRange.start();
-        if(!start)
-        {
-          lhs = self(self, *part.sequence, edge, delay, range);
-          continue;
-        }
-        const auto ticks = part.delay.min;
-        if(part.delay.max != ticks)
-          ctx.gap(start, "variable or unbounded sequence delay");
-        if(ticks > 4096)
-          ctx.gap(start, "sequence delay exceeds 4096 wait stages");
-        if(lhs.is_nil())
-        {
-          // A leading ##k has an implicit true source at the local event.
-          atom();
-          lhs = node(ID_verilog_clocked, bool_typet{}, {edge, true_exprt{}});
-        }
-        auto written = ctx.design.delays.find(start);
-        const bool ranged =
-          written != ctx.design.delays.end() && written->second->range;
-        auto rhs = self(self, *part.sequence, edge, ticks, ranged);
-        lhs = sva_cycle_delay_exprt{
-          std::move(lhs), from_integer(ticks, integer_typet{}), std::move(rhs)};
-      }
-      if(lhs.is_not_nil())
-        return lhs;
-    }
-    using B = BinaryAssertionOperator;
-    if(const auto *b = item.as_if<BinaryAssertionExpr>();
-       b && !implication &&
-       (b->op == B::OverlappedImplication ||
-        b->op == B::NonOverlappedImplication))
-    {
-      implication = true;
-      auto lhs = self(self, b->left, edge, delay, range);
-      auto rhs =
-        self(self, b->right, edge, b->op == B::NonOverlappedImplication, false);
-      if(b->op == B::OverlappedImplication)
-        return sva_overlapped_implication_exprt{std::move(lhs), std::move(rhs)};
-      return sva_non_overlapped_implication_exprt{
-        std::move(lhs), std::move(rhs)};
-    }
-    if(const auto *op = item.as_if<AbortAssertionExpr>(); op && !abort)
-    {
-      abort = true;
-      auto operand = self(self, op->expr, edge, delay, range);
-      if(op->isSync && edge != scope_edge)
-        ctx.timing_gap(loc, "ambiguous synchronous abort clock");
-      auto condition = predicate(op->condition, scope_edge, true);
-      if(op->isSync)
-        condition =
-          node(ID_verilog_clocked, bool_typet{}, {scope_edge, condition});
-      return sva_abort_exprt{
-        abort_id(*op), std::move(condition), std::move(operand)};
-    }
-    ctx.gap(
-      loc,
-      "temporal concurrent or deferred assertion outside the deterministic "
-      "fragment");
-  };
-
   exprt edge = module_level ? nil_exprt{} : *current.process_event;
   if(module_level)
     if(
       const auto *block =
         ctx.compilation.getDefaultClocking(*current.names.scope))
       edge = exprs.sampling_edge(block->as<ClockingBlockSymbol>().getEvent());
-  auto body = lower(lower, a.propertySpec, edge, 0, false);
+  clocked_propertyt property{*this, at, module_level};
+  auto body = property.lower(a.propertySpec, edge, 0, false);
+  const auto &first = property.first;
+  const auto *disable = property.disable;
   if(!disable)
     disable = ctx.compilation.getDefaultDisable(*current.names.scope);
   auto result = node(ID_verilog_clocked, bool_typet{}, {first, body});
   if(disable)
-    result.add_to_operands(predicate(*disable, first, true));
+    result.add_to_operands(property.predicate(*disable, first, true));
   result.add_source_location() = location(ctx.sources, at);
-  if(a.propertySpec.syntax)
+  set_written_source(result, a.propertySpec);
+  return result;
+}
+
+// A concurrent assertion of the cycle model, taken apart, with the facts
+// that the checks before its lowering establish.
+struct sva_lowerert::propertyt
+{
+  SourceLocation at;
+  AssertionKind kind;
+  bool module_level;
+  const ClockingAssertionExpr *timing;
+  const DisableIffAssertionExpr *disable; // its own
+  const Expression *fallback;             // the default disable iff in scope
+  bool inherited;                         // the default one applies
+  const AssertionExpr &body;
+
+  const Symbol *clock = nullptr;
+  bool contract_root = false; // observes the root of a clock contract
+  bool checker_clock = false; // in a checker, on the clock of all processes
+  bool flat = false;          // clocked and never disabled, in a flat design
+  bool shared_cover = false;  // a cover on the clock of all processes
+  bool bound_input = false;   // the disable condition reads bound inputs
+  // The body as a single expression. In a dual, not strong(expression), the
+  // operand is that expression.
+  const SimpleAssertionExpr *simple = body.as_if<SimpleAssertionExpr>();
+  bool dual = false;
+  bool sampled = false; // calls a sampled-value function
+  std::vector<const CallExpression *> triggers{};
+
+  bool cover() const
   {
-    auto source = a.propertySpec.syntax->toString();
-    std::replace(source.begin(), source.end(), '\n', ' ');
-    set_property_source(result, source);
+    return kind == AssertionKind::CoverSequence ||
+           kind == AssertionKind::CoverProperty;
   }
+  bool checked() const
+  {
+    return kind == AssertionKind::Assert || kind == AssertionKind::Assume;
+  }
+  bool disabled() const
+  {
+    return disable || inherited;
+  }
+  std::string description() const
+  {
+    return "property " + std::string(toString(kind));
+  }
+};
+
+namespace
+{
+// Whether a top-level monitor observes only the same binary RTL signals as a
+// flat assertion whose events share its clock. The operators are checked too:
+// e.g., a case comparison could still distinguish an explicit X.
+struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
+{
+  const lowering_contextt &ctx;
+  const module_contextt &current;
+  const analysis::AnalysisManager *drivers;
+  const bool bound_input;
+  const bool child_monitor = bound_input && !current.names.top;
+  const bool monitor =
+    (current.names.top || child_monitor) && !ctx.design.process_clocks.empty();
+  bool checking_wire = false;
+  bool ok = true;
+
+  two_state_monitort(
+    const lowering_contextt &ctx,
+    const module_contextt &current,
+    const analysis::AnalysisManager *drivers,
+    bool bound_input)
+    : ctx(ctx), current(current), drivers(drivers), bound_input(bound_input)
+  {
+  }
+
+  std::optional<int64_t> folded_int(const Expression &e) const
+  {
+    EvalContext context(current.names.scope->asSymbol());
+    const auto value = e.eval(context);
+    if(!value.isInteger() || value.integer().hasUnknown())
+      return {};
+    const auto result = value.integer().as<int64_t>();
+    if(!result || (!value.integer().isSigned() && *result < 0))
+      return {};
+    return result;
+  }
+
+  void event(const TimingControl &t)
+  {
+    const auto *s = ctx.design.canonical(process_edge(t));
+    ok &= s && ctx.design.assertion_clocks.count(s) != 0;
+  }
+
+  bool signal(const ValueSymbol &s) const
+  {
+    return monitor &&
+           (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) &&
+           (s.getParentScope()->asSymbol().kind == SymbolKind::InstanceBody ||
+            (bound_input && s.getParentScope()->asSymbol().kind ==
+                              SymbolKind::GenerateBlock)) &&
+           ctx.identifiers.contains(&s);
+  }
+
+  void handle(const ClockingAssertionExpr &c)
+  {
+    event(c.clocking);
+    c.expr.visit(*this);
+  }
+
+  void handle(const ClockingEventExpression &e)
+  {
+    event(e.timingControl);
+  }
+
+  // named_call checks the disable condition against the input ports.
+  void handle(const DisableIffAssertionExpr &d)
+  {
+    ok &= current.names.top;
+    d.expr.visit(*this);
+  }
+
+  // Backstop: every unlisted expression node keeps E104's type veto.
+  template <typename T>
+  requires std::is_base_of_v<Expression, T> void handle(const T &e)
+  {
+    ok &= !e.type->isFourState();
+    visitDefault(e);
+  }
+
+  // A checked clock hierarchy may also read a directly initialized
+  // top wire. Apply the same two-state proof to its sole driver, with
+  // no recursion through further initialized nets.
+  void handle(const NamedValueExpression &e)
+  {
+    if(
+      !e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol) ||
+      (monitor && e.symbol.kind == SymbolKind::EnumValue && folded_int(e)) ||
+      (bound_input && e.symbol.kind == SymbolKind::Parameter &&
+       folded_int(e)) ||
+      (signal(e.symbol) &&
+       (bound_input ||
+        ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_output)))
+      return;
+    if(
+      (ctx.design.clocks || (monitor && bound_input)) && !checking_wire &&
+      current.names.top && e.symbol.getParentScope() == current.names.scope)
+      if(
+        const auto *init =
+          ctx.design.clocks ? ctx.design.clocks->wire_initializer(e.symbol)
+          : drivers         ? clock_passt::wire_initializer(e.symbol, *drivers)
+                            : nullptr)
+      {
+        checking_wire = true;
+        init->visit(*this);
+        checking_wire = false;
+        return;
+      }
+    ok = false;
+  }
+
+  void handle(const HierarchicalValueExpression &e)
+  {
+    ok &= (interface_member(e.symbol) && !e.type->isFourState()) ||
+          (signal(e.symbol) && !e.ref.isUpward() && !e.ref.isViaIfacePort());
+  }
+
+  void handle(const MemberAccessExpression &e)
+  {
+    ok &= monitor && e.member.kind == SymbolKind::Field;
+    e.value().visit(*this);
+  }
+
+  void handle(const ArbitrarySymbolExpression &)
+  {
+    ok = false;
+  }
+
+  void handle(const IntegerLiteral &l)
+  {
+    ok &= !l.getValue().hasUnknown();
+  }
+
+  void handle(const UnbasedUnsizedIntegerLiteral &l)
+  {
+    ok &= !l.getLiteralValue().isUnknown();
+  }
+
+  void handle(const UnaryExpression &u)
+  {
+    using U = UnaryOperator;
+    switch(u.op)
+    {
+    case U::Plus:
+    case U::Minus:
+    case U::BitwiseNot:
+    case U::BitwiseAnd:
+    case U::BitwiseOr:
+    case U::BitwiseXor:
+    case U::BitwiseNand:
+    case U::BitwiseNor:
+    case U::BitwiseXnor:
+    case U::LogicalNot:
+      break;
+    default:
+      ok = false;
+      break;
+    }
+    u.operand().visit(*this);
+  }
+
+  void handle(const BinaryExpression &b)
+  {
+    using B = BinaryOperator;
+    switch(b.op)
+    {
+    case B::Add:
+    case B::Subtract:
+    case B::Multiply:
+    case B::BinaryAnd:
+    case B::BinaryOr:
+    case B::BinaryXor:
+    case B::BinaryXnor:
+    case B::LogicalAnd:
+    case B::LogicalOr:
+    case B::LogicalImplication:
+    case B::LogicalEquivalence:
+    case B::Equality:
+    case B::Inequality:
+    case B::LessThan:
+    case B::LessThanEqual:
+    case B::GreaterThan:
+    case B::GreaterThanEqual:
+    case B::LogicalShiftLeft:
+    case B::LogicalShiftRight:
+    case B::ArithmeticShiftLeft:
+    case B::ArithmeticShiftRight:
+      break;
+    default:
+      // Divide, Mod, Power, case/wildcard equalities stay rejected.
+      ok = false;
+      break;
+    }
+    b.left().visit(*this);
+    b.right().visit(*this);
+  }
+
+  void handle(const ConversionExpression &c)
+  {
+    // Integral conversions (including logic'(x)) follow their operand.
+    ok &= c.type->isIntegral();
+    c.operand().visit(*this);
+  }
+
+  void handle(const ConcatenationExpression &c)
+  {
+    for(const auto *op : c.operands())
+      op->visit(*this);
+  }
+
+  void handle(const ReplicationExpression &r)
+  {
+    const auto count = folded_int(r.count());
+    ok &= count && *count > 0;
+    r.count().visit(*this);
+    r.concat().visit(*this);
+  }
+
+  void handle(const ConditionalExpression &c)
+  {
+    ok &= c.conditions.size() == 1 && !c.conditions.front().pattern;
+    visitDefault(c);
+  }
+
+  void handle(const ElementSelectExpression &s)
+  {
+    if(s.type->isFourState())
+    {
+      const auto idx = folded_int(s.selector());
+      const bool vec = s.value().type->isPackedArray() ||
+                       s.value().type->isPredefinedInteger() ||
+                       (monitor && s.value().type->getCanonicalType().kind ==
+                                     SymbolKind::FixedSizeUnpackedArrayType);
+      if(!vec)
+        ok = false;
+      else
+      {
+        const auto range = s.value().type->getFixedRange();
+        const auto &index = *s.selector().type;
+        // A dynamic select is safe when every possible binary index
+        // lies in the declared range, so no out-of-bounds X is read.
+        if(idx)
+          ok &= *idx >= range.lower() && *idx <= range.upper();
+        else
+          ok &= bound_input && !index.isSigned() && index.getBitWidth() < 32 &&
+                range.lower() <= 0 &&
+                (int64_t{1} << index.getBitWidth()) - 1 <= range.upper();
+      }
+    }
+    s.value().visit(*this);
+    s.selector().visit(*this);
+  }
+
+  void handle(const RangeSelectExpression &s)
+  {
+    if(s.type->isFourState())
+    {
+      const auto left = folded_int(s.left());
+      const auto right = folded_int(s.right());
+      const bool vec = s.value().type->isPackedArray() ||
+                       s.value().type->isPredefinedInteger();
+      if(!vec || !left || !right)
+        ok = false;
+      else
+      {
+        const auto range = s.value().type->getFixedRange();
+        const auto in_bounds = [&](int64_t pt)
+        { return pt >= range.lower() && pt <= range.upper(); };
+        if(s.getSelectionKind() == RangeSelectionKind::Simple)
+          ok &= in_bounds(*left) && in_bounds(*right);
+        else
+        {
+          const bool up = s.getSelectionKind() == RangeSelectionKind::IndexedUp;
+          ok &=
+            *right > 0 && in_bounds(*left) &&
+            *right - 1 <= (up ? range.upper() - *left : *left - range.lower());
+        }
+      }
+    }
+    s.value().visit(*this);
+    s.left().visit(*this);
+    s.right().visit(*this);
+  }
+
+  void handle(const AssignmentExpression &a)
+  {
+    ok &= !a.isCompound() && !a.isNonBlocking();
+    a.left().visit(*this);
+    a.right().visit(*this);
+  }
+
+  void handle(const CallExpression &c)
+  {
+    const auto function = c.isSystemCall()
+                            ? system_function(c.getSubroutineName())
+                            : system_functiont::unknown;
+    if(!c.isSystemCall() && monitor && ctx.design.pure_call(c))
+    {
+      visitDefault(c);
+      return;
+    }
+    if(!c.isSystemCall() || function == system_functiont::countbits)
+    {
+      ok = false;
+      return;
+    }
+    if(function == system_functiont::sampled)
+    {
+      for(const auto *arg : c.arguments())
+      {
+        if(
+          arg->kind != ExpressionKind::EmptyArgument &&
+          arg->kind != ExpressionKind::ClockingEvent)
+          arg->visit(*this);
+      }
+      return;
+    }
+    if(function == system_functiont::bit_vector)
+    {
+      // Keep the hierarchy guard against observing projected X/Z bits.
+      // Size queries on four-state types must still fold to a constant.
+      const auto name = c.getSubroutineName();
+      if(array_query(name))
+        ok &= folded_int(c).has_value();
+      else if(c.arguments().size() != 1)
+        ok = false;
+      else if(child_monitor && (name == "$onehot" || name == "$onehot0"))
+        c.arguments()[0]->visit(*this);
+      else if(c.arguments()[0]->type->isFourState())
+        ok &= name == "$clog2" && folded_int(c).has_value();
+      else
+        c.arguments()[0]->visit(*this);
+      return;
+    }
+    ok &= !c.type->isFourState() && folded_int(c).has_value();
+  }
+
+  void handle(const AssertionInstanceExpression &call)
+  {
+    for(const auto *var : call.localVars)
+      ok &= !var->getType().isFourState();
+    visitDefault(call);
+  }
+};
+} // namespace
+
+// Each operand is observed independently in a four-state design. Only a
+// definite true antecedent starts an implication attempt.
+static bool four_state_fragment(const AssertionExpr &body)
+{
+  const auto atom = [](const AssertionExpr &a)
+  {
+    const auto *simple = a.as_if<SimpleAssertionExpr>();
+    return simple && !simple->repetition &&
+           !simple->expr.as_if<AssertionInstanceExpression>();
+  };
+  const auto *b = body.as_if<BinaryAssertionExpr>();
+  const bool implication =
+    b &&
+    (b->op == BinaryAssertionOperator::OverlappedImplication ||
+     b->op == BinaryAssertionOperator::NonOverlappedImplication) &&
+    atom(b->left) && atom(b->right);
+  const auto *u = body.as_if<UnaryAssertionExpr>();
+  const bool negation =
+    u && u->op == UnaryAssertionOperator::Not && atom(u->expr);
+  return atom(body) || implication || negation;
+}
+
+void sva_lowerert::reject_invalid_default(const Expression *fallback) const
+{
+  auto rejected = assertions.invalid_defaults.find(fallback);
+  if(rejected != assertions.invalid_defaults.end())
+    throw rejected->second;
+}
+
+const Symbol *sva_lowerert::property_clock(const propertyt &p)
+{
+  const Symbol *clock = current.process_clock;
+  if(p.timing)
+  {
+    if(!p.module_level)
+      ctx.timing_gap(p.at, "procedural clocking event");
+    if(!current.process_clock || !inferred_clock(*p.timing))
+      clock = assertion_clock(p.timing->clocking);
+    if(
+      current.process_clock &&
+      !ctx.design.same_clock(clock, current.process_clock))
+      ctx.timing_gap(p.at, "conflicting procedural checker clock");
+  }
+  else if(!clock)
+  {
+    if(
+      const auto *block =
+        ctx.compilation.getDefaultClocking(*current.names.scope))
+      clock = clocking_block(block->as<ClockingBlockSymbol>());
+  }
+  return clock;
+}
+
+// The clock of a cover or a disable iff must reach every process.
+void sva_lowerert::check_property_scope(propertyt &p) const
+{
+  const auto *event =
+    p.timing ? p.timing->clocking.as_if<SignalEventControl>() : nullptr;
+  const bool named_clock = event && event->edge == EdgeKind::None;
+  // A contract certifies all process edges before lowering. A property on
+  // its root uses the ordinary SVA checks including history and cost bounds.
+  p.contract_root = ctx.design.clocks && ctx.design.clocks->has_contract() &&
+                    current.names.top && p.module_level && p.timing &&
+                    !named_clock && !p.disable && !p.fallback;
+  p.checker_clock =
+    current.names.in_checker() && p.clock && shared_clock(p.clock);
+  p.flat = p.contract_root ||
+           (p.module_level && p.clock &&
+            (current.names.scope == flat_scope || p.checker_clock) &&
+            !p.disable && !p.fallback);
+  p.shared_cover =
+    p.cover() && p.module_level && p.clock &&
+    (p.disabled() || !current.names.top || current.names.in_checker()) &&
+    shared_clock(p.clock);
+  if(p.cover() && !p.flat && !p.shared_cover)
+    ctx.gap(p.at, p.description());
+
+  if(
+    p.fallback && !p.disable &&
+    (current.names.scope->asSymbol().kind == SymbolKind::GenerateBlock ||
+     current.names.generate_region))
+  {
+    auto parent = current.names.scope->asSymbol().getParentScope();
+    if(
+      current.names.generate_region ||
+      (parent && ctx.compilation.getDefaultDisable(*parent) == p.fallback))
+      ctx.gap(p.at, "inherited generate disable iff");
+  }
+  // The clock proof follows direct input bindings through the entire
+  // hierarchy. Check the reset's own input origin in disable_condition.
+  p.bound_input = !flat_scope && p.module_level && p.disable && p.timing &&
+                  !p.fallback && shared_clock(p.clock);
+  if(
+    !flat_scope && !ctx.design.process_clocks.empty() &&
+    (p.disable || p.fallback) && !p.bound_input)
+    ctx.timing_gap(p.at, "disable iff across instance clocks");
+}
+
+bool sva_lowerert::two_state_monitor(const propertyt &p) const
+{
+  if(
+    flat_scope || !p.clock || !p.module_level ||
+    (p.disable && !p.bound_input) || p.fallback || !p.checked() ||
+    !shared_clock(p.clock))
+    return false;
+  // four_state_fragment already restricted the property to typed
+  // predicates and simple implications on this shared clock.
+  if(ctx.semantics.four_state)
+    return true;
+  two_state_monitort check{ctx, current, history_drivers, p.bound_input};
+  p.body.visit(check);
+  return check.ok;
+}
+
+// Admit a temporal property only in a flat design, on a verified shared
+// clock, or as an invariant.
+void sva_lowerert::check_property_form(propertyt &p) const
+{
+  // Only the established flat Boolean cover twin uses this special path.
+  const auto *neg = p.body.as_if<UnaryAssertionExpr>();
+  const auto *strong =
+    neg && neg->op == UnaryAssertionOperator::Not && !neg->range
+      ? neg->expr.as_if<StrongWeakAssertionExpr>()
+      : nullptr;
+  if(strong && strong->strength == StrongWeakAssertionExpr::Strong)
+  {
+    const auto *operand = strong->expr.as_if<SimpleAssertionExpr>();
+    if(!p.flat || p.kind != AssertionKind::Assert || !operand)
+      ctx.gap(p.at, p.description());
+    if(!operand->repetition)
+    {
+      p.simple = operand;
+      p.dual = true;
+    }
+  }
+  if(p.simple && !p.simple->repetition)
+    return;
+  if(
+    p.kind == AssertionKind::CoverProperty &&
+    !((p.contract_root || p.shared_cover) &&
+      p.body.as_if<SequenceConcatExpr>()))
+    ctx.gap(p.at, p.description());
+  if(
+    p.clock &&
+    (flat_scope || p.contract_root || p.checker_clock || p.shared_cover))
+    return;
+  if(two_state_monitor(p))
+    return;
+  const auto *u = p.body.as_if<UnaryAssertionExpr>();
+  if(
+    !p.module_level || !current.names.top || p.disable || p.fallback ||
+    !p.checked() || !u || u->op != UnaryAssertionOperator::Always || u->range)
+    ctx.gap(p.at, p.description());
+  // The generated wrapper can also carry a same-tick implication.
+  if(!state_predicate(u->expr))
+  {
+    auto *b = u->expr.as_if<BinaryAssertionExpr>();
+    if(
+      !p.clock || !b ||
+      b->op != BinaryAssertionOperator::OverlappedImplication ||
+      !state_predicate(b->left) || !state_predicate(b->right))
+      ctx.gap(p.at, "non-Boolean invariant");
+  }
+  if(
+    p.clock ? !shared_clock(p.clock)
+            : (!flat_scope || !ctx.design.process_clocks.empty()))
+    ctx.timing_gap(p.at, "unverified invariant clock");
+}
+
+// Number a use of a named property or sequence, create its locals and
+// check its clock.
+void sva_lowerert::check_named_use(
+  propertyt &p,
+  const AssertionInstanceExpression &call,
+  bool in_trigger)
+{
+  const auto at = p.at;
+  // Native numbers all named property and sequence uses, including
+  // those without locals. Keep declaration symbols out of the RTL.
+  const auto number = ++assertions.instance;
+  for(const auto *var : call.localVars)
+  {
+    exprt local{ID_sva_local, types.type(var->getType(), var->location, var)};
+    local.set(ID_base_name, std::string(var->name));
+    local.set(
+      ID_identifier,
+      current.names.prefix + std::string(call.symbol.name) + "." +
+        std::string(var->name) + "::" + std::to_string(number));
+    local.add_source_location() = location(ctx.sources, var->location);
+    if(!assertions.samples.locals.emplace(var, std::move(local)).second)
+      ctx.gap(at, "shared assertion local");
+  }
+  if(
+    !in_trigger &&
+    (p.dual || (p.kind == AssertionKind::CoverProperty && !p.shared_cover)))
+    ctx.gap(at, "named cover or dual");
+  const auto *timed = call.body.as_if<ClockingAssertionExpr>();
+  if(timed)
+  {
+    // Slang leaves a defaulted event formal as an inferred-clock call.
+    // In a single clock domain it inherits the verified enclosing event.
+    const auto *signal =
+      inferred_clock(*timed) ? p.clock : assertion_clock(timed->clocking);
+    if(!signal)
+      ctx.timing_gap(at, "unresolved inferred clock");
+    if(p.clock && !ctx.design.same_clock(p.clock, signal))
+      ctx.timing_gap(at, "conflicting named assertion clock");
+    p.clock = signal;
+  }
+  if(
+    flat_scope || p.shared_cover || call.body.as_if<SimpleAssertionExpr>() ||
+    two_state_monitor(p))
+    return;
+  const auto *guard =
+    (timed ? timed->expr : call.body).as_if<DisableIffAssertionExpr>();
+  if(
+    !current.names.top || !p.simple || &p.simple->expr != &call || !guard ||
+    !call.localVars.empty() || !state_predicate(guard->expr) ||
+    !shared_clock(p.clock))
+    ctx.timing_gap(at, "unverified named assertion clock");
+}
+
+// Count the elaborated call tree before copying any declaration bodies.
+// Every event in it must be the clock of the property.
+void sva_lowerert::check_property_calls(propertyt &p)
+{
+  const auto at = p.at;
+  std::size_t instances = 0;
+  bool in_trigger = false;
+  auto check_calls = makeVisitor(
+    [&](auto &visitor, const CaseAssertionExpr &cases)
+    {
+      cases.expr.visit(visitor);
+      for(const auto &arm : ordered_case(cases, at))
+      {
+        for(const auto *label : arm.expressions)
+          label->visit(visitor);
+        arm.body->visit(visitor);
+      }
+    },
+    [&](auto &visitor, const AssertionInstanceExpression &call)
+    {
+      if(!p.module_level)
+        ctx.gap(at, "procedural named assertion");
+      if(++instances > 4096)
+        ctx.gap(at, "named assertion expansion exceeds 4096 calls");
+      check_named_use(p, call, in_trigger);
+      visitor.visitDefault(call);
+    },
+    [&](auto &, const ClockingEventExpression &event)
+    {
+      const auto *signal = assertion_clock(event.timingControl);
+      if(p.clock && !ctx.design.same_clock(p.clock, signal))
+        ctx.timing_gap(
+          event.sourceRange.start(), "conflicting sampled-value clock");
+      p.clock = signal;
+    },
+    [&](auto &visitor, const CallExpression &call)
+    {
+      if(!call.isSystemCall())
+        return visitor.visitDefault(call);
+      const auto name = call.getSubroutineName();
+      const auto function = system_function(name);
+      if(
+        function == system_functiont::bit_vector ||
+        function == system_functiont::enum_method)
+        return visitor.visitDefault(call);
+      if(name == "$inferred_clock")
+        return;
+      if(name == "$inferred_disable")
+        return reject_invalid_default(p.fallback);
+      if(name == "$sampled")
+        return visitor.visitDefault(call);
+      if(name == "triggered")
+      {
+        if(in_trigger)
+          ctx.gap(at, "nested sequence trigger");
+        in_trigger = true;
+        visitor.visitDefault(call);
+        in_trigger = false;
+        p.triggers.push_back(&call);
+        p.sampled = true;
+        return;
+      }
+      if(p.dual || (p.cover() && !ctx.semantics.four_state))
+        ctx.gap(at, "sampled cover or dual");
+      p.sampled = true;
+      visitor.visitDefault(call);
+    });
+  p.body.visit(check_calls);
+}
+
+// The processes of the same module must share the clock of the property.
+void sva_lowerert::check_process_clock(const propertyt &p) const
+{
+  const auto domain = ctx.design.process_clocks.find(current.names.module);
+  if(domain == ctx.design.process_clocks.end())
+    return;
+  // A flat design whose only extra edges are recognized asynchronous
+  // resets: a same-tick check on the clock sees the per-transition model
+  // native builds for the same processes.
+  std::vector<const Expression *> disables;
+  if(p.disable)
+    disables.push_back(&p.disable->condition);
+  bool reset_exempt = p.module_level && !p.fallback && flat_scope &&
+                      current.names.scope == flat_scope && p.clock &&
+                      current.reset_domain(ctx.design, p.clock) && !p.sampled &&
+                      same_tick(p.body, p.clock, disables);
+  // Every disable condition, at the site or in a named body, reads
+  // module inputs only and calls nothing.
+  for(const auto *condition : disables)
+    condition->visit(makeVisitor(
+      [&](auto &, const NamedValueExpression &n)
+      { reset_exempt &= direct_input(n.symbol); },
+      [&](auto &, const HierarchicalValueExpression &)
+      { reset_exempt = false; },
+      [&](auto &, const ArbitrarySymbolExpression &) { reset_exempt = false; },
+      [&](auto &, const CallExpression &) { reset_exempt = false; }));
+  if(
+    !reset_exempt &&
+    (domain->second.mixed ||
+     (p.clock && !ctx.design.same_clock(domain->second.signal, p.clock))))
+    ctx.timing_gap(p.at, "conflicting sampling event");
+}
+
+exprt sva_lowerert::lowered_property(const propertyt &p) const
+{
+  const bool sequence = p.kind == AssertionKind::CoverSequence;
+  auto result =
+    p.dual
+      ? boolean(exprs.expression(p.simple->expr), ctx.semantics.four_state)
+      : assertion_expr(p.body, p.kind, sequence || (p.cover() && p.disabled()));
+  if(!p.disabled())
+    return result;
+  const auto &condition = p.disable ? p.disable->condition : *p.fallback;
+  auto reset = disable_condition(condition, p.bound_input);
+  if(!p.cover())
+    return disabled_property(std::move(reset), std::move(result), p.at);
+  // A cover requires a complete, enabled match. Sequence disable is
+  // normalized to !reset throughout each candidate, including its end.
+  result = sva_sequence_disable_iff_exprt{std::move(reset), std::move(result)};
+  if(!sequence)
+    result = sva_sequence_property_exprt{std::move(result)};
   return result;
 }
 
@@ -1261,653 +2013,52 @@ exprt sva_lowerert::property_condition(
     current.names.top && !current.names.in_checker() && !disable && !inherited)
     ctx.gap(at, "unlabeled cover property");
   if(inherited)
-  {
-    auto rejected = assertions.invalid_defaults.find(fallback);
-    if(rejected != assertions.invalid_defaults.end())
-      throw rejected->second;
-  }
+    reject_invalid_default(fallback);
   const auto &body = disable ? disable->expr : spec;
-  if(ctx.semantics.four_state)
-  {
-    // Each operand is observed independently. Only a definite true
-    // antecedent starts an implication attempt.
-    const auto atom = [](const AssertionExpr &a)
-    {
-      const auto *simple = a.as_if<SimpleAssertionExpr>();
-      return simple && !simple->repetition &&
-             !simple->expr.as_if<AssertionInstanceExpression>();
-    };
-    const auto *b = body.as_if<BinaryAssertionExpr>();
-    const bool implication =
-      b &&
-      (b->op == BinaryAssertionOperator::OverlappedImplication ||
-       b->op == BinaryAssertionOperator::NonOverlappedImplication) &&
-      atom(b->left) && atom(b->right);
-    const auto *u = body.as_if<UnaryAssertionExpr>();
-    const bool negation =
-      u && u->op == UnaryAssertionOperator::Not && atom(u->expr);
-    if(!(atom(body) || implication || negation))
-      ctx.gap(at, "temporal assertion with --four-state");
-  }
-  const auto kind = a.assertionKind;
-  const auto *event =
-    timing ? timing->clocking.as_if<SignalEventControl>() : nullptr;
-  const bool named_clock = event && event->edge == EdgeKind::None;
-  // A contract certifies all process edges before lowering. A property on
-  // its root uses the ordinary SVA checks including history and cost bounds.
-  const bool contract_root = ctx.design.clocks &&
-                             ctx.design.clocks->has_contract() &&
-                             current.names.top && module_level && timing &&
-                             !named_clock && !disable && !fallback;
-  bool sampled = false;
-  const Symbol *clock = current.process_clock;
-  if(timing)
-  {
-    if(!module_level)
-      ctx.timing_gap(at, "procedural clocking event");
-    if(!current.process_clock || !inferred_clock(*timing))
-      clock = assertion_clock(timing->clocking);
-    if(
-      current.process_clock &&
-      !ctx.design.same_clock(clock, current.process_clock))
-      ctx.timing_gap(at, "conflicting procedural checker clock");
-  }
-  else if(!clock)
-  {
-    if(
-      const auto *block =
-        ctx.compilation.getDefaultClocking(*current.names.scope))
-      clock = clocking_block(block->as<ClockingBlockSymbol>());
-  }
-  const bool checker_clock =
-    current.names.in_checker() && clock && shared_clock(clock);
-  const bool flat =
-    contract_root || (module_level && clock &&
-                      (current.names.scope == flat_scope || checker_clock) &&
-                      !disable && !fallback);
-  const bool sequence_cover = kind == AssertionKind::CoverSequence;
-  const bool cover = sequence_cover || kind == AssertionKind::CoverProperty;
-  const bool disabled_cover = cover && (disable || inherited);
-  const bool shared_cover =
-    cover && module_level && clock &&
-    (disabled_cover || !current.names.top || current.names.in_checker()) &&
-    shared_clock(clock);
-  if(cover && !flat && !shared_cover)
-    ctx.gap(at, "property " + std::string(toString(kind)));
-
-  if(
-    fallback && !disable &&
-    (current.names.scope->asSymbol().kind == SymbolKind::GenerateBlock ||
-     current.names.generate_region))
-  {
-    auto parent = current.names.scope->asSymbol().getParentScope();
-    if(
-      current.names.generate_region ||
-      (parent && ctx.compilation.getDefaultDisable(*parent) == fallback))
-      ctx.gap(at, "inherited generate disable iff");
-  }
-  // The clock proof follows direct input bindings through the entire
-  // hierarchy. Check the reset's own input origin in disable_condition.
-  const bool bound_input = !flat_scope && module_level && disable && timing &&
-                           !fallback && shared_clock(clock);
-  if(
-    !flat_scope && !ctx.design.process_clocks.empty() &&
-    (disable || fallback) && !bound_input)
-    ctx.timing_gap(at, "disable iff across instance clocks");
-
-  const auto *simple = body.as_if<SimpleAssertionExpr>();
-  // A top-level monitor may observe the same binary RTL signals as a flat
-  // assertion when all events share its clock. Keep the operator checks:
-  // e.g., a case comparison could still distinguish an explicit X.
-  const auto widened = [&]
-  {
-    if(
-      flat_scope || !clock || !module_level || (disable && !bound_input) ||
-      fallback ||
-      (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
-      !shared_clock(clock))
-      return false;
-    // The four-state path above already restricted the property to
-    // typed predicates and simple implications on this shared clock.
-    if(ctx.semantics.four_state)
-      return true;
-    bool ok = true;
-    const auto folded_int = [&](const Expression &e) -> std::optional<int64_t>
-    {
-      EvalContext context(current.names.scope->asSymbol());
-      const auto value = e.eval(context);
-      if(!value.isInteger() || value.integer().hasUnknown())
-        return {};
-      const auto result = value.integer().as<int64_t>();
-      if(!result || (!value.integer().isSigned() && *result < 0))
-        return {};
-      return result;
-    };
-    const auto event = [&](const TimingControl &t)
-    {
-      const auto *s = ctx.design.canonical(process_edge(t));
-      ok &= s && ctx.design.assertion_clocks.count(s) != 0;
-    };
-    const bool child_monitor = bound_input && !current.names.top;
-    const bool monitor = (current.names.top || child_monitor) &&
-                         !ctx.design.process_clocks.empty();
-    const auto signal = [&](const ValueSymbol &s)
-    {
-      return monitor &&
-             (s.kind == SymbolKind::Variable || s.kind == SymbolKind::Net) &&
-             (s.getParentScope()->asSymbol().kind == SymbolKind::InstanceBody ||
-              (bound_input && s.getParentScope()->asSymbol().kind ==
-                                SymbolKind::GenerateBlock)) &&
-             ctx.identifiers.contains(&s);
-    };
-    bool checking_wire = false;
-    auto check = makeVisitor(
-      [&](auto &v, const ClockingAssertionExpr &c)
-      {
-        event(c.clocking);
-        c.expr.visit(v);
-      },
-      [&](auto &, const ClockingEventExpression &e) { event(e.timingControl); },
-      // named_call checks the disable condition against the input ports.
-      [&](auto &v, const DisableIffAssertionExpr &d)
-      {
-        ok &= current.names.top;
-        d.expr.visit(v);
-      },
-      // Backstop: every unlisted expression node keeps E104's type veto.
-      [&]<typename T>(auto &v, const T &e)
-        requires std::is_base_of_v<Expression, T>
-      {
-        ok &= !e.type->isFourState();
-        v.visitDefault(e);
-      },
-      // A checked clock hierarchy may also read a directly initialized
-      // top wire. Apply the same two-state proof to its sole driver, with
-      // no recursion through further initialized nets.
-      [&](auto &v, const NamedValueExpression &e)
-      {
-        if(
-          !e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol) ||
-          (monitor && e.symbol.kind == SymbolKind::EnumValue &&
-           folded_int(e)) ||
-          (bound_input && e.symbol.kind == SymbolKind::Parameter &&
-           folded_int(e)) ||
-          (signal(e.symbol) &&
-           (bound_input ||
-            ctx.symbols.lookup_ref(ctx.identifiers.at(&e.symbol)).is_output)))
-          return;
-        if(
-          (ctx.design.clocks || (monitor && bound_input)) && !checking_wire &&
-          current.names.top && e.symbol.getParentScope() == current.names.scope)
-          if(
-            const auto *init =
-              ctx.design.clocks ? ctx.design.clocks->wire_initializer(e.symbol)
-              : history_drivers
-                ? clock_passt::wire_initializer(e.symbol, *history_drivers)
-                : nullptr)
-          {
-            checking_wire = true;
-            init->visit(v);
-            checking_wire = false;
-            return;
-          }
-        ok = false;
-      },
-      [&](auto &, const HierarchicalValueExpression &e)
-      {
-        ok &=
-          (interface_member(e.symbol) && !e.type->isFourState()) ||
-          (signal(e.symbol) && !e.ref.isUpward() && !e.ref.isViaIfacePort());
-      },
-      [&](auto &v, const MemberAccessExpression &e)
-      {
-        ok &= monitor && e.member.kind == SymbolKind::Field;
-        e.value().visit(v);
-      },
-      [&](auto &, const ArbitrarySymbolExpression &) { ok = false; },
-      [&](auto &, const IntegerLiteral &l)
-      { ok &= !l.getValue().hasUnknown(); },
-      [&](auto &, const UnbasedUnsizedIntegerLiteral &l)
-      { ok &= !l.getLiteralValue().isUnknown(); },
-      [&](auto &v, const UnaryExpression &u)
-      {
-        using U = UnaryOperator;
-        switch(u.op)
-        {
-        case U::Plus:
-        case U::Minus:
-        case U::BitwiseNot:
-        case U::BitwiseAnd:
-        case U::BitwiseOr:
-        case U::BitwiseXor:
-        case U::BitwiseNand:
-        case U::BitwiseNor:
-        case U::BitwiseXnor:
-        case U::LogicalNot:
-          break;
-        default:
-          ok = false;
-          break;
-        }
-        u.operand().visit(v);
-      },
-      [&](auto &v, const BinaryExpression &b)
-      {
-        using B = BinaryOperator;
-        switch(b.op)
-        {
-        case B::Add:
-        case B::Subtract:
-        case B::Multiply:
-        case B::BinaryAnd:
-        case B::BinaryOr:
-        case B::BinaryXor:
-        case B::BinaryXnor:
-        case B::LogicalAnd:
-        case B::LogicalOr:
-        case B::LogicalImplication:
-        case B::LogicalEquivalence:
-        case B::Equality:
-        case B::Inequality:
-        case B::LessThan:
-        case B::LessThanEqual:
-        case B::GreaterThan:
-        case B::GreaterThanEqual:
-        case B::LogicalShiftLeft:
-        case B::LogicalShiftRight:
-        case B::ArithmeticShiftLeft:
-        case B::ArithmeticShiftRight:
-          break;
-        default:
-          // Divide, Mod, Power, case/wildcard equalities stay rejected.
-          ok = false;
-          break;
-        }
-        b.left().visit(v);
-        b.right().visit(v);
-      },
-      [&](auto &v, const ConversionExpression &c)
-      {
-        // Integral conversions (including logic'(x)) follow their operand.
-        ok &= c.type->isIntegral();
-        c.operand().visit(v);
-      },
-      [&](auto &v, const ConcatenationExpression &c)
-      {
-        for(const auto *op : c.operands())
-          op->visit(v);
-      },
-      [&](auto &v, const ReplicationExpression &r)
-      {
-        const auto count = folded_int(r.count());
-        ok &= count && *count > 0;
-        r.count().visit(v);
-        r.concat().visit(v);
-      },
-      [&](auto &v, const ConditionalExpression &c)
-      {
-        ok &= c.conditions.size() == 1 && !c.conditions.front().pattern;
-        v.visitDefault(c);
-      },
-      [&](auto &v, const ElementSelectExpression &s)
-      {
-        if(s.type->isFourState())
-        {
-          const auto idx = folded_int(s.selector());
-          const bool vec =
-            s.value().type->isPackedArray() ||
-            s.value().type->isPredefinedInteger() ||
-            (monitor && s.value().type->getCanonicalType().kind ==
-                          SymbolKind::FixedSizeUnpackedArrayType);
-          if(!vec)
-            ok = false;
-          else
-          {
-            const auto range = s.value().type->getFixedRange();
-            const auto &index = *s.selector().type;
-            // A dynamic select is safe when every possible binary index
-            // lies in the declared range, so no out-of-bounds X is read.
-            if(idx)
-              ok &= *idx >= range.lower() && *idx <= range.upper();
-            else
-              ok &= bound_input && !index.isSigned() &&
-                    index.getBitWidth() < 32 && range.lower() <= 0 &&
-                    (int64_t{1} << index.getBitWidth()) - 1 <= range.upper();
-          }
-        }
-        s.value().visit(v);
-        s.selector().visit(v);
-      },
-      [&](auto &v, const RangeSelectExpression &s)
-      {
-        if(s.type->isFourState())
-        {
-          const auto left = folded_int(s.left());
-          const auto right = folded_int(s.right());
-          const bool vec = s.value().type->isPackedArray() ||
-                           s.value().type->isPredefinedInteger();
-          if(!vec || !left || !right)
-            ok = false;
-          else
-          {
-            const auto range = s.value().type->getFixedRange();
-            const auto in_bounds = [&](int64_t pt)
-            { return pt >= range.lower() && pt <= range.upper(); };
-            if(s.getSelectionKind() == RangeSelectionKind::Simple)
-              ok &= in_bounds(*left) && in_bounds(*right);
-            else
-            {
-              const bool up =
-                s.getSelectionKind() == RangeSelectionKind::IndexedUp;
-              ok &= *right > 0 && in_bounds(*left) &&
-                    *right - 1 <=
-                      (up ? range.upper() - *left : *left - range.lower());
-            }
-          }
-        }
-        s.value().visit(v);
-        s.left().visit(v);
-        s.right().visit(v);
-      },
-      [&](auto &v, const AssignmentExpression &a)
-      {
-        ok &= !a.isCompound() && !a.isNonBlocking();
-        a.left().visit(v);
-        a.right().visit(v);
-      },
-      [&](auto &v, const CallExpression &c)
-      {
-        const auto function = c.isSystemCall()
-                                ? system_function(c.getSubroutineName())
-                                : system_functiont::unknown;
-        if(!c.isSystemCall() && monitor && ctx.design.pure_call(c))
-        {
-          v.visitDefault(c);
-          return;
-        }
-        if(!c.isSystemCall() || function == system_functiont::countbits)
-        {
-          ok = false;
-          return;
-        }
-        if(function == system_functiont::sampled)
-        {
-          for(const auto *arg : c.arguments())
-          {
-            if(
-              arg->kind != ExpressionKind::EmptyArgument &&
-              arg->kind != ExpressionKind::ClockingEvent)
-              arg->visit(v);
-          }
-          return;
-        }
-        if(function == system_functiont::bit_vector)
-        {
-          // Keep the hierarchy guard against observing projected X/Z bits.
-          // Size queries on four-state types must still fold to a constant.
-          const auto name = c.getSubroutineName();
-          if(array_query(name))
-            ok &= folded_int(c).has_value();
-          else if(c.arguments().size() != 1)
-            ok = false;
-          else if(child_monitor && (name == "$onehot" || name == "$onehot0"))
-            c.arguments()[0]->visit(v);
-          else if(c.arguments()[0]->type->isFourState())
-            ok &= name == "$clog2" && folded_int(c).has_value();
-          else
-            c.arguments()[0]->visit(v);
-          return;
-        }
-        ok &= !c.type->isFourState() && folded_int(c).has_value();
-      },
-      [&](auto &v, const AssertionInstanceExpression &call)
-      {
-        for(const auto *var : call.localVars)
-          ok &= !var->getType().isFourState();
-        v.visitDefault(call);
-      });
-    body.visit(check);
-    return ok;
-  };
-  // Only the established flat Boolean cover twin uses this special path.
-  bool dual = false;
-  if(const auto *neg = body.as_if<UnaryAssertionExpr>();
-     neg && neg->op == UnaryAssertionOperator::Not && !neg->range)
-  {
-    if(auto *strong = neg->expr.as_if<StrongWeakAssertionExpr>();
-       strong && strong->strength == StrongWeakAssertionExpr::Strong)
-    {
-      const auto *operand = strong->expr.as_if<SimpleAssertionExpr>();
-      if(!flat || kind != AssertionKind::Assert || !operand)
-        ctx.gap(at, "property " + std::string(toString(kind)));
-      if(!operand->repetition)
-      {
-        simple = operand;
-        dual = true;
-      }
-    }
-  }
-  if(!simple || simple->repetition)
-  {
-    if(
-      kind == AssertionKind::CoverProperty &&
-      !((contract_root || shared_cover) && body.as_if<SequenceConcatExpr>()))
-      ctx.gap(at, "property " + std::string(toString(kind)));
-    if(
-      (!clock ||
-       (!flat_scope && !contract_root && !checker_clock && !shared_cover)) &&
-      !widened())
-    {
-      const auto *u = body.as_if<UnaryAssertionExpr>();
-      if(
-        !module_level || !current.names.top || disable || fallback ||
-        (kind != AssertionKind::Assert && kind != AssertionKind::Assume) ||
-        !u || u->op != UnaryAssertionOperator::Always || u->range)
-        ctx.gap(at, "property " + std::string(toString(kind)));
-      // The generated wrapper can also carry a same-tick implication.
-      if(!state_predicate(u->expr))
-      {
-        auto *b = u->expr.as_if<BinaryAssertionExpr>();
-        if(
-          !clock || !b ||
-          b->op != BinaryAssertionOperator::OverlappedImplication ||
-          !state_predicate(b->left) || !state_predicate(b->right))
-          ctx.gap(at, "non-Boolean invariant");
-      }
-      if(
-        clock ? !shared_clock(clock)
-              : (!flat_scope || !ctx.design.process_clocks.empty()))
-        ctx.timing_gap(at, "unverified invariant clock");
-    }
-  }
-  // Count the elaborated call tree before copying any declaration bodies.
-  std::size_t instances = 0;
-  std::vector<const CallExpression *> triggers;
-  bool in_trigger = false;
-  auto check_calls = makeVisitor(
-    [&](auto &visitor, const CaseAssertionExpr &cases)
-    {
-      cases.expr.visit(visitor);
-      for(const auto &arm : ordered_case(cases, at))
-      {
-        for(const auto *label : arm.expressions)
-          label->visit(visitor);
-        arm.body->visit(visitor);
-      }
-    },
-    [&](auto &visitor, const AssertionInstanceExpression &call)
-    {
-      if(!module_level)
-        ctx.gap(at, "procedural named assertion");
-      if(++instances > 4096)
-        ctx.gap(at, "named assertion expansion exceeds 4096 calls");
-      // Native numbers all named property and sequence uses, including
-      // those without locals. Keep declaration symbols out of the RTL.
-      const auto number = ++assertions.instance;
-      for(const auto *var : call.localVars)
-      {
-        exprt local{
-          ID_sva_local, types.type(var->getType(), var->location, var)};
-        local.set(ID_base_name, std::string(var->name));
-        local.set(
-          ID_identifier,
-          current.names.prefix + std::string(call.symbol.name) + "." +
-            std::string(var->name) + "::" + std::to_string(number));
-        local.add_source_location() = location(ctx.sources, var->location);
-        if(!assertions.samples.locals.emplace(var, std::move(local)).second)
-          ctx.gap(at, "shared assertion local");
-      }
-      if(
-        !in_trigger &&
-        (dual || (kind == AssertionKind::CoverProperty && !shared_cover)))
-        ctx.gap(at, "named cover or dual");
-      const auto *timed = call.body.as_if<ClockingAssertionExpr>();
-      if(timed)
-      {
-        // Slang leaves a defaulted event formal as an inferred-clock call.
-        // In a single clock domain it inherits the verified enclosing event.
-        const auto *signal =
-          inferred_clock(*timed) ? clock : assertion_clock(timed->clocking);
-        if(!signal)
-          ctx.timing_gap(at, "unresolved inferred clock");
-        if(clock && !ctx.design.same_clock(clock, signal))
-          ctx.timing_gap(at, "conflicting named assertion clock");
-        clock = signal;
-      }
-      if(
-        !flat_scope && !shared_cover &&
-        !call.body.as_if<SimpleAssertionExpr>() && !widened())
-      {
-        const auto *guard =
-          (timed ? timed->expr : call.body).as_if<DisableIffAssertionExpr>();
-        if(
-          !current.names.top || !simple || &simple->expr != &call || !guard ||
-          !call.localVars.empty() || !state_predicate(guard->expr) ||
-          !shared_clock(clock))
-          ctx.timing_gap(at, "unverified named assertion clock");
-      }
-      visitor.visitDefault(call);
-    },
-    [&](auto &, const ClockingEventExpression &event)
-    {
-      const auto *signal = assertion_clock(event.timingControl);
-      if(clock && !ctx.design.same_clock(clock, signal))
-        ctx.timing_gap(
-          event.sourceRange.start(), "conflicting sampled-value clock");
-      clock = signal;
-    },
-    [&](auto &visitor, const CallExpression &call)
-    {
-      if(call.isSystemCall())
-      {
-        const auto function = system_function(call.getSubroutineName());
-        if(
-          function == system_functiont::bit_vector ||
-          function == system_functiont::enum_method)
-          return visitor.visitDefault(call);
-        if(call.getSubroutineName() == "$inferred_clock")
-          return;
-        if(call.getSubroutineName() == "$inferred_disable")
-        {
-          const auto rejected = assertions.invalid_defaults.find(fallback);
-          if(rejected != assertions.invalid_defaults.end())
-            throw rejected->second;
-          return;
-        }
-        if(call.getSubroutineName() == "$sampled")
-          return visitor.visitDefault(call);
-        if(call.getSubroutineName() == "triggered")
-        {
-          if(in_trigger)
-            ctx.gap(at, "nested sequence trigger");
-          in_trigger = true;
-          visitor.visitDefault(call);
-          in_trigger = false;
-          triggers.push_back(&call);
-          sampled = true;
-          return;
-        }
-        if(dual || (cover && !ctx.semantics.four_state))
-          ctx.gap(at, "sampled cover or dual");
-        sampled = true;
-      }
-      visitor.visitDefault(call);
-    });
+  if(ctx.semantics.four_state && !four_state_fragment(body))
+    ctx.gap(at, "temporal assertion with --four-state");
+  propertyt p{
+    at,
+    a.assertionKind,
+    module_level,
+    timing,
+    disable,
+    fallback,
+    inherited,
+    body};
+  p.clock = property_clock(p);
+  check_property_scope(p);
+  check_property_form(p);
   const ScopeGuard clear_locals([&] { assertions.samples.locals.clear(); });
-  body.visit(check_calls);
-  if(const auto hazard = temporal_hazard(body, disable || inherited, cover))
+  check_property_calls(p);
+  if(const auto hazard = temporal_hazard(body, p.disabled(), p.cover()))
     ctx.gap(at, hazard.reason);
-  if(auto domain = ctx.design.process_clocks.find(current.names.module);
-     domain != ctx.design.process_clocks.end())
-  {
-    // A flat design whose only extra edges are recognized asynchronous
-    // resets: a same-tick check on the clock sees the per-transition model
-    // native builds for the same processes.
-    std::vector<const Expression *> disables;
-    if(disable)
-      disables.push_back(&disable->condition);
-    bool reset_exempt = module_level && !fallback && flat_scope &&
-                        current.names.scope == flat_scope && clock &&
-                        current.reset_domain(ctx.design, clock) && !sampled &&
-                        same_tick(body, clock, disables);
-    // Every disable condition, at the site or in a named body, reads
-    // module inputs only and calls nothing.
-    for(const auto *condition : disables)
-      condition->visit(makeVisitor(
-        [&](auto &, const NamedValueExpression &n)
-        { reset_exempt &= direct_input(n.symbol); },
-        [&](auto &, const HierarchicalValueExpression &)
-        { reset_exempt = false; },
-        [&](auto &, const ArbitrarySymbolExpression &)
-        { reset_exempt = false; },
-        [&](auto &, const CallExpression &) { reset_exempt = false; }));
-    if(
-      !reset_exempt &&
-      (domain->second.mixed ||
-       (clock && !ctx.design.same_clock(domain->second.signal, clock))))
-      ctx.timing_gap(at, "conflicting sampling event");
-  }
-  assertions.samples.active = clock;
+  check_process_clock(p);
+
+  const auto *clock = p.clock;
+  auto &samples = assertions.samples;
+  samples.active = clock;
   const bool no_mixed = std::none_of(
     ctx.design.process_clocks.begin(),
     ctx.design.process_clocks.end(),
     [](const auto &entry) { return entry.second.mixed; });
-  assertions.samples.shared = assertions.samples.active &&
-                              (flat_scope || (shared_clock(clock) && no_mixed));
-  assertions.samples.monitor =
-    !flat_scope && current.names.top && module_level &&
-    !ctx.design.process_clocks.empty() && assertions.samples.shared;
-  assertions.samples.frames = history_frames(body);
+  samples.shared = clock && (flat_scope || (shared_clock(clock) && no_mixed));
+  samples.monitor = !flat_scope && current.names.top && module_level &&
+                    !ctx.design.process_clocks.empty() && samples.shared;
+  samples.frames = history_frames(body);
   const ScopeGuard restore(
     [&]
     {
-      assertions.samples.active = nullptr;
-      assertions.samples.shared = false;
-      assertions.samples.monitor = false;
-      assertions.samples.frames.clear();
-      assertions.samples.triggered.clear();
+      samples.active = nullptr;
+      samples.shared = false;
+      samples.monitor = false;
+      samples.frames.clear();
+      samples.triggered.clear();
     });
-  for(const auto *call : triggers)
-    assertions.samples.triggered.emplace(call, triggered(*call, kind));
-  auto result =
-    dual ? boolean(exprs.expression(simple->expr), ctx.semantics.four_state)
-         : assertion_expr(body, kind, sequence_cover || disabled_cover);
-  if(disabled_cover)
-  {
-    // A cover requires a complete, enabled match. Sequence disable is
-    // normalized to !reset throughout each candidate, including its end.
-    result = sva_sequence_disable_iff_exprt{
-      disable_condition(disable ? disable->condition : *fallback, bound_input),
-      std::move(result)};
-    if(!sequence_cover)
-      result = sva_sequence_property_exprt{std::move(result)};
-  }
-  else if(disable || inherited)
-    result = disabled_property(
-      disable_condition(disable ? disable->condition : *fallback, bound_input),
-      std::move(result),
-      at);
-  if(dual)
+  for(const auto *call : p.triggers)
+    samples.triggered.emplace(call, triggered(*call, p.kind));
+  auto result = lowered_property(p);
+  if(p.dual)
     result = sva_not_exprt{sva_strong_exprt{
       ID_sva_strong,
       sva_boolean_exprt{std::move(result), verilog_sva_sequence_typet{}}}};
@@ -1918,12 +2069,8 @@ exprt sva_lowerert::property_condition(
     ctx.timing_gap(at, "conflicting sampling event");
   if(clock && !current.process_clock)
     current.clock = clock;
-  if(ctx.semantics.four_state && sampled && a.propertySpec.syntax)
-  {
-    auto source = a.propertySpec.syntax->toString();
-    std::replace(source.begin(), source.end(), '\n', ' ');
-    set_property_source(result, source);
-  }
+  if(ctx.semantics.four_state && p.sampled)
+    set_written_source(result, a.propertySpec);
   return result;
 }
 
