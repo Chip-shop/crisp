@@ -264,8 +264,21 @@ std::vector<LocalSpecProduct> writeModuleSpecs(const LoweredDesign& design, cons
                 << constantText(constants[i], ns) << ");\n";
         }
         if (const auto found = design.premises.find(instance); found != design.premises.end()) {
-            out << "\n  // The check also gets these facts from the design. They are not stated here.\n";
-            for (const auto& premise : found->second) out << "  // premise: " << premise.shown << "\n";
+            const auto fresh = [&](std::string name) {
+                while (!labels.insert(name).second) name += "_";
+                return name;
+            };
+            out << "\n  // The design guarantees these facts to the instance.\n";
+            std::string started;  // set after the initial state
+            for (const auto& premise : found->second) {
+                const bool initial = premise.source == environment::Premise::Source::ResetContract;
+                if (initial && started.empty()) {
+                    started = fresh("veval_started");
+                    out << "  reg " << started << " = 0;\n  always @(posedge " << clock << ") " << started << " <= 1;\n";
+                }
+                out << "  // " << premise.shown << "\n  " << fresh("premise") << ": assume property (@(posedge " << clock
+                    << ")\n      " << (initial ? started + " || " : "") << "(" << premise.expression << "));\n";
+            }
         }
 
         std::stable_partition(landings.begin(), landings.end(),

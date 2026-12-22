@@ -34,6 +34,9 @@ rose_vector
 rose_vector_native
 unfinished
 cover
+reset_again
+reset_again_off
+reset_label
 
 [files]
 assumed: veval-assumed.sv
@@ -71,6 +74,9 @@ rose_vector: veval-rose.sv
 rose_vector_native: veval-rose.sv
 unfinished: veval-unfinished.sv
 cover: veval-unfinished.sv
+reset_again: veval-reset.sv
+reset_again_off: veval-reset.sv
+reset_label: veval-reset.sv
 
 [design]
 assumed: top assumed_top
@@ -119,6 +125,9 @@ rose_vector_native: top rose_top
 rose_vector_native: define VECTOR
 unfinished: top unfinished_top
 cover: top cover_top
+reset_again: top again_top
+reset_again_off: top again_top
+reset_label: top label_reset_top
 
 [options]
 veval only
@@ -140,6 +149,7 @@ rose_vector: frontend slang
 unfinished: mode bmc
 unfinished: depth 2
 unfinished: veval on
+reset_again_off: veval off
 
 [resource]
 unfinished: timeout 2

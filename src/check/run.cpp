@@ -191,10 +191,8 @@ bool resident_allowed(const front::Task& local) {
     while (in && ::getline(&line, &size, in) > 0) {
         std::istringstream request(line);
         int operation = 0;
-        std::string dir, property, item;
-        std::vector<std::string> inject;
+        std::string dir, property;
         request >> operation >> std::quoted(dir) >> std::quoted(property);
-        while (request >> std::quoted(item)) inject.push_back(item);
         bool answered = false;
         try {
             if (session) {
@@ -207,7 +205,7 @@ bool resident_allowed(const front::Task& local) {
                 auto local = task;
                 local.properties = {{property, task.properties.front().source}};
                 answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, {},
-                                      session.get(), inject);
+                                      session.get());
             }
         } catch (const std::exception& error) {
             std::fprintf(stderr, "resident session: %s\n", error.what());
@@ -229,7 +227,7 @@ public:
     ~ResidentChild() { close(); }
 
     Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
-                EngineRun operation, const std::vector<std::string>& inject) {
+                EngineRun operation) {
         auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
                                       (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
         for (const auto& file : task.files) key += "\n" + file.value.string();
@@ -238,9 +236,7 @@ public:
         key_ = key;
         std::ostringstream line;
         line << static_cast<int>(operation) << ' ' << std::quoted(dir.string()) << ' '
-             << std::quoted(task.properties.front().value);
-        for (const auto& item : inject) line << ' ' << std::quoted(item);
-        line << '\n';
+             << std::quoted(task.properties.front().value) << '\n';
         const auto text = line.str();
         // The child may still be opening the session. Backpressure must not block the deadline wait.
         if (::send(requests_, text.data(), text.size(), MSG_NOSIGNAL | MSG_DONTWAIT) !=
@@ -336,17 +332,14 @@ private:
     std::optional<Scratch> tmp_;
 };
 
-// A veval local check: on the resident session where it can answer exactly,
-// otherwise as today, with local (its clamps in a copy of the product).
-veval::util::GroupWait local_check(ResidentChild& resident, const front::Task& shared, const front::Task& local,
-                                   const std::vector<std::string>& inject, const fs::path& dir, Deadline deadline,
-                                   std::string& events, EngineRun operation) {
+// A veval local check: on the resident session where it can answer exactly, otherwise in a worker of its own.
+veval::util::GroupWait local_check(ResidentChild& resident, const front::Task& local, const fs::path& dir,
+                                   Deadline deadline, std::string& events, EngineRun operation) {
     if (resident_allowed(local)) {
         veval::util::GroupWait wait;
-        const auto outcome = resident.run(shared, dir, deadline, events, operation, inject);
-        if (outcome == ResidentChild::Outcome::answered) return wait;
+        const auto outcome = resident.run(local, dir, deadline, events, operation);
         wait.timedOut = outcome == ResidentChild::Outcome::timed_out;
-        if (wait.timedOut) return wait;
+        if (outcome != ResidentChild::Outcome::fallback) return wait;
         events.clear();
     }
     return run_worker(local, dir, deadline, events, operation);
@@ -394,8 +387,6 @@ struct Property {
 
 struct TaskEvents {
     std::vector<Property> properties;
-    std::vector<std::string> missing; // veval: "instance\tassumption\treason"
-    std::vector<std::string> resets;  // veval: "instance\tport on the net of [design] reset"
     std::vector<VevalLanding> landings; // veval: the local checks
     std::vector<std::string> undriven;
     std::map<std::size_t, std::string> witness_unavailable;
@@ -417,26 +408,22 @@ struct TaskEvents {
 std::string encode(const VevalLanding& landing) {
     std::ostringstream out;
     out << std::quoted(landing.property) << std::quoted(landing.instance) << landing.depth << ' ' << landing.product
-        << std::quoted(landing.wrapper) << std::quoted(landing.label) << std::quoted(landing.clock);
-    for (const auto& premise : landing.premises)
-        out << std::quoted(premise.shown) << std::quoted(premise.clamp) << std::quoted(premise.reset ? premise.reset->signal : "")
-            << (premise.reset && premise.reset->polarity == front::Polarity::low) << ' ';
+        << std::quoted(landing.wrapper) << std::quoted(landing.label) << std::quoted(landing.reset ? landing.reset->signal : "")
+        << (landing.reset && landing.reset->polarity == front::Polarity::low) << ' ' << std::quoted(landing.unsupported)
+        << std::quoted(landing.missing);
     return out.str();
 }
 
 VevalLanding decode_landing(const std::string& text) {
     std::istringstream in(text);
     VevalLanding landing;
-    in >> std::quoted(landing.property) >> std::quoted(landing.instance) >> landing.depth >> landing.product >>
-        std::quoted(landing.wrapper) >> std::quoted(landing.label) >> std::quoted(landing.clock);
-    if (!in) throw std::runtime_error("invalid veval landing record");
-    VevalLanding::Premise premise;
     std::string reset;
-    for (bool low; in >> std::quoted(premise.shown) >> std::quoted(premise.clamp) >> std::quoted(reset) >> low;) {
-        premise.reset.reset();
-        if (!reset.empty()) premise.reset = front::Reset{reset, low ? front::Polarity::low : front::Polarity::high};
-        landing.premises.push_back(premise);
-    }
+    bool low;
+    in >> std::quoted(landing.property) >> std::quoted(landing.instance) >> landing.depth >> landing.product >>
+        std::quoted(landing.wrapper) >> std::quoted(landing.label) >> std::quoted(reset) >> low >>
+        std::quoted(landing.unsupported) >> std::quoted(landing.missing);
+    if (!in) throw std::runtime_error("invalid veval landing record");
+    if (!reset.empty()) landing.reset = front::Reset{reset, low ? front::Polarity::low : front::Polarity::high};
     return landing;
 }
 
@@ -452,10 +439,6 @@ TaskEvents read_events(const std::string& events) {
     while (input >> index >> status >> std::quoted(detail) && input.get() == '\n') {
         if (status == "undriven")
             result.undriven.push_back(detail);
-        else if (status == "missing")
-            result.missing.push_back(detail);
-        else if (status == "reset")
-            result.resets.push_back(detail);
         else if (status == "landing")
             result.landings.push_back(decode_landing(detail));
         else if (status == "witness-unavailable")
@@ -783,8 +766,7 @@ std::string ebmc_failed(const fs::path& file, const std::string& run) {
 }
 
 struct LocalVacuity {
-    front::Task task, shared; // the per-check and the resident form (local_check)
-    std::vector<std::string> inject;
+    front::Task task;
     fs::path directory;
 };
 
@@ -795,37 +777,6 @@ struct VevalResult {
     bool failed = false, timed_out = false;
     std::shared_ptr<ResidentChild> resident = std::make_shared<ResidentChild>();
 };
-
-struct LocalPremises {
-    std::optional<front::Reset> initial_reset;
-    std::vector<std::string> clamps;
-    std::string unsupported;
-};
-
-LocalPremises local_premises(const VevalLanding& job, const front::Task& task,
-                             const std::map<std::string, std::string>& reset_ports) {
-    LocalPremises result;
-    for (const auto& premise : job.premises) {
-        if (premise.reset && !result.initial_reset)
-            result.initial_reset = premise.reset;
-        else if (!premise.clamp.empty())
-            result.clamps.push_back(premise.clamp);
-        else {
-            result.unsupported = "premise `" + premise.shown + "'";
-            break;
-        }
-    }
-    if (!result.clamps.empty() && job.clock.empty()) result.unsupported = "clamps without a sampling clock";
-    // [design] reset reaches this instance through one of its inputs.
-    if (const auto port = reset_ports.find(job.instance); task.reset && port != reset_ports.end()) {
-        const front::Reset salt_reset{port->second, task.reset->value.polarity};
-        if (result.initial_reset && (result.initial_reset->signal != salt_reset.signal ||
-                                     result.initial_reset->polarity != salt_reset.polarity))
-            result.unsupported = "two different resets (" + result.initial_reset->signal + " and " + salt_reset.signal + ")";
-        result.initial_reset = salt_reset;
-    }
-    return result;
-}
 
 // Lower in one worker; then check each landing in its own worker, deepest
 // first, moving up one level after a local counterexample (algorithm 1).
@@ -844,27 +795,6 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         result.failed = true;
         return result;
     }
-    std::map<std::string, std::string> missing; // instance -> lowered assumptions the check lacks
-    for (const auto& record : lowering.missing) {
-        const auto tab = record.find('\t'), second = record.find('\t', tab + 1);
-        auto& list = missing[record.substr(0, tab)];
-        list += (list.empty() ? "" : ", ") + record.substr(tab + 1, second - tab - 1) + " (" +
-                record.substr(second + 1) + ")";
-    }
-    std::map<std::string, std::string> reset_ports; // instance -> its input on the net of [design] reset
-    for (const auto& record : lowering.resets) {
-        const auto tab = record.find('\t');
-        reset_ports[record.substr(0, tab)] = record.substr(tab + 1);
-    }
-    const auto without = [&](const std::string& instance) {
-        std::string text;
-        if (const auto found = missing.find(instance); found != missing.end())
-            text += "; checked without assumption " + found->second;
-        if (task.reset && !reset_ports.count(instance))
-            text += "; checked without reset: no input of " + instance + " is connected to " + task.reset->value.signal;
-        return text;
-    };
-
     const auto& jobs = lowering.landings;
     using veval::verification::SourceInstance;
     std::map<SourceInstance, std::string> ids;
@@ -903,52 +833,30 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
             result.timed_out = true;
             break;
         }
-        const auto [initial_reset, clamps, unsupported] = local_premises(job, task, reset_ports);
-        if (!unsupported.empty()) {
-            notes[job.property].push_back(job.instance + ": no local conclusion, Crisp cannot state its " + unsupported);
+        if (!job.unsupported.empty()) {
+            notes[job.property].push_back(job.instance + ": no local conclusion, Crisp cannot state its " + job.unsupported);
             continue;
         }
         const auto dir = scratch / "veval" / ("check" + std::to_string(checks++));
         fs::create_directories(dir);
-        auto product = job.product;
-        std::vector<std::string> inject; // the clamps as module items of the wrapper
-        for (std::size_t i = 0; i < clamps.size(); ++i)
-            inject.push_back("crisp_clamp_" + std::to_string(i) + ": assume property (@(posedge " + job.clock + ") " +
-                             clamps[i] + ");");
-        if (!clamps.empty()) {
-            // A copy of the product with the clamps as assumptions, before the wrapper's endmodule.
-            std::ifstream in(job.product);
-            std::ostringstream text;
-            text << in.rdbuf();
-            auto body = text.str();
-            const auto end = body.rfind("endmodule");
-            std::string assumptions;
-            for (const auto& item : inject) assumptions += "  " + item + "\n";
-            body.insert(end == std::string::npos ? body.size() : end, assumptions);
-            product = dir / job.product.filename();
-            std::ofstream(product) << body;
-        }
         auto local = task;
-        local.files.push_back({product, task.veval.source});
+        local.files.push_back({job.product, task.veval.source});
         local.top = front::Setting<std::string>{job.wrapper, task.veval.source};
         local.reset.reset();
-        if (initial_reset) local.reset = front::Setting<front::Reset>{*initial_reset, task.veval.source};
+        if (job.reset) local.reset = front::Setting<front::Reset>{*job.reset, task.veval.source};
         local.clock.reset();
         local.properties = {{job.wrapper + "." + job.label, task.veval.source}};
         local.smart = {front::ToolUse::off, {}};
         local.veval = {front::ToolUse::off, {}};
-        auto shared = local;
-        shared.files.back().value = job.product;
         std::string local_events;
-        const auto wait = local_check(*result.resident, shared, local, inject, dir, deadline, local_events,
-                                      EngineRun::solve_primary);
+        const auto wait = local_check(*result.resident, local, dir, deadline, local_events, EngineRun::solve_primary);
         const auto checked = read_events(local_events);
         std::string status = "error", detail = "EBMC returned no result";
         if (checked.properties.size() == 1 && checked.properties.front().status != "pending") {
             status = checked.properties.front().status;
             detail = checked.properties.front().detail;
         }
-        const auto context = without(job.instance);
+        const auto& context = job.missing;
         const bool has_result = status == "proved" || status == "passed" || status == "refuted";
         if (wait.timedOut && !has_result) {
             result.timed_out = true;
@@ -985,7 +893,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         if (const auto found = decided.find(job.property); found != decided.end()) {
             progress.record("local", found->second, job.instance);
             if (checked.properties.front().has_antecedent)
-                result.vacuity.emplace(job.property, LocalVacuity{std::move(local), std::move(shared), inject, dir});
+                result.vacuity.emplace(job.property, LocalVacuity{std::move(local), dir});
             else progress.record("final", found->second);
         } else {
             progress.record("local", {job.property, status, detail}, job.instance);
@@ -1023,8 +931,7 @@ void finish_local_vacuity(VevalResult& result, Deadline deadline, TaskProgress& 
             try {
                 const auto directory = job.directory / "vacuity";
                 fs::create_directories(directory);
-                local_check(*result.resident, job.shared, job.task, job.inject, directory, deadline, events,
-                            EngineRun::vacuity);
+                local_check(*result.resident, job.task, directory, deadline, events, EngineRun::vacuity);
             } catch (const std::exception& error) {
                 std::cerr << "crisp: warning: vacuity query failed for " << line.name << ": " << error.what() << '\n';
             }

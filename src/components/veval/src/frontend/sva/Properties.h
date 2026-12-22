@@ -44,8 +44,8 @@ struct Property {
     std::string name;
     // Whether the source entry is an assume rather than an assert.
     bool isAssumption = false;
-    // Labels starting with reset_contract state a fact of the initial state,
-    // not an ordinary always-assumption or a proof obligation.
+    // An assumption with a label starting with reset_contract states a fact of
+    // the initial state only.
     bool isResetContract = false;
     // As elaborated.
     exprt original = nil_exprt{};
@@ -57,7 +57,6 @@ struct UnsupportedProperty {
     std::string property;
     std::string reason;
     bool isAssumption = false;
-    bool isResetContract = false;
 };
 
 struct PropertySet {

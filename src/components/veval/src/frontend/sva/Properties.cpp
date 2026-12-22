@@ -91,7 +91,7 @@ PropertySet readProperties(const transition_systemt& transitionSystem, message_h
     for (const auto& property : ebmc_propertiest::from_transition_system(transitionSystem, messageHandler).properties) {
         if (property.is_exists_path()) continue;  // a cover statement is not an obligation
         Property read{frontend::displayName(id2string(property.identifier)), property.is_assumption()};
-        read.isResetContract = resetContractLabel(read.name);
+        read.isResetContract = read.isAssumption && resetContractLabel(read.name);
         read.original = property.original_expr;
         try {
             const auto refuse = [](const std::string& why) { throw std::runtime_error(why); };
@@ -111,14 +111,14 @@ PropertySet readProperties(const transition_systemt& transitionSystem, message_h
             if (read.isAssumption && !canAssume(property.normalized_expr)) refuse("EBMC cannot assume it with its abort");
 
             if (hasLocalVariables(read.original)) {
-                if (read.isAssumption || read.isResetContract)
+                if (read.isAssumption)
                     refuse("SVA-LOCALS: assumptions with local variables are unsupported");
                 read.sentence = localVariableSentence(read.original);
             } else {
                 read.sentence = sentenceOf(read.original, property.normalized_expr);
             }
         } catch (const std::exception& error) {
-            result.unsupported.push_back({read.name, error.what(), read.isAssumption, read.isResetContract});
+            result.unsupported.push_back({read.name, error.what(), read.isAssumption});
             continue;
         }
         if (auto net = sampling.clock(property.identifier, read.original); !net.empty())

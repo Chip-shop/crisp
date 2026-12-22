@@ -48,12 +48,10 @@ std::shared_ptr<Resident> open_resident(const front::Task&);
 
 // Returns false when the task's undriven policy rejects the design. A solve
 // run leaves out the assertions named in skip (veval decided them). With a
-// resident session, the task's design comes from the session, and inject
-// holds module items (clamps) for its top.
+// resident session, the task's design comes from the session.
 bool run_engine(const front::Task&, const std::filesystem::path& scratch, Reporter, EngineRun, Deadline,
                 const std::set<std::string>& skip = {},
-                const ObligationInputs& obligation = {}, Resident* resident = nullptr,
-                const std::vector<std::string>& inject = {});
+                const ObligationInputs& obligation = {}, Resident* resident = nullptr);
 
 // Run a witness search in an interruptible process group. Each
 // reported property number is a confirmed witness in a SAT model.
@@ -73,24 +71,19 @@ std::string missing_spot_detail(const front::Task&, const std::string& assumptio
 // One assertion that veval's lowering stated at an instance, and what its
 // local check needs. The worker that lowers sends these to its parent.
 struct VevalLanding {
-    // A fact of the local environment that veval derived from the design.
-    struct Premise {
-        std::string shown;                // as the product's comment states it
-        std::optional<front::Reset> reset; // holds in the initial state only
-        std::string clamp;                // or a bound on an input, in every state
-    };
     std::string property, instance;       // the source property and where it is checked
     std::size_t depth = 0;                // of the instance, below the top
     std::filesystem::path product;        // the generated specification
-    std::string wrapper, label, clock;    // its module, the assertion and the sampling clock
-    std::vector<Premise> premises;
+    std::string wrapper, label;           // its module and the assertion
+    std::optional<front::Reset> reset;    // the input on the net of [design] reset
+    std::string unsupported;              // why Crisp cannot run the check
+    std::string missing;                  // what the check does without, for its explanation
 };
 std::string encode(const VevalLanding&);
 VevalLanding decode_landing(const std::string&);
 
-// veval's lowering: announces the selected assertions, reports assumptions an
-// instance is checked without ("missing"), writes one product per landing
-// instance into scratch/veval as evidence, and returns the landings (lower.cpp).
+// veval's lowering: announces the selected assertions, writes one product per
+// landing instance into scratch/veval, and returns the landings (lower.cpp).
 std::vector<VevalLanding> lower_for_veval(const front::Task&, const std::filesystem::path& scratch, Reporter);
 
 } // namespace crisp::check

@@ -67,15 +67,15 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
         return false;
     };
     set.properties.erase(std::remove_if(set.properties.begin(), set.properties.end(), [&](const auto& p) {
-        return !p.isAssumption && !p.isResetContract && !selected(p.name);
+        return !p.isAssumption && !selected(p.name);
     }), set.properties.end());
 
     // Announce the assertions in source order; those veval cannot state get a reason.
     std::size_t index = 0;
     for (const auto& property : set.properties)
-        if (!property.isAssumption && !property.isResetContract) reporter.send(index++, "pending", property.name);
+        if (!property.isAssumption) reporter.send(index++, "pending", property.name);
     for (const auto& item : set.unsupported) {
-        if (item.isAssumption || item.isResetContract || !selected(item.property)) continue;
+        if (item.isAssumption || !selected(item.property)) continue;
         reporter.send(index, "pending", item.property);
         reporter.send(index++, "unlowered", "veval cannot encode it: " + item.reason);
     }
@@ -85,7 +85,7 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     // implication through the same port/slice substitutions into the product
     // so the local solver can identify its antecedent just as at the top.
     for (auto& property : set.properties) {
-        if (property.isAssumption || property.isResetContract || sva::hasLocalVariables(property.sentence)) continue;
+        if (property.isAssumption || sva::hasLocalVariables(property.sentence)) continue;
         if (auto sentence = local_implication(property.original)) property.sentence = std::move(*sentence);
     }
 
@@ -129,52 +129,50 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
 
     std::map<std::string, const lowering::InstanceEdge*> checked;
     for (const auto& landing : lowered.landings)
-        if (!landing.isAssumption && !landing.isResetContract && landing.refusal.empty())
-            checked.emplace(landing.edge->instance, landing.edge);
-    // An assumption that cannot be stated at a checked instance is missing from
-    // its check; the explanation must say so.
+        if (!landing.isAssumption && landing.refusal.empty()) checked.emplace(landing.edge->instance, landing.edge);
+
+    // What a check does without. An assumption that cannot be stated at a
+    // checked instance is missing there, and so is a reset contract that gives
+    // no premise; the explanation must say so.
     std::map<std::pair<std::string, std::string>, std::string> refusals;
     for (const auto& landing : lowered.landings)
         refusals.emplace(std::pair(landing.property, landing.edge->instance), landing.refusal);
-    std::set<std::string> assumptions;
+    std::map<std::string, std::string> missing;
+    const auto lacks = [&](const std::string& instance, const std::string& assumption, const std::string& reason) {
+        auto& text = missing[instance];
+        text += (text.empty() ? "; checked without assumption " : ", ") + assumption + " (" + reason + ")";
+    };
+    using environment::Premise;
+    const auto contracts = [&](const std::string& instance) {
+        std::vector<const Premise*> result;
+        if (const auto found = lowered.premises.find(instance); found != lowered.premises.end())
+            for (const auto& premise : found->second)
+                if (premise.source == Premise::Source::ResetContract) result.push_back(&premise);
+        return result;
+    };
+    std::map<std::string, bool> assumptions; // whether it is a reset contract
     for (const auto& property : set.properties)
-        if (property.isAssumption && !property.isResetContract) assumptions.insert(property.name);
-    for (const auto& assumption : assumptions) {
+        if (property.isAssumption) assumptions.emplace(property.name, property.isResetContract);
+    for (const auto& [name, isContract] : assumptions)
         for (const auto& [instance, edge] : checked) {
-            const auto found = refusals.find({assumption, instance});
-            const auto reason = found == refusals.end() ? std::string("arrives blocked") : found->second;
-            if (!reason.empty()) reporter.send(0, "missing", instance + '\t' + assumption + '\t' + reason);
+            const auto found = refusals.find({name, instance});
+            if (isContract) {
+                if (contracts(instance).empty()) lacks(instance, name, "no initial-state reset can be stated here");
+            } else if (found == refusals.end()) lacks(instance, name, "arrives blocked");
+            else if (!found->second.empty()) lacks(instance, name, found->second);
         }
-    }
-    // [design] reset NAME (spec 25, 2.4.5): the input port of each checked
+
+    // [design] reset NAME (spec 25, 2.4.5): the input port of a checked
     // instance on the same net as the top's NAME gets the reset in its check.
-    if (task.reset) {
-        const auto reset = net(task.top->value + "." + task.reset->value.signal);
-        for (const auto& [instance, edge] : checked) {
-            for (const auto& binding : edge->bindings) {
-                const auto port = strip(id2string(binding.port.get_identifier()));
-                const auto prefix = instance + ".";
-                if (binding.isOutput || port.compare(0, prefix.size(), prefix) != 0 || net(port) != reset) continue;
-                reporter.send(0, "reset", instance + '\t' + port.substr(prefix.size()));
-                break;
-            }
+    const auto inputOn = [&](const lowering::InstanceEdge& edge, const std::string& signal) {
+        const auto prefix = edge.instance + ".";
+        for (const auto& binding : edge.bindings) {
+            const auto shown = strip(id2string(binding.port.get_identifier()));
+            if (binding.isOutput || shown.compare(0, prefix.size(), prefix) != 0 || net(shown) != signal) continue;
+            if (auto port = shown.substr(prefix.size()); edge.ports.count(port)) return port;
         }
-    }
-    // A reset contract that gives a checked instance no initial-state premise
-    // leaves its check without the reset.
-    for (const auto& property : set.properties) {
-        if (!property.isResetContract) continue;
-        for (const auto& [instance, edge] : checked) {
-            const auto found = lowered.premises.find(instance);
-            const bool reset = found != lowered.premises.end() &&
-                std::any_of(found->second.begin(), found->second.end(), [](const auto& premise) {
-                    return premise.source == environment::Premise::Source::ResetContract;
-                });
-            if (!reset)
-                reporter.send(0, "missing", instance + '\t' + property.name + '\t' +
-                              "no initial-state reset can be stated here");
-        }
-    }
+        return std::string{};
+    };
 
     const namespacet ns(system.symbol_table);
     lowering::ModuleSpecOptions products;
@@ -188,14 +186,19 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
         landing.depth = product.depth;
         landing.product = fs::absolute(product.path);
         landing.wrapper = product.wrapper;
-        landing.clock = product.clock;
-        if (const auto found = lowered.premises.find(product.instance); found != lowered.premises.end())
-            for (const auto& premise : found->second) {
-                VevalLanding::Premise item{premise.shown, {}, {}};
-                if (premise.source == environment::Premise::Source::ResetContract) item.reset = reset_premise(premise.predicate);
-                else item.clamp = premise.expression;
-                landing.premises.push_back(std::move(item));
-            }
+        landing.missing = missing[product.instance];
+        if (task.reset) {
+            const auto& reset = task.reset->value;
+            const auto port = inputOn(*checked.at(product.instance), net(task.top->value + "." + reset.signal));
+            if (port.empty())
+                landing.missing += "; checked without reset: no input of " + product.instance + " is connected to " + reset.signal;
+            else landing.reset = front::Reset{port, reset.polarity};
+            // Opposite resets would leave no initial state, and prove anything.
+            for (const auto* contract : contracts(product.instance))
+                if (const auto other = reset_premise(contract->predicate);
+                    other && other->signal == port && other->polarity != reset.polarity)
+                    landing.unsupported = "two different resets (" + other->signal + " and " + port + ")";
+        }
         for (const auto& assertion : product.assertions) {
             landing.property = assertion.property;
             landing.label = assertion.label;

@@ -437,7 +437,7 @@ struct Resident {
 
 namespace {
 // Spec 52: the options of command_line(), for one check on the session.
-resident_check_requestt resident_request(const front::Task& task, const std::vector<std::string>& inject) {
+resident_check_requestt resident_request(const front::Task& task) {
     using enginet = resident_check_requestt::enginet;
     const auto mode = task.mode.value;
     const bool bounded = mode == Mode::bmc || mode == Mode::kind;
@@ -449,7 +449,6 @@ resident_check_requestt resident_request(const front::Task& task, const std::vec
     // Crisp lowers kind and pdr properties through Spot itself (vacuity.cpp check()).
     request.buechi = mode == Mode::kind || mode == Mode::pdr;
     for (const auto& pattern : task.properties) request.properties.push_back(pattern.value);
-    for (const auto& item : inject) request.inject.push_back({task.top->value, item});
     return request;
 }
 
@@ -490,8 +489,7 @@ void check_resident(resident_sessiont& session, const resident_check_requestt& r
 }
 
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
-           const std::set<std::string>& skip, const ObligationInputs& obligation,
-           Resident* resident, const std::vector<std::string>& inject) {
+           const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident) {
     std::string shown;
     auto cmd = command_line(task, &shown);
     if (task.obligations.empty() && !obligation.cuts.empty())
@@ -518,8 +516,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
     };
     const auto undriven_overrides = overrides(task);
-    // Spec 52: the session's design with the clamps, its reset applied when it opened.
-    const auto request = resident ? resident_request(task, inject) : resident_check_requestt{};
+    // Spec 52: the session's design, its reset applied when it opened.
+    const auto request = resident ? resident_request(task) : resident_check_requestt{};
     std::optional<resident_modelt> built;
     if (resident) built = answer(resident->session->model(request, messages));
     auto system = built ? std::optional{std::move(built->model)}
@@ -746,12 +744,12 @@ std::shared_ptr<Resident> open_resident(const front::Task& task) {
 
 bool run_engine(const front::Task& task, const std::filesystem::path& scratch, Reporter reporter,
                 EngineRun operation, Deadline deadline, const std::set<std::string>& skip,
-                const ObligationInputs& obligation, Resident* resident, const std::vector<std::string>& inject) {
+                const ObligationInputs& obligation, Resident* resident) {
     try {
         if (operation == EngineRun::lower)
             for (const auto& landing : lower_for_veval(task, scratch, reporter))
                 reporter.send(0, "landing", encode(landing));
-        else solve(task, scratch, reporter, operation, deadline, skip, obligation, resident, inject);
+        else solve(task, scratch, reporter, operation, deadline, skip, obligation, resident);
         return true;
     } catch (const UndrivenError&) {
         return false;
