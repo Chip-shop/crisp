@@ -55,7 +55,7 @@ J toolInputs(Process &p, const fs::path &binary) {
     const auto build = binary.parent_path();
     // Executables needed for task preparation and local SBY checks.
     for (const auto &name : {"veval", "consflow_sva_monitor", "consflow_jobs", "consflow_engine", "consflow_sby",
-                             "consflow_constants", "consflow_process", "consflow_yosys_identifier", "consflow_live_trace",
+                             "consflow_constants", "consflow_yosys_identifier", "consflow_live_trace",
                              "consflow_relations.so", "consflow_observation.so", "consflow_live2safety.so", "consflow_environment.so"}) {
         require(fs::is_regular_file(build / name), "incomplete veval build: missing " + (build / name).string() +
             "; run make build with the development headers for your Yosys installation");

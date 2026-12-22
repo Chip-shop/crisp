@@ -115,9 +115,6 @@ add_library(veval_check_inputs STATIC
 target_link_libraries(veval_check_inputs PUBLIC hw_cbmc_frontend veval_json ${SQLite3_LIBRARIES})
 target_include_directories(veval_check_inputs PUBLIC ${SQLite3_INCLUDE_DIRS} ${VEVAL_SRC})
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-add_executable(veval_extract_subtree ${VEVAL_SRC}/util/verilog/ExtractModuleSubtree.cpp)
-target_include_directories(veval_extract_subtree PRIVATE ${VEVAL_SRC})
-target_link_libraries(veval_extract_subtree PRIVATE OpenSSL::Crypto)
 add_library(veval_verification STATIC ${VEVAL_SRC}/util/task/CommandArgumentsAndFiles.cpp
     ${VEVAL_SRC}/util/process/RunWithResourceLimits.cpp ${VEVAL_SRC}/util/sby/SbyHarness.cpp
     ${VEVAL_SRC}/util/sby/SbyRunner.cpp ${VEVAL_SRC}/check/prepare/JobSchema.cpp)
@@ -131,8 +128,6 @@ add_executable(consflow_engine ${VEVAL_SRC}/check/run/RunJob.cpp)
 target_link_libraries(consflow_engine PRIVATE veval_verification)
 add_executable(consflow_constants ${VEVAL_SRC}/check/prepare/ResolveEnumConstants.cpp)
 target_link_libraries(consflow_constants PRIVATE veval_verification hw_cbmc_frontend)
-add_executable(consflow_process ${VEVAL_SRC}/util/cli/ProcessSupervisorCli.cpp)
-target_link_libraries(consflow_process PRIVATE veval_verification)
 target_compile_definitions(consflow_engine PRIVATE VEVAL_VERIFICATION_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 add_library(veval_cli STATIC
     ${VEVAL_SRC}/util/cli/GenerationConfig.cpp
@@ -147,7 +142,7 @@ add_library(veval_cli STATIC
 target_link_libraries(veval_cli PUBLIC
     veval_lowering veval_sva veval_environment veval_check_inputs veval_verification)
 add_executable(veval ${VEVAL_SRC}/main.cpp)
-add_dependencies(veval consflow_jobs consflow_engine consflow_sby consflow_constants consflow_process)
+add_dependencies(veval consflow_jobs consflow_engine consflow_sby consflow_constants)
 target_link_libraries(veval PRIVATE veval_cli)
 
 # The suite builds its driver against the same database and process libraries.
@@ -184,9 +179,6 @@ add_dependencies(veval consflow_yosys_identifier)
 add_executable(consflow_sva_monitor ${VEVAL_SRC}/frontend/sva/CompileSvaMonitor.cpp)
 target_link_libraries(consflow_sva_monitor PRIVATE veval_sva)
 add_dependencies(veval consflow_sva_monitor)
-add_executable(consflow_array_observation ${VEVAL_SRC}/util/sby/ReadArrayTrace.cpp)
-target_link_libraries(consflow_array_observation PRIVATE veval_check_inputs)
-add_dependencies(veval consflow_array_observation)
 add_executable(consflow_live_trace ${VEVAL_SRC}/util/sby/ReadLivenessTrace.cpp)
 add_dependencies(veval consflow_live_trace)
 set(suite_bin "$ENV{OSS_CAD_BIN}")
