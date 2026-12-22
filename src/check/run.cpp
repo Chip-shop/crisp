@@ -398,6 +398,7 @@ struct TaskEvents {
     std::vector<Property> properties;
     std::vector<std::string> missing; // veval: "instance\tassumption\treason"
     std::vector<std::string> resets;  // veval: "instance\tport on the net of [design] reset"
+    std::vector<VevalLanding> landings; // veval: the local checks
     std::vector<std::string> undriven;
     std::map<std::size_t, std::string> witness_unavailable;
     std::map<std::size_t, std::string> hwmcc_unavailable; // spec 56
@@ -411,6 +412,37 @@ struct TaskEvents {
     std::string cut_error;               // EBMC E47 rejected a cut pattern
     std::map<std::size_t, std::string> locations;
 };
+
+}  // namespace
+
+// Fields in order, each quoted, so that names and paths may hold any text.
+std::string encode(const VevalLanding& landing) {
+    std::ostringstream out;
+    out << std::quoted(landing.property) << std::quoted(landing.instance) << landing.depth << ' ' << landing.product
+        << std::quoted(landing.wrapper) << std::quoted(landing.label) << std::quoted(landing.clock);
+    for (const auto& premise : landing.premises)
+        out << std::quoted(premise.shown) << std::quoted(premise.clamp) << std::quoted(premise.reset ? premise.reset->signal : "")
+            << (premise.reset && premise.reset->polarity == front::Polarity::low) << ' ';
+    return out.str();
+}
+
+VevalLanding decode_landing(const std::string& text) {
+    std::istringstream in(text);
+    VevalLanding landing;
+    in >> std::quoted(landing.property) >> std::quoted(landing.instance) >> landing.depth >> landing.product >>
+        std::quoted(landing.wrapper) >> std::quoted(landing.label) >> std::quoted(landing.clock);
+    if (!in) throw std::runtime_error("invalid veval landing record");
+    VevalLanding::Premise premise;
+    std::string reset;
+    for (bool low; in >> std::quoted(premise.shown) >> std::quoted(premise.clamp) >> std::quoted(reset) >> low;) {
+        premise.reset.reset();
+        if (!reset.empty()) premise.reset = front::Reset{reset, low ? front::Polarity::low : front::Polarity::high};
+        landing.premises.push_back(premise);
+    }
+    return landing;
+}
+
+namespace {
 
 TaskEvents read_events(const std::string& events) {
     TaskEvents result;
@@ -426,6 +458,8 @@ TaskEvents read_events(const std::string& events) {
             result.missing.push_back(detail);
         else if (status == "reset")
             result.resets.push_back(detail);
+        else if (status == "landing")
+            result.landings.push_back(decode_landing(detail));
         else if (status == "witness-unavailable")
             result.witness_unavailable.insert_or_assign(index, detail);
         else if (status == "hwmcc-witness-unavailable")
@@ -733,58 +767,6 @@ void mine(const front::Task& task, const fs::path& scratch, Clock::time_point de
 
 // ---- veval (spec 25) ----
 
-// One assertion of a veval product: a source property carried to an instance.
-struct VevalJob {
-    std::string property, instance, wrapper, label;
-    fs::path product;
-    std::size_t depth = 0;
-    std::string clock;                 // the product's sampling clock
-    std::vector<std::string> premises; // the local environment veval derived (reset, clamps)
-};
-
-// veval writes one SystemVerilog product per instance. Its comments name the
-// instance and, before each assertion, the source property it carries.
-std::vector<VevalJob> read_products(const fs::path& dir) {
-    std::vector<fs::path> files;
-    if (fs::is_directory(dir))
-        for (const auto& entry : fs::directory_iterator(dir)) {
-            const auto name = entry.path().filename().string();
-            if (name.size() > 8 && name.compare(name.size() - 8, 8, "_spec.sv") == 0) files.push_back(entry.path());
-        }
-    std::sort(files.begin(), files.end());
-    static const std::regex instance(R"(^// instance:\s*(\S+))"), depth(R"(^// depth:\s*(\d+))"),
-        module(R"(^module\s+(\w+))"), from(R"(^\s*// from:\s*(\S+))"),
-        assertion(R"(^\s*(\w+):\s*assert\s+property\b)"), premise(R"(^\s*// premise: (.*)$)"),
-        clock(R"(@\(posedge\s+(\w+)\))");
-    constexpr auto at_start = std::regex_constants::match_continuous;
-    std::vector<VevalJob> jobs;
-    for (const auto& file : files) {
-        std::ifstream in(file);
-        VevalJob product;
-        product.product = fs::absolute(file);
-        std::vector<std::pair<std::string, std::string>> labels; // (source property, label)
-        std::string source;
-        std::smatch match;
-        for (std::string line; std::getline(in, line);) {
-            if (std::regex_search(line, match, instance, at_start)) product.instance = match[1];
-            else if (std::regex_search(line, match, depth, at_start)) product.depth = std::stoul(match[1]);
-            else if (product.wrapper.empty() && std::regex_search(line, match, module, at_start)) product.wrapper = match[1];
-            else if (std::regex_search(line, match, from, at_start)) source = match[1];
-            else if (std::regex_search(line, match, assertion, at_start)) labels.emplace_back(source, match[1]);
-            else if (std::regex_search(line, match, premise, at_start)) product.premises.push_back(match[1]);
-            // Internal observations are written as u_dut.<name>, which the engine reads directly.
-            if (product.clock.empty() && std::regex_search(line, match, clock)) product.clock = match[1];
-        }
-        for (const auto& [property, label] : labels) {
-            auto job = product;
-            job.property = property;
-            job.label = label;
-            jobs.push_back(job);
-        }
-    }
-    return jobs;
-}
-
 // A per-run EBMC failure: the whole log goes to stderr, and the detail is its last error line (slang ends a diagnostic
 // with source and caret lines), else its last line.
 std::string ebmc_failed(const fs::path& file, const std::string& run) {
@@ -822,20 +804,16 @@ struct LocalPremises {
     std::string unsupported;
 };
 
-LocalPremises local_premises(const VevalJob& job, const front::Task& task,
+LocalPremises local_premises(const VevalLanding& job, const front::Task& task,
                              const std::map<std::string, std::string>& reset_ports) {
-    // A reset premise sets the initial reset. A clamp applies in every state.
-    static const std::regex reset(R"(^reset asserted at the initial instant, from `[^']*' \(predicate: ([!~]?)(\w+)\)$)"),
-        clamp(R"(^(\w+) <= (\S+) \(the parent drives it through a clamp\)$)");
     LocalPremises result;
     for (const auto& premise : job.premises) {
-        std::smatch match;
-        if (std::regex_match(premise, match, reset) && !result.initial_reset)
-            result.initial_reset = front::Reset{match[2], match[1].length() ? front::Polarity::low : front::Polarity::high};
-        else if (std::regex_match(premise, match, clamp))
-            result.clamps.push_back(match[1].str() + " <= " + match[2].str());
+        if (premise.reset && !result.initial_reset)
+            result.initial_reset = premise.reset;
+        else if (!premise.clamp.empty())
+            result.clamps.push_back(premise.clamp);
         else {
-            result.unsupported = "premise `" + premise + "'";
+            result.unsupported = "premise `" + premise.shown + "'";
             break;
         }
     }
@@ -889,7 +867,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         return text;
     };
 
-    const auto jobs = read_products(scratch / "veval");
+    const auto& jobs = lowering.landings;
     using veval::verification::SourceInstance;
     std::map<SourceInstance, std::string> ids;
     std::set<SourceInstance> candidates;

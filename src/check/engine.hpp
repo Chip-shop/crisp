@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -69,9 +70,27 @@ bool on_path(const std::string& program);
 // environment lacks a tool the task needs. Formatted like check_options.
 std::string missing_spot_detail(const front::Task&, const std::string& assumption);
 
+// One assertion that veval's lowering stated at an instance, and what its
+// local check needs. The worker that lowers sends these to its parent.
+struct VevalLanding {
+    // A fact of the local environment that veval derived from the design.
+    struct Premise {
+        std::string shown;                // as the product's comment states it
+        std::optional<front::Reset> reset; // holds in the initial state only
+        std::string clamp;                // or a bound on an input, in every state
+    };
+    std::string property, instance;       // the source property and where it is checked
+    std::size_t depth = 0;                // of the instance, below the top
+    std::filesystem::path product;        // the generated specification
+    std::string wrapper, label, clock;    // its module, the assertion and the sampling clock
+    std::vector<Premise> premises;
+};
+std::string encode(const VevalLanding&);
+VevalLanding decode_landing(const std::string&);
+
 // veval's lowering: announces the selected assertions, reports assumptions an
-// instance is checked without ("missing"), and writes one product per landing
-// instance into scratch/veval (lower.cpp).
-void lower_for_veval(const front::Task&, const std::filesystem::path& scratch, Reporter);
+// instance is checked without ("missing"), writes one product per landing
+// instance into scratch/veval as evidence, and returns the landings (lower.cpp).
+std::vector<VevalLanding> lower_for_veval(const front::Task&, const std::filesystem::path& scratch, Reporter);
 
 } // namespace crisp::check

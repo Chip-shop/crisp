@@ -36,7 +36,9 @@ struct Premise {
     When when = When::Always;
     Source source = Source::TieOff;
     exprt constraint = nil_exprt{};
-    // Product comment using module-local names.
+    // The constraint as SystemVerilog in module-local names.
+    std::string expression;
+    // Product comment: the expression and where it comes from.
     std::string shown;
     // Stable fingerprint input using full hierarchical names.
     std::string digestLine;

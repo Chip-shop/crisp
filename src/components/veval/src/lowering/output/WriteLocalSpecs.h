@@ -21,6 +21,21 @@ namespace lowering {
 
 struct AssumptionDependencyReport;
 
+// One written <module>_spec.sv. Its comments say the same to a reader;
+// a caller in this process uses these fields and does not parse the file.
+struct LocalSpecProduct {
+    struct Assertion {
+        std::string property;  // source property, design-qualified
+        std::string label;     // the assertion's label in the wrapper
+    };
+    std::string path;
+    std::string instance;
+    std::size_t depth = 0;     // below the boundary
+    std::string wrapper;       // module name in the file
+    std::string clock;         // sampling clock of every property in the file
+    std::vector<Assertion> assertions;
+};
+
 // Tier2 counts describe classification even when notes are disabled.
 struct ModuleSpecStats {
     std::size_t files = 0;         // <module>_spec.sv written
@@ -38,8 +53,8 @@ struct ModuleSpecStats {
     std::size_t prerequisite = 0;
     // Generated files removed because this call no longer produces them.
     std::size_t stale = 0;
-    // Actual output paths in publication order; callers must not reconstruct filenames.
-    std::vector<std::string> specFiles;
+    // The written products in publication order; callers must not reconstruct filenames.
+    std::vector<LocalSpecProduct> products;
 };
 
 // Saved verdict annotations imported when regenerating products. These fields
@@ -133,7 +148,8 @@ struct ModuleSpecOptions {
     bool syncPerFile = false;
 };
 
-// Publish products atomically, remove stale generated files, and return counts.
+// Publish products atomically, remove stale generated files, and return the
+// products and counts.
 // Publication or directory synchronization failures throw.
 ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
                                  const std::map<irep_idt, irep_idt>& aliases,

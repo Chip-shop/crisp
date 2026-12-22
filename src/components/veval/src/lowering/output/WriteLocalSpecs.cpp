@@ -1416,6 +1416,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
         if (virtualClock) clock = "clk";
 
         auto path = std::filesystem::path(options.outDir) / (wrapper + ".sv");
+        LocalSpecProduct product{path.string(), edge.instance, rows.front()->depth, wrapper, clock, {}};
         // Build the body first, then insert prerequisites derived from its actual text.
         std::ostringstream out;
 
@@ -1729,6 +1730,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
                 << " property (@(posedge " << clock << ")\n      " << (localDeclarations.empty() ? *text : localDefinition)
                 << ");\n";
             if (assume) emittedAssumptions.push_back(label);
+            else product.assertions.push_back({row->property, label});
             stats.tier1++;
 
             // Warn direct external-EBMC users when that engine ignores the SVA assumption shape.
@@ -1760,7 +1762,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
         }, sync);
         if (!block.empty()) stats.prerequisite++;
         writtenSpecs.insert(wrapper + ".sv");
-        stats.specFiles.push_back(path.string());
+        stats.products.push_back(std::move(product));
         stats.files++;
     }
 
