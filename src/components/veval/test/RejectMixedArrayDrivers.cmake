@@ -4,7 +4,7 @@ foreach(frontend IN ITEMS slang native)
     if(frontend STREQUAL "slang" AND NOT TOP STREQUAL "static_outer_prefix")
         set(expected "cannot mix continuous and procedural assignments to variable 'lane")
     endif()
-    execute_process(COMMAND "${VEVAL}" transport "${DESIGN}" --top "${TOP}" --frontend ${frontend}
+    execute_process(COMMAND "${LOWER}" "${DESIGN}" "${TOP}" ${frontend} "$ENV{TMPDIR}/unused"
         RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_VARIABLE output)
     if(NOT result EQUAL 1 OR NOT "${output}${error}" MATCHES "${expected}")
         message(FATAL_ERROR "${TOP}, ${frontend}: expected the overlapping-driver diagnostic, got ${result}\n${output}${error}")

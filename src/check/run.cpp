@@ -5,7 +5,7 @@
 
 #include <util/process/ChildProcess.h>
 #include <util/process/ProcessGroup.h>
-#include <check/run/LandingSelection.h>
+#include <lowering/LandingSelection.h>
 #include <util/files/Sha256.h>
 
 #include <algorithm>

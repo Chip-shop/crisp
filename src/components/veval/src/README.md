@@ -1,15 +1,9 @@
 # veval source guide
 
 veval lowers the SVA properties of a design to the module instances they are
-about, writes one specification per instance, and can check those
-specifications with SymbiYosys (SBY).
-
-It has two users:
-
-- **Crisp** links the lowering (`src/check/lower.cpp`, spec 25) and solves the
-  local checks with its own EBMC. `src/check/ebmc.mk` lists the files it needs.
-- **The `veval` command** adds the saved lowering bundles and the SBY checks.
-  `CMakeLists.txt` builds it.
+about and writes one specification per instance. Crisp links it
+(`src/check/lower.cpp`, spec 25) and solves the local checks with its own EBMC.
+`src/check/ebmc.mk` lists the sources, and `make test-veval` runs the tests.
 
 ## Data flow
 
@@ -22,31 +16,24 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
              propagation/    PropertyLanding: a property in an instance's names
              environment/    local premises, and which assumptions support them
         -> lowering/output   <module>_spec.sv
-        -> Crisp's EBMC, or check/ and util/sby for `veval check`
+        -> Crisp's EBMC
 ```
 
 ## Files
 
 | Place | What it does |
 |---|---|
-| `main.cpp` | Dispatches the commands. |
-| `frontend/input/` | Splits the specification wrapper from the design; `freex` makes X literals free inputs. |
 | `frontend/rtl/` | Elaborates the design with EBMC and `src/slang-to-ebmc`, see [Reading a design](#reading-a-design). `PortEquations.*` restores the whole-port equations that EBMC splits up. |
-| `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. Clock events, property-local variables, monitors, and determinized safety monitors. `CompileSvaMonitor.cpp` is the program that prints a monitor as Verilog for SBY. |
-| `lowering/LowerDesign.*` | The steps from an elaborated design to its landings, shared by Crisp and the command. |
-| `lowering/RunLowering.cpp`, `LoweringStore.*` | The `transport` command, and saved bundles for `lower` and `check`. |
-| `lowering/connectivity/` | Port connections; signal reachability for the `reach` command. |
+| `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. Clock events, property-local variables, monitors, and determinized safety monitors. |
+| `lowering/LowerDesign.*` | The steps from an elaborated design to its landings. |
+| `lowering/connectivity/` | Port connections. |
 | `lowering/Symbolic/` | Typed rewriting of expressions and monitors. |
 | `lowering/propagation/` | The route search, coverage, round-trip check and placement of a property. |
 | `lowering/environment/` | Reset contracts, tie-offs, clamps, and the dependencies between assumed and asserted copies. |
-| `lowering/output/`, `lowering/reports/` | Module specifications, notes, and graph, reach and verdict reports. |
-| `check/prepare/` | Jobs from a lowering: engine options, schema, constants, environment audit. |
-| `check/run/` | Selects, runs and reports checks. `LandingSelection.h` is shared with Crisp. |
-| `util/cli/` | Command line, settings file and SBY task input. |
-| `util/database/` | JSON, SQLite records and saved verdicts. |
-| `util/process/` | Child processes, process groups, limits and cancellation. |
-| `util/sby/`, `util/yosys/` | SBY harnesses, runs and traces; the Yosys passes they load. |
-| `util/task/`, `util/files/`, `util/verilog/` | Task state and metadata; atomic files and digests; Verilog printing. |
+| `lowering/output/`, `lowering/reports/` | Module specifications and routes. |
+| `lowering/LandingSelection.h` | The order in which Crisp checks the landings of a property. |
+| `util/process/`, `util/files/` | Child processes and digests, also used by Crisp's `run.cpp`; atomic files. |
+| `util/verilog/` | Verilog printing. |
 
 ## Reading a design
 
@@ -79,7 +66,6 @@ it again. A property with any other free value gets no landing.
 - When several inputs are bound to one parent signal, an assumption gets one
   copy for each input. The copies do not say that the inputs are equal.
 - The deepest landing of each branch is checked first. After a counterexample,
-  Crisp and `veval check --strategy auto` check the next ancestor. A local
+  Crisp checks the next ancestor. A local
   verdict is about the checked instance.
-- CBMC expressions and interned names belong to one thread. `-j` is accepted
-  for old scripts and has no effect.
+- CBMC expressions and interned names belong to one thread.

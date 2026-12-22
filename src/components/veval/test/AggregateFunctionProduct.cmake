@@ -3,9 +3,8 @@ if("$ENV{TMPDIR}" STREQUAL "" OR NOT IS_DIRECTORY "$ENV{TMPDIR}")
 endif()
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef suffix)
 set(work "$ENV{TMPDIR}/veval-aggregate-function-${suffix}")
-execute_process(COMMAND "${VEVAL}" transport "${DESIGN}" --top aggregate_function_boundary
-    --out "${work}/products" --tier2-notes
-    RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_QUIET)
+execute_process(COMMAND "${LOWER}" "${DESIGN}" aggregate_function_boundary slang "${work}/products"
+    RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_VARIABLE refusals)
 set(product "${work}/products/aggregate_function_dut_spec.sv")
 if(NOT result EQUAL 0 OR NOT EXISTS "${product}")
     message(FATAL_ERROR "Expected a function product in ${work}\n${error}")
@@ -21,9 +20,8 @@ endforeach()
 if(source MATCHES "updates_array: assert property")
     message(FATAL_ERROR "An unsupported aggregate update was published in ${product}")
 endif()
-file(READ "${work}/products/Tier2/aggregate_function_dut_notes.md" notes)
-if(NOT notes MATCHES "pure function contains an aggregate update")
-    message(FATAL_ERROR "Missing the aggregate update refusal in ${work}")
+if(NOT refusals MATCHES "pure function contains an aggregate update")
+    message(FATAL_ERROR "Missing the aggregate update refusal\n${refusals}")
 endif()
 execute_process(COMMAND "${EBMC}" --systemverilog --bound 0
     --top aggregate_function_dut_spec "${DESIGN}" "${product}"

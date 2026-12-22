@@ -4,8 +4,7 @@ endif()
 string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef suffix)
 set(work "$ENV{TMPDIR}/veval-aggregate-port-${suffix}")
 set(design "${FIXTURES}/aggregate_port_types.sv")
-execute_process(COMMAND "${VEVAL}" transport "${design}" --top aggregate_boundary
-    -I "${FIXTURES}" --out "${work}/products" --tier2-notes
+execute_process(COMMAND "${LOWER}" "${design}" aggregate_boundary slang "${work}/products" "${FIXTURES}"
     RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_QUIET)
 set(product "${work}/products/aggregate_dut_spec.sv")
 if(NOT result EQUAL 0 OR NOT EXISTS "${product}")

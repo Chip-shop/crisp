@@ -1,6 +1,6 @@
-// veval's lowering inside Crisp (spec 25): veval's lowerDesign, the same steps
-// that veval's runLowering takes, called as a library with the task's settings,
-// writing one product per landing instance into the task's scratch directory.
+// veval's lowering inside Crisp (spec 25): veval's lowerDesign, called as a
+// library with the task's settings, writing one product per landing instance
+// into the task's scratch directory.
 // Built in ebmc.mk with the engine's flags.
 #include "engine.hpp"
 #include "vacuity.hpp"

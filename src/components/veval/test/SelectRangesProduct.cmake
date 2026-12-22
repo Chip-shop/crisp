@@ -8,8 +8,8 @@ endif()
 foreach(frontend IN ITEMS native slang)
     string(RANDOM LENGTH 16 ALPHABET 0123456789abcdef suffix)
     set(work "$ENV{TMPDIR}/veval-select-ranges-${suffix}")
-    execute_process(COMMAND "${VEVAL}" transport "${DESIGN}" --top select_boundary --frontend ${frontend}
-        --out "${work}/products" RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_QUIET)
+    execute_process(COMMAND "${LOWER}" "${DESIGN}" select_boundary ${frontend} "${work}/products"
+        RESULT_VARIABLE result ERROR_VARIABLE error OUTPUT_QUIET)
     set(product "${work}/products/select_dut_spec.sv")
     if(NOT result EQUAL 0 OR NOT EXISTS "${product}")
         message(FATAL_ERROR "Expected a select product in ${work}\n${error}")

@@ -1,7 +1,7 @@
 #pragma once
 
 #ifdef __APPLE__
-#include "ProcessSession.h"
+#include "ProcessSessionMac.h"
 #include <sys/socket.h>
 #endif
 

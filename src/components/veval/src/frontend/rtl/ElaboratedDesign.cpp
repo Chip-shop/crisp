@@ -1,7 +1,6 @@
 #include "ElaboratedDesign.h"
 #include "PortEquations.h"
 #include "frontend/sva/SourceProperties.h"
-#include "util/MeasureGeneration.h"
 #include "util/verilog/ExpressionPrinter.h"
 
 #include <util/cmdline.h>
@@ -86,7 +85,6 @@ public:
     std::optional<transition_systemt> transition_system() override {
         std::optional<verilog_elaborationt> source;
         elaboration = &source;
-        profile::Phase phase("frontend.elaborate");
         auto system = verilog_ebmc_languaget::transition_system();
         elaboration = nullptr;
         if (!system) return system;
