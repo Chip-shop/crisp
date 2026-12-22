@@ -253,7 +253,8 @@ std::vector<LocalSpecProduct> writeModuleSpecs(const LoweredDesign& design, cons
         }
         out << "\n  );\n";
 
-        std::set<std::string> labels;
+        std::set<std::string> labels{"u_dut", "clk"};
+        for (const auto& port : ports) labels.insert(port.name);
         const auto constants = constantInputBindings(edge, ns);
         if (!constants.empty()) out << "\n  // The design ties these inputs to constants.\n";
         for (std::size_t i = 0; i < constants.size(); ++i) {
@@ -271,7 +272,9 @@ std::vector<LocalSpecProduct> writeModuleSpecs(const LoweredDesign& design, cons
                               [](const PropertyLanding* landing) { return landing->isAssumption; });
         std::map<std::string, std::string> functions;
         for (const auto* landing : landings) {
-            auto label = landing->property.substr(landing->property.rfind('.') + 1);
+            // EBMC calls an assertion without a label assert.1.
+            auto label = sanitize(landing->property.substr(landing->property.rfind('.') + 1));
+            if (std::isdigit(static_cast<unsigned char>(label[0]))) label = "property_" + label;
             while (!labels.insert(label).second) label += "_";
             // The name of a function is a hash of its definition.
             for (const auto& [name, definition] : landing->functions) {

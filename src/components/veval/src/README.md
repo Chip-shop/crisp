@@ -26,7 +26,7 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
 | `frontend/rtl/` | Elaborates the design with EBMC and `src/slang-to-ebmc`, see [Reading a design](#reading-a-design). `PortEquations.*` restores the whole-port equations that EBMC splits up. |
 | `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. `Properties.*` decides which of them veval can state; `LocalVariables.*` handles property-local variables and `ClockSampling.*` the clock events. |
 | `lowering/LowerDesign.*` | The steps from an elaborated design to its landings and premises. |
-| `lowering/connectivity/` | Port connections. |
+| `lowering/connectivity/` | Port connections, and signals that the design drives from outside their instance. |
 | `lowering/Symbolic/` | Typed rewriting of sentences, and the inverse for the round trip. |
 | `lowering/propagation/` | The search for landings, the round-trip check, and the choice of the landings to check. |
 | `lowering/environment/` | Reset contracts and clamps. |
@@ -65,6 +65,10 @@ it again. A property with any other free value gets no landing.
   always-assumption.
 - An abort guard may be dropped only from an assertion. The copy is stronger,
   so its counterexample needs a check at an ancestor.
+- An instance has no local check if the design drives one of its signals from
+  outside, other than through a port. Alone, that signal would keep its value.
+- A local check takes every input as 0 or 1. X that the design sends into an
+  instance is not modeled there: `x ^ x` is 0 in the check, but X in the design.
 - Expanding a definition stops at registers and at signals the instance can
   observe. It never uses a sibling's logic or the target's own.
 - When several inputs are bound to one parent signal, an assumption gets one

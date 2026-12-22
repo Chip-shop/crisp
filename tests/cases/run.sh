@@ -1069,6 +1069,13 @@ has 'veval: no landing'
 # a reset asserted at the initial instant, and a clamp on an input.
 run 0 veval observe
 has 'proved in observe_top.u_child (veval)'
+# A child whose variable the parent drives has no local check: alone, it would pass.
+run 3 veval outside
+has 'outside_top.p_held  unknown'
+has 'veval: no landing'
+# A label that the wrapper cannot use must not cost the instance its checks.
+run 0 veval labels
+[[ $(grep -c 'proved in label_top.u_child (veval)' out) == 2 ]]
 run 0 veval reset
 has 'proved in reset_top.u_child (veval)'
 run 0 veval clamp

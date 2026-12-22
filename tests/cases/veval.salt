@@ -14,6 +14,8 @@ struct
 array_function
 array_function_unprintable
 observe
+outside
+labels
 reset
 clamp
 salt_reset
@@ -47,6 +49,8 @@ struct: veval-struct.sv
 array_function: veval-array-function.sv
 array_function_unprintable: veval-array-function.sv
 observe: veval-observe.sv
+outside: veval-outside.sv
+labels: veval-outside.sv
 reset: veval-reset.sv
 clamp: veval-clamp.sv
 salt_reset: veval-reset.sv
@@ -82,6 +86,8 @@ array_function: top array_function_top
 array_function_unprintable: top array_function_top
 array_function_unprintable: define VEVAL_BAD_FUNCTION
 observe: top observe_top
+outside: top outside_top
+labels: top label_top
 reset: top reset_top
 clamp: top clamp_top
 salt_reset: top reset_top
