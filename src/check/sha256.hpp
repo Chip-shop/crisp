@@ -6,8 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace veval {
-// Shared content identity, extracted unchanged from SymbolicEvaluator.
+namespace crisp::check {
 inline std::string sha256(const std::string& text) {
     static constexpr std::array<std::uint32_t, 64> constants = {
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b,

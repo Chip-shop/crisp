@@ -1,12 +1,11 @@
 #include "run.hpp"
 #include "engine.hpp"
+#include "process.hpp"
+#include "sha256.hpp"
 #include "witness.hpp"
 #include "version.h"
 
-#include <util/process/ChildProcess.h>
-#include <util/process/ProcessGroup.h>
 #include <lowering/LandingSelection.h>
-#include <util/files/Sha256.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -17,7 +16,6 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -27,23 +25,17 @@
 #include <string_view>
 #include <system_error>
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <sys/prctl.h>
-#endif
 
 namespace crisp::check {
 namespace {
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
-
-std::system_error os_error(const char* operation) {
-    return std::system_error(errno, std::generic_category(), operation);
-}
 
 struct Scratch {
     fs::path path;
@@ -67,6 +59,8 @@ struct Pipe {
     int fd[2] = {-1, -1};
     Pipe() {
         if (::pipe(fd) < 0) throw os_error("create result pipe");
+        for (int& end : fd) move_descriptor(end);
+        if (::fcntl(fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure result pipe");
     }
     ~Pipe() {
         for (int end : fd) if (end >= 0) ::close(end);
@@ -86,26 +80,13 @@ struct Pipe {
     }
 };
 
-void set_memory_limit(std::uint64_t mib) {
-    struct rlimit limit;
-    if (::getrlimit(RLIMIT_AS, &limit) < 0) throw os_error("read memory limit");
-    constexpr rlim_t bytes_per_mib = 1024 * 1024;
-    if (mib <= std::numeric_limits<rlim_t>::max() / bytes_per_mib) {
-        limit.rlim_cur = std::min(limit.rlim_cur, static_cast<rlim_t>(mib) * bytes_per_mib);
-        if (::setrlimit(RLIMIT_AS, &limit) < 0) throw os_error("set memory limit");
-    }
-}
-
 void redirect_diagnostics(const fs::path& scratch) {
     if (!std::freopen((scratch / "diagnostics.log").c_str(), "w", stderr) || ::dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
         throw os_error("redirect EBMC diagnostics");
 }
 
-// A worker's own process group, solver directory, diagnostics and limits.
+// A worker's own solver directory, diagnostics and limits.
 void enter_worker(const front::Task& task, const fs::path& scratch, const fs::path& tmp) {
-#ifndef __APPLE__
-    if (::setpgid(0, 0) < 0) throw os_error("isolate task process");
-#endif
     enter_solver_tmp(tmp);
     redirect_diagnostics(scratch);
     const struct rlimit no_core{0, 0};
@@ -133,31 +114,23 @@ void enter_worker(const front::Task& task, const fs::path& scratch, const fs::pa
     ::_exit(status);
 }
 
-veval::util::GroupWait run_worker(const front::Task& task, const fs::path& scratch,
-                                 Clock::time_point deadline, std::string& events, EngineRun operation,
-                                 const std::set<std::string>& skip = {},
-                                 const ObligationInputs& obligation = {}) {
+Wait run_worker(const front::Task& task, const fs::path& scratch,
+                Clock::time_point deadline, std::string& events, EngineRun operation,
+                const std::set<std::string>& skip = {}, const ObligationInputs& obligation = {}) {
     // The supervising process removes TMPDIR and any relative solver dumps
     // after reaping the group, even when the worker cannot run its destructors.
     Scratch tmp(scratch, "tmp.XXXXXX");
     Pipe pipe;
-    std::string error;
-    for (int& fd : pipe.fd)
-        if (!veval::util::moveAboveStandardDescriptors(fd, error, "result pipe")) throw std::runtime_error(error);
-    if (::fcntl(pipe.fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure result pipe");
     std::cout.flush();
     std::cerr.flush();
-    const auto pid = veval::util::forkProofContext();
-    if (pid < 0) throw os_error("start EBMC");
+    const auto pid = fork_session();
     if (pid == 0) {
         pipe.close_end(0);
         worker(task, scratch, tmp.path, {pipe.fd[1]}, operation, deadline, skip, obligation);
     }
     pipe.close_end(1);
-    const auto wait = veval::util::waitForProofContext(pid, deadline, std::chrono::milliseconds(5),
-                                                       [&] { pipe.drain(events); });
+    const auto wait = wait_session(pid, deadline, [&] { pipe.drain(events); });
     pipe.drain(events);
-    if (!wait.error.empty()) throw std::runtime_error(wait.error);
     return wait;
 }
 
@@ -273,12 +246,7 @@ public:
     }
 
     void close() {
-        if (pid_ > 0) {
-            ::kill(-pid_, SIGKILL);
-            ::kill(pid_, SIGKILL);
-            int status;
-            while (::waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
-        }
+        if (pid_ > 0) end_group(pid_);
         pid_ = -1;
         if (requests_ >= 0) ::close(requests_);
         requests_ = -1;
@@ -295,15 +263,10 @@ private:
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0) throw os_error("create resident request socket");
         try {
-            std::string error;
-            for (int* fd : {&pipe_->fd[0], &pipe_->fd[1], &pair[0], &pair[1]})
-                if (!veval::util::moveAboveStandardDescriptors(*fd, error, "resident channel"))
-                    throw std::runtime_error(error);
-            if (::fcntl(pipe_->fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure resident pipe");
+            for (int* fd : {&pair[0], &pair[1]}) move_descriptor(*fd);
             std::cout.flush();
             std::cerr.flush();
-            pid_ = veval::util::forkProofContext();
-            if (pid_ < 0) throw os_error("start resident EBMC");
+            pid_ = fork_session();
         } catch (...) {
             ::close(pair[0]);
             ::close(pair[1]);
@@ -320,7 +283,6 @@ private:
             }
             serve_resident(task, pair[1], {pipe_->fd[1]}, deadline);
         }
-        ::setpgid(pid_, pid_);
         ::close(pair[1]);
         pipe_->close_end(1);
     }
@@ -333,12 +295,12 @@ private:
 };
 
 // A veval local check: on the resident session where it can answer exactly, otherwise in a worker of its own.
-veval::util::GroupWait local_check(ResidentChild& resident, const front::Task& local, const fs::path& dir,
-                                   Deadline deadline, std::string& events, EngineRun operation) {
+Wait local_check(ResidentChild& resident, const front::Task& local, const fs::path& dir, Deadline deadline,
+                 std::string& events, EngineRun operation) {
     if (resident_allowed(local)) {
-        veval::util::GroupWait wait;
+        Wait wait;
         const auto outcome = resident.run(local, dir, deadline, events, operation);
-        wait.timedOut = outcome == ResidentChild::Outcome::timed_out;
+        wait.timed_out = outcome == ResidentChild::Outcome::timed_out;
         if (outcome != ResidentChild::Outcome::fallback) return wait;
         events.clear();
     }
@@ -586,10 +548,34 @@ fs::path component_executable(const char* env, const char* name, const char* sou
     if (const char* path = std::getenv(env))
         return fs::absolute(path);
 
-    const auto bin = veval::util::currentExecutable().parent_path();
+    const auto bin = current_executable().parent_path();
     const auto sibling = bin / name;
     if (fs::is_regular_file(sibling)) return sibling;
     return bin.parent_path() / source_path;
+}
+
+// Run a program within the task's memory limit and deadline; `prepare' sets up
+// its process first.
+Wait run_tool(const front::Task& task, std::vector<std::string> args, Deadline deadline,
+              const std::function<void()>& prepare = [] {}) {
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    std::cout.flush();
+    std::cerr.flush();
+    const auto pid = fork_session();
+    if (pid == 0) {
+        try {
+            if (task.ram_mib) set_memory_limit(task.ram_mib->value);
+            prepare();
+            ::execv(argv[0], argv.data());
+            throw os_error(argv[0]);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "%s\n", e.what());
+        }
+        ::_exit(126);
+    }
+    return wait_session(pid, deadline);
 }
 
 // "<.salt>:<line>:" of the rtl-mode line, or of the task when the key is not written.
@@ -632,36 +618,14 @@ bool check_rtl(const front::Task& task, const fs::path& scratch, Clock::time_poi
     if (task.top) args.insert(args.end(), {"--top", task.top->value});
     for (const auto& file : task.files) args.push_back(fs::absolute(file.value).string());
 
-    std::vector<char*> argv;
-    for (auto& arg : args) argv.push_back(arg.data());
-    argv.push_back(nullptr);
     const auto log_path = scratch / "slang.log";
-    std::cout.flush();
-    std::cerr.flush();
-
-    const auto pid = veval::util::forkProofContext();
-    if (pid < 0) throw os_error("start slang");
-    if (pid == 0) {
-#ifndef __APPLE__
-        if (::setpgid(0, 0) < 0) ::_exit(126);
-#endif
-        try {
-            if (task.ram_mib) set_memory_limit(task.ram_mib->value);
-            if (!std::freopen(log_path.c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
-                ::_exit(126);
-            // slang prints source paths relative to its working directory: use the .salt's.
-            if (::chdir(task.salt_file.parent_path().c_str()) < 0) std::perror("enter the .salt directory");
-            ::execv(executable.c_str(), argv.data());
-            std::perror("exec slang");
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "%s\n", e.what());
-        }
-        ::_exit(126);
-    }
-
-    const auto wait = veval::util::waitForProofContext(pid, deadline, std::chrono::milliseconds(5));
-    if (!wait.error.empty()) throw std::runtime_error(wait.error);
-    if (wait.timedOut) throw std::runtime_error("the strict RTL check (slang) exceeded the task timeout");
+    const auto wait = run_tool(task, std::move(args), deadline, [&] {
+        if (!std::freopen(log_path.c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
+            throw os_error("redirect slang");
+        // slang prints source paths relative to its working directory: use the .salt's.
+        fs::current_path(task.salt_file.parent_path());
+    });
+    if (wait.timed_out) throw std::runtime_error("the strict RTL check (slang) exceeded the task timeout");
     if (WIFEXITED(wait.status) && WEXITSTATUS(wait.status) == 0) return true;
 
     std::ifstream in(log_path);
@@ -712,31 +676,8 @@ void mine(const front::Task& task, const fs::path& scratch, Clock::time_point de
     if (task.rtl_mode.value == front::RtlMode::relaxed) args.push_back("--allow-constant-oob-read");
     for (const auto& file : task.files) args.push_back(fs::absolute(file.value).string());
 
-    std::vector<char*> argv;
-    for (auto& arg : args) argv.push_back(arg.data());
-    argv.push_back(nullptr);
-    std::cout.flush();
-    std::cerr.flush();
-
-    const auto pid = veval::util::forkProofContext();
-    if (pid < 0) throw os_error("start SMART");
-    if (pid == 0) {
-#ifndef __APPLE__
-        if (::setpgid(0, 0) < 0) ::_exit(126);
-#endif
-        try {
-            if (task.ram_mib) set_memory_limit(task.ram_mib->value);
-            ::execv(executable.c_str(), argv.data());
-            std::perror("exec SMART");
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "%s\n", e.what());
-        }
-        ::_exit(126);
-    }
-
-    const auto wait = veval::util::waitForProofContext(pid, deadline, std::chrono::milliseconds(5));
-    if (!wait.error.empty()) throw std::runtime_error(wait.error);
-    if (wait.timedOut) throw std::runtime_error("SMART exceeded the task timeout");
+    const auto wait = run_tool(task, std::move(args), deadline);
+    if (wait.timed_out) throw std::runtime_error("SMART exceeded the task timeout");
     if (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0)
         throw std::runtime_error("SMART mining failed");
 
@@ -786,7 +727,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
     std::string events;
     const auto lowered = run_worker(task, scratch, deadline, events, EngineRun::lower);
     const auto lowering = read_events(events);
-    if (lowered.timedOut) {
+    if (lowered.timed_out) {
         result.timed_out = true;
         for (const auto& p : lowering.properties) result.lines.push_back({p.name, "unknown", timeout + " (veval)"});
         return result;
@@ -860,7 +801,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         }
         const auto& context = job.missing;
         const bool has_result = status == "proved" || status == "passed" || status == "refuted";
-        if (wait.timedOut && !has_result) {
+        if (wait.timed_out && !has_result) {
             result.timed_out = true;
             progress.record("local", {job.property, "unknown", timeout + context}, job.instance);
             break;
@@ -1061,7 +1002,7 @@ private:
         const auto wait = run_worker(obligation_task(task_, o, o.property->value), dir, deadline_, events,
                                      EngineRun::instances, {}, inputs);
         auto listed = read_events(events);
-        if (wait.timedOut) {
+        if (wait.timed_out) {
             why = timeout_ + " listing instances";
             return std::nullopt;
         }
@@ -1111,7 +1052,7 @@ private:
         } else if (done) {
             result.status = checked.properties.front().status;
             result.detail = checked.properties.front().detail;
-        } else if (wait.timedOut) {
+        } else if (wait.timed_out) {
             result.detail = timeout_;
         } else {
             result.status = "error";
@@ -1396,7 +1337,7 @@ private:
             std::ifstream in(file.value, std::ios::binary);
             std::ostringstream text;
             text << in.rdbuf();
-            out << "| `" << file.value.string() << "` | " << veval::sha256(text.str()) << " |\n";
+            out << "| `" << file.value.string() << "` | " << sha256(text.str()) << " |\n";
         }
     }
 };
@@ -1407,21 +1348,9 @@ void run_shallow_bmc(Deadline deadline,
     if (Clock::now() >= deadline) return;
     Scratch tmp(fs::current_path(), "tmp.XXXXXX");
     Pipe pipe;
-    if (::fcntl(pipe.fd[0], F_SETFL, O_NONBLOCK) < 0) throw os_error("configure witness pipe");
-#ifdef __linux__
-    const auto parent = ::getpid();
-#endif
-    const auto pid = ::fork();
-    if (pid < 0) throw os_error("start witness search");
+    const auto pid = fork_group(); // nested: it ends when this worker dies
     if (pid == 0) {
         pipe.close_end(0);
-        if (::setpgid(0, 0) < 0) ::_exit(2);
-#ifdef __linux__
-        // This group is nested inside the task. If its supervising worker
-        // dies first, kill the entire group, including an external SMT solver.
-        if (::signal(SIGUSR1, [](int) { ::kill(0, SIGKILL); }) == SIG_ERR ||
-            ::prctl(PR_SET_PDEATHSIG, SIGUSR1) < 0 || ::getppid() != parent) ::_exit(2);
-#endif
         try {
             enter_solver_tmp(tmp.path);
             search([&](std::size_t index) {
@@ -1451,10 +1380,9 @@ void run_shallow_bmc(Deadline deadline,
             else if (count >= 0 || errno != EINTR) throw std::runtime_error("invalid witness result");
         }
     };
-    const auto wait = veval::util::waitForProcessGroup(pid, deadline, std::chrono::milliseconds(1), drain);
+    const auto wait = wait_group(pid, deadline, drain);
     drain();
-    if (!wait.error.empty()) throw std::runtime_error(wait.error);
-    if (wait.timedOut) {
+    if (wait.timed_out) {
         std::fprintf(stderr, "shallow BMC: timed out\n");
         std::fflush(stderr);
     } else if (WIFSIGNALED(wait.status)) {
@@ -1486,8 +1414,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
     // Generated Verilog refers to files in scratch. Keep the SALT stem out
     // of those paths, since it may contain characters such as a newline.
     Scratch scratch(output.parent_path(), ".crisp-ebmc.XXXXXX");
-    std::string error, events;
-    if (!veval::util::ensureWaitableChildren(error)) throw std::runtime_error(error);
+    std::string events;
+    own_children();
     if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
         !front::model_task(task) && !check_rtl(task, scratch.path, deadline)) {
         summary.error = true;
@@ -1528,7 +1456,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             // SMART also consumes reset and runs checks. Validate before starting it.
             if (task.reset) {
                 const auto validated = run_worker(task, scratch.path, deadline, events, EngineRun::validate_reset);
-                if (validated.timedOut || !WIFEXITED(validated.status) || WEXITSTATUS(validated.status) != 0)
+                if (validated.timed_out || !WIFEXITED(validated.status) || WEXITSTATUS(validated.status) != 0)
                     return validated;
                 events.clear();
             }
@@ -1542,7 +1470,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
     if (!reports.configuration.empty()) throw std::runtime_error(reports.configuration);
     const bool reject_undriven = task.undriven.value == front::Undriven::error;
     const bool rejected = reject_undriven && !reports.undriven.empty();
-    const bool failed = rejected || (!wait.timedOut && (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0));
+    const bool failed = rejected || (!wait.timed_out && (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0));
     if (failed && reports.properties.empty() && constant_oob_rejected(task, scratch.path / "diagnostics.log")) {
         summary.error = true;
         return;
@@ -1562,14 +1490,14 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         if (WIFSIGNALED(wait.status))
             std::cerr << "crisp: EBMC terminated by signal " << WTERMSIG(wait.status) << '\n';
     }
-    if (wait.timedOut) {
+    if (wait.timed_out) {
         // The whole-design run may stop before it announces the assertions that veval left to it.
         std::set<std::string> announced = local.decided;
         for (const auto& p : properties) announced.insert(p.name);
         for (const auto& line : local.lines)
             if (!announced.count(line.name)) properties.push_back({line.name, "pending", {}});
     }
-    if (properties.empty() && !failed && local.decided.empty()) none_checked(wait.timedOut);
+    if (properties.empty() && !failed && local.decided.empty()) none_checked(wait.timed_out);
     for (std::size_t i = 0; i < properties.size(); ++i) {
         auto& p = properties[i];
         // Discovery alone carries no assertion result.
@@ -1622,8 +1550,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             } else { p.status = "unknown"; p.detail = timeout; }
         }
         if (p.status == "pending") {
-            p.status = wait.timedOut || failed ? "unknown" : "error";
-            p.detail = wait.timedOut ? timeout : "EBMC returned no result";
+            p.status = wait.timed_out || failed ? "unknown" : "error";
+            p.detail = wait.timed_out ? timeout : "EBMC returned no result";
         }
         if (p.status == "error") {
             summary.error = diagnostics = true;
