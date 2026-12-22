@@ -1590,6 +1590,10 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         Composer(task, scratch.path, deadline, timeout, progress).run(summary, start);
         return;
     }
+    const auto none_checked = [&](bool timed_out) {
+        summary.incomplete = true;
+        std::cout << (timed_out ? "  unknown  " + timeout + " before assertion discovery\n" : "  no assertions\n");
+    };
     // veval on / only (spec 25).
     VevalResult local;
     if (task.veval.value != front::ToolUse::off) {
@@ -1605,10 +1609,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         if (task.veval.value == front::ToolUse::only) {
             finish_local_vacuity(local, deadline, progress);
             for (const auto& line : local.lines) print_line(line, summary, start);
-            if (local.lines.empty()) {
-                summary.incomplete = true;
-                std::cout << "  no assertions\n";
-            }
+            if (local.lines.empty()) none_checked(local.timed_out);
             return;
         }
     }
@@ -1652,10 +1653,14 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         if (WIFSIGNALED(wait.status))
             std::cerr << "crisp: EBMC terminated by signal " << WTERMSIG(wait.status) << '\n';
     }
-    if (properties.empty() && !failed && local.decided.empty()) {
-        summary.incomplete = true;
-        std::cout << (wait.timedOut ? "  unknown  " + timeout + " before assertion discovery\n" : "  no assertions\n");
+    if (wait.timedOut) {
+        // The whole-design run may stop before it announces the assertions that veval left to it.
+        std::set<std::string> announced = local.decided;
+        for (const auto& p : properties) announced.insert(p.name);
+        for (const auto& line : local.lines)
+            if (!announced.count(line.name)) properties.push_back({line.name, "pending", {}});
     }
+    if (properties.empty() && !failed && local.decided.empty()) none_checked(wait.timedOut);
     for (std::size_t i = 0; i < properties.size(); ++i) {
         auto& p = properties[i];
         // Discovery alone carries no assertion result.

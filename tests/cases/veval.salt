@@ -32,6 +32,8 @@ rose
 rose_native
 rose_vector
 rose_vector_native
+unfinished
+cover
 
 [files]
 assumed: veval-assumed.sv
@@ -67,6 +69,8 @@ rose: veval-rose.sv
 rose_native: veval-rose.sv
 rose_vector: veval-rose.sv
 rose_vector_native: veval-rose.sv
+unfinished: veval-unfinished.sv
+cover: veval-unfinished.sv
 
 [design]
 assumed: top assumed_top
@@ -113,6 +117,8 @@ rose_vector: top rose_top
 rose_vector: define VECTOR
 rose_vector_native: top rose_top
 rose_vector_native: define VECTOR
+unfinished: top unfinished_top
+cover: top cover_top
 
 [options]
 veval only
@@ -131,3 +137,9 @@ drivers: frontend slang
 localparam: frontend slang
 rose: frontend slang
 rose_vector: frontend slang
+unfinished: mode bmc
+unfinished: depth 2
+unfinished: veval on
+
+[resource]
+unfinished: timeout 2

@@ -89,6 +89,7 @@ PropertySet readProperties(const transition_systemt& transitionSystem, message_h
     SamplingCheck sampling(transitionSystem);
 
     for (const auto& property : ebmc_propertiest::from_transition_system(transitionSystem, messageHandler).properties) {
+        if (property.is_exists_path()) continue;  // a cover statement is not an obligation
         Property read{frontend::displayName(id2string(property.identifier)), property.is_assumption()};
         read.isResetContract = resetContractLabel(read.name);
         read.original = property.original_expr;
@@ -104,9 +105,6 @@ PropertySet readProperties(const transition_systemt& transitionSystem, message_h
             if (!xz.empty())
                 refuse("XZ-CONSTRUCT: uses `" + xz + "', whose meaning depends on X and Z. Lowering makes "
                        "it ordinary equality, a different property than the one written");
-            if (read.original.id() == ID_sva_cover)
-                refuse("a cover statement is not an obligation; reaching it is not a "
-                       "refutation, and this tool decides obligations only");
             if (const auto lost = lostConstruct(read.original); !lost.empty()) refuse(lost);
             if (const auto why = sampling.refusal(property.identifier, read.original); !why.empty()) refuse(why);
 
