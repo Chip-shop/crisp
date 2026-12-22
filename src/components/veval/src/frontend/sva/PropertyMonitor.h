@@ -25,6 +25,8 @@ namespace sva {
 // Keep the result of the source scan in veval metadata. The Verilog
 // lowering API can erase the distinction between case and logical equality.
 inline constexpr char sourceXzOperator[] = "#veval_sva_xz_operator";
+// The source has a sampled-value call with a gate or a clock argument.
+inline constexpr char sourceSamplingArguments[] = "#veval_sva_sampling_arguments";
 
 inline std::string xzConstruct(const exprt& expr) {
     const auto& scanned = expr.get(sourceXzOperator);

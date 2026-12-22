@@ -43,6 +43,8 @@ void usage() {
            "  --json           emit JSON instead of text\n"
            "  --json-out FILE  transport: also write the JSON report to FILE, so\n"
            "                   one run serves both a reader and the manifest\n"
+           "  --frontend NAME  slang (default), slang-strict or native. Where Slang\n"
+           "                   refuses the design, native reads it\n"
            "  -I PATH          Verilog include path (repeatable)\n"
            "  -D NAME[=VALUE]  preprocessor define (repeatable)\n"
            "  --verilog        parse as Verilog rather than SystemVerilog\n"

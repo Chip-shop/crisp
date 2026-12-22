@@ -29,15 +29,16 @@ $(CRISP_LOWER): $(CRISP_ROOT)/src/check/lower.cpp $(CRISP_ROOT)/src/check/ebmc.m
 # veval's lowering (spec 25), compiled with the engine's flags and linked
 # against the engine's hw-cbmc libraries. veval's own CMake target
 # hw_cbmc_frontend recompiles those hw-cbmc sources, so it is not used; of
-# its three veval files, two are taken. The third, RunFrontendCommand.cpp,
+# its two veval files, one is taken. The other, RunFrontendCommand.cpp,
 # replaces CBMC's run(), which the engine uses to start solvers such as yices
 # and Spot; Crisp keeps CBMC's run() for both the engine and veval. veval's code is not -Werror clean under the
 # engine's warning flags, so warnings stay warnings here.
 CRISP_VEVAL := $(CRISP_ROOT)/src/components/veval/src
 CRISP_VEVAL_SOURCES := \
-	frontend/rtl/ElaboratedDesign.cpp frontend/rtl/HwCbmcVerilogSynthesis.cpp \
+	frontend/rtl/ElaboratedDesign.cpp frontend/rtl/PortEquations.cpp \
 	frontend/sva/ClockSampling.cpp frontend/sva/LocalVariableMonitor.cpp \
 	frontend/sva/PropertyMonitor.cpp frontend/sva/SafetyMonitor.cpp \
+	frontend/sva/SourceProperties.cpp \
 	lowering/LowerDesign.cpp \
 	lowering/Symbolic/BitRewriting.cpp lowering/Symbolic/CombinationalDefinitions.cpp \
 	lowering/Symbolic/PropertySubstitution.cpp lowering/Symbolic/SignalAliases.cpp \
@@ -49,7 +50,7 @@ CRISP_VEVAL_SOURCES := \
 CRISP_VEVAL_OBJECTS := $(patsubst %.cpp,$(CRISP_ROOT)/build/veval/%.o,$(CRISP_VEVAL_SOURCES))
 $(CRISP_ROOT)/build/veval/%.o: $(CRISP_VEVAL)/%.cpp $(CRISP_ROOT)/src/check/ebmc.mk
 	@mkdir -p "$(@D)"
-	$(CXX) $(filter-out -Werror,$(CP_CXXFLAGS)) -I"$(CRISP_VEVAL)" -c $< -o $@
+	$(CXX) $(filter-out -Werror,$(CP_CXXFLAGS)) -I"$(CRISP_ROOT)/src" -I"$(CRISP_VEVAL)" -c $< -o $@
 	$(CRISP_DEPS)
 
 -include $(CRISP_VEVAL_OBJECTS:.o=.d)

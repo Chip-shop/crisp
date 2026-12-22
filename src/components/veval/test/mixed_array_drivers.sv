@@ -26,6 +26,8 @@ module dynamic_overlap(input logic clk, addr, d);
   always_ff @(posedge clk) lane[addr] <= d;
 endmodule
 
+// Legal, but EBMC drives the whole array from an index that is not constant, so
+// the solver rejects this design, and veval must report the same diagnostic.
 module static_outer_prefix(input logic clk, addr, d);
   logic lane[2][2];
   always @(posedge clk) lane[0] <= '{default:0};

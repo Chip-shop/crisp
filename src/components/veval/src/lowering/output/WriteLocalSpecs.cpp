@@ -1254,7 +1254,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
     // Share prerequisite lookups across all products in this run.
     std::map<std::string, std::string> declarationCache;
     const auto rememberDeclaration = [&](const frontend::VerilogTypeDeclaration& type) {
-        if (type.name.empty()) return;
+        if (type.name.empty() || type.declarationFile.empty()) return;
         const auto key = type.scope == "$unit"
             ? "name:" + type.name : "package:" + type.scope;
         declarationCache[key] = type.declarationFile;

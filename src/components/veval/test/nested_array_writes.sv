@@ -20,10 +20,13 @@ module combinational_bit(input logic [2:0] a, input logic b, output logic [3:0] 
   end
 endmodule
 
+// Slang rejects this constant index in any module of the file.
+`ifdef OUT_OF_BOUNDS
 module out_of_bounds_bit(input logic clk, input logic b);
   logic [3:0] mem [0:3];
   always_ff @(posedge clk) mem[5][1] <= b;
 endmodule
+`endif
 
 module dynamic_vector_bit(input logic clk, input logic [2:0] c, input logic b);
   logic [3:0] mem [0:3];

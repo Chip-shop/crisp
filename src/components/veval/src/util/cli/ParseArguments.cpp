@@ -85,6 +85,10 @@ CommandLineOptions parseArgs(int argc, const char* const* argv) {
 
         if (arg == "--top" || arg == "--module") {
             invocation.options.top = next();
+        } else if (arg == "--frontend") {
+            auto& frontend = invocation.options.frontend = next();
+            if (frontend != "native" && frontend != "slang" && frontend != "slang-strict")
+                throw std::runtime_error("--frontend must be native, slang or slang-strict");
         } else if (arg == "--clock") {
             invocation.clockPort = next();
             if (!std::regex_match(invocation.clockPort,

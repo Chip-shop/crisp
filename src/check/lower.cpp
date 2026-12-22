@@ -47,7 +47,10 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     frontend::ElaborateOptions options;
     for (const auto& file : task.files) options.files.push_back(fs::absolute(file.value).string());
     options.top = task.top->value;
-    options.allowConstantOobRead = task.rtl_mode.value == front::RtlMode::relaxed;
+    // As the solver's command line (engine.cpp).
+    const bool relaxed = task.rtl_mode.value == front::RtlMode::relaxed;
+    options.frontend = task.frontend.value == front::Frontend::native ? "native" : relaxed ? "slang" : "slang-strict";
+    options.allowConstantOobRead = relaxed && task.frontend.value == front::Frontend::native;
     for (const auto& dir : task.includes) options.includePaths.push_back(dir.value.string());
     for (const auto& define : task.defines)
         options.defines.push_back(define.value.name + (define.value.value ? "=" + *define.value.value : ""));

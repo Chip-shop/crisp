@@ -45,8 +45,8 @@ bool contains(const exprt& expression, const irep_idt& id) {
     for (const auto& operand : expression.operands()) if (contains(operand, id)) return true;
     return false;
 }
-// The frontend's synthesis currently discards the gate/clock arguments of
-// sampled-value calls. Validate the native parser AST before that lossy step.
+// The monitor has one clock and no gate, so refuse sampled-value calls with
+// gate or clock arguments. The parse tree still shows them as written.
 // Clock binding itself is a caller precondition: one declared posedge domain.
 void validateSampledCalls(const irept& tree) {
     if (tree.id() == ID_function_call && tree.get_sub().size() == 2) {

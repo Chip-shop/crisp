@@ -28,8 +28,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
 
-The imported evaluator retains its original notices and BSD-3-Clause terms
-in src/frontend/rtl/LICENSE.hw-cbmc. The shared hw-cbmc frontend and CBMC
-library carry their respective licences in ../hw-cbmc/LICENSE and
-../hw-cbmc/lib/cbmc/LICENSE. Evaluator provenance is recorded in
-src/frontend/rtl/HwCbmcProvenance.md.
+src/util/verilog/ProductExpression.cpp is adapted from hw-cbmc and retains its
+original notices and BSD-3-Clause terms in src/frontend/rtl/LICENSE.hw-cbmc.
+The shared hw-cbmc frontend and CBMC library carry their respective licences
+in ../hw-cbmc/LICENSE and ../hw-cbmc/lib/cbmc/LICENSE.

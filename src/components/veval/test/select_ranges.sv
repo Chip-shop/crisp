@@ -12,9 +12,12 @@ module select_dut(
     input logic l,
     input logic [2:0] j,
     input logic [1:0] k,
+    input logic [25:0] bits,
+    output logic [25:0] same_bits,
     output logic [3:0] a, b, h,
     output logic c, d, e, f, g
 );
+    assign same_bits = bits;
     assign a = packed_down[2];
     assign b = packed_up[2];
     assign h = packed_down[{1'b0, l} + 2'd1];
@@ -34,8 +37,19 @@ module select_boundary(
     input logic [0:3] vector_up,
     input logic l,
     input logic [2:0] j,
-    input logic [1:0] k
+    input logic [1:0] k,
+    input logic [25:0] bits
 );
+    // EBMC computes `count` in several steps, and a step compares the one
+    // before it. The product must keep the first step, which reads bit 25.
+    function automatic logic [5:0] leading_zeros(input longint signed value, input integer width);
+        integer count;
+        count = width;
+        for (integer i = width - 1; i >= 0; i--)
+            if (value[i] && count == width) count = width - 1 - i;
+        return 6'(count);
+    endfunction
+    logic [25:0] same_bits;
     logic [3:0] a, b, h;
     logic c, d, e, f, g;
     select_dut dut(.*);
@@ -47,4 +61,5 @@ module select_boundary(
     vector_up_bit: assert property (@(posedge clk) d == vector_up[1]);
     vector_offset_variable: assert property (@(posedge clk) e == vector_offset[j]);
     vector_up_variable: assert property (@(posedge clk) f == vector_up[k]);
+    function_steps: assert property (@(posedge clk) !same_bits[25] || leading_zeros(bits, 26) == 0);
 endmodule
