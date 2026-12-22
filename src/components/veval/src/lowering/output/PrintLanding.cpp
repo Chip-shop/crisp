@@ -240,6 +240,10 @@ std::string localDeclarationsText(const exprt& expression, const namespacet& ns)
 }  // namespace
 
 void printLanding(PropertyLanding& landing, const namespacet& ns) {
+    if (!landing.edge->outsideDriven.empty()) {
+        landing.refusal = "the design drives " + landing.edge->outsideDriven + " from outside the instance";
+        return;
+    }
     if (!landing.edge->productPortError.empty()) {
         landing.refusal = landing.edge->productPortError;
         return;

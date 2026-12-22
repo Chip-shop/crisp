@@ -3,6 +3,7 @@
 #include "lowering/Symbolic/CombinationalDefinitions.h"
 #include "lowering/Symbolic/SignalAliases.h"
 #include "lowering/connectivity/ConnectionMap.h"
+#include "lowering/connectivity/OutsideDrivers.h"
 #include "lowering/output/PrintLanding.h"
 #include "lowering/output/WriteLocalSpecs.h"
 
@@ -17,6 +18,7 @@ LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::P
     const namespacet ns(system.symbol_table);
     LoweredDesign result;
     result.edges = connectionMap(system);
+    findOutsideDrivers(system, result.edges);
     prepareLocalPortTypes(result.edges, ns);
     result.aliases = signalAliases(system);
     const symbolic::CombinationalDefinitions definitions(system, result.aliases);

@@ -216,24 +216,22 @@ bool SamplingCheck::Impl::statement(const irep_idt& propertyId, const exprt& ori
     if (!first) return false;
 
     const std::regex declaration("\\b" + label + "\\s*:\\s*(assert|assume|cover)\\s+property\\s*\\(");
-    bool located = false;
-    for (std::sregex_iterator it(masked.begin(), masked.end(), declaration), end; it != end; ++it) {
-        const auto begin = static_cast<std::size_t>(it->position());
-        const auto open = begin + it->length() - 1;
+    std::size_t located = 0;
+    literalMatches(masked, label, declaration, [&](std::size_t begin, const std::smatch& found) {
+        const auto open = begin + found.length() - 1;
         std::size_t close = open + 1, depth = 1;
         for (; close < masked.size() && depth; ++close) {
             if (masked[close] == '(') ++depth;
             if (masked[close] == ')') --depth;
         }
-        if (depth) continue;
+        if (depth) return;
         const auto firstLine = 1 + static_cast<std::size_t>(std::count(masked.begin(), masked.begin() + begin, '\n'));
         const auto lastLine = 1 + static_cast<std::size_t>(std::count(masked.begin(), masked.begin() + close, '\n'));
-        if (first < firstLine || last > lastLine) continue;
-        if (located) return false;  // ambiguous: say nothing rather than guess
-        located = true;
+        if (first < firstLine || last > lastLine) return;
+        ++located;
         body = masked.substr(open + 1, close - open - 2);
-    }
-    return located;
+    });
+    return located == 1;  // ambiguous: say nothing rather than guess
 }
 
 std::string SamplingCheck::refusal(const irep_idt& propertyId, const exprt& original) {

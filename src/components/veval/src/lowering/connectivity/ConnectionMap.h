@@ -75,6 +75,9 @@ struct InstanceEdge {
     // Declared port names; bindings may also contain internal assignments.
     std::set<std::string> ports;
 
+    // A signal inside that the design drives from outside; empty if none.
+    std::string outsideDriven;
+
     // Local-product declarations use these spellings for non-flat port types.
     std::map<std::string, frontend::VerilogTypeDeclaration> productPortTypes;
     std::string productPortError;
