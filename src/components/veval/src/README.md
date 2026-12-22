@@ -64,6 +64,9 @@ it again. A property with any other free value gets no landing.
 - A reset contract is an assumption whose label starts with `reset_contract`. It
   holds in the initial state only: later the reset is free, unless the task has
   `[design] reset`. It never becomes an always-assumption.
+- A product is sampled at the port on the net of the properties' clock. A port
+  on another net, such as a gated clock, is not that clock, whatever its name.
+  Without such a port the wrapper has a clock of its own.
 - An abort guard may be dropped only from an assertion. The copy is stronger,
   so its counterexample needs a check at an ancestor.
 - An instance has no local check if the design drives one of its signals from

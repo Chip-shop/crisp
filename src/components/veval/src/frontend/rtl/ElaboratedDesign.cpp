@@ -184,7 +184,9 @@ ElaboratedDesign ElaboratedDesign::elaborate(const ElaborateOptions& options) {
     native.verbosity = 0;
     const cbmc_invariants_should_throwt throwing;
     try {
-        return read(native);
+        auto result = read(native);
+        result.slangRefused = true;
+        return result;
     } catch (const std::runtime_error&) {
     } catch (const invariant_failedt&) {
     }

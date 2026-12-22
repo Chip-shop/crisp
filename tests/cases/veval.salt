@@ -37,6 +37,13 @@ cover
 reset_again
 reset_again_off
 reset_label
+clock_named
+clock_none
+clock_gated
+clock_gated_off
+clock_slots
+clock_slots_off
+clock_default
 
 [files]
 assumed: veval-assumed.sv
@@ -77,6 +84,13 @@ cover: veval-unfinished.sv
 reset_again: veval-reset.sv
 reset_again_off: veval-reset.sv
 reset_label: veval-reset.sv
+clock_named: veval-clock.sv
+clock_none: veval-clock.sv
+clock_gated: veval-clock.sv
+clock_gated_off: veval-clock.sv
+clock_slots: veval-clock.sv
+clock_slots_off: veval-clock.sv
+clock_default: veval-clock.sv
 
 [design]
 assumed: top assumed_top
@@ -128,6 +142,15 @@ cover: top cover_top
 reset_again: top again_top
 reset_again_off: top again_top
 reset_label: top label_reset_top
+clock_named: top named_clock_top
+clock_named: clock clk
+clock_none: top no_clock_top
+clock_none: clock clk
+clock_gated: top gated_clock_top
+clock_gated_off: top gated_clock_top
+clock_slots: top two_ports_top
+clock_slots_off: top two_ports_top
+clock_default: top default_clock_top
 
 [options]
 veval only
@@ -150,6 +173,18 @@ unfinished: mode bmc
 unfinished: depth 2
 unfinished: veval on
 reset_again_off: veval off
+clock_named: frontend slang
+clock_none: frontend slang
+clock_gated: frontend slang
+clock_gated_off: frontend slang
+clock_gated_off: mode bmc
+clock_gated_off: veval off
+clock_slots: frontend slang
+clock_slots: mode bmc
+clock_slots_off: frontend slang
+clock_slots_off: mode bmc
+clock_slots_off: veval off
+clock_default: frontend slang
 
 [resource]
 unfinished: timeout 2

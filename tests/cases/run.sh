@@ -1121,6 +1121,20 @@ has 'local counterexample in again_top.u_child'
 run 3 veval reset_label
 has 'label_reset_top.reset_contract_q  unknown'
 has 'label_reset_top.p_known  proved'
+# A local check samples on the clock of the properties, at whatever port it arrives, and counts cycles.
+run 0 veval clock_named
+has 'proved in named_clock_top.u_child (veval)'
+run 0 veval clock_none
+has 'proved in no_clock_top.u_child (veval)'
+run 1 veval clock_gated_off
+run 3 veval clock_gated
+has 'gated_clock_top.p_toggles  unknown'
+run 1 veval clock_slots_off
+run 3 veval clock_slots
+has 'two_ports_top.p_below  unknown'
+run 3 veval clock_default
+has 'default_clock_top.p_same  proved'
+has 'default_clock_top.p_other  unknown'
 run 3 veval no_reset
 has 'local counterexample in reset_top.u_child'
 run 0 veval aliases

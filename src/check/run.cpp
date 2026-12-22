@@ -845,6 +845,8 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         local.reset.reset();
         if (job.reset) local.reset = front::Setting<front::Reset>{*job.reset, task.veval.source};
         local.clock.reset();
+        // The product is stated in cycles, and so is its depth: never in event slots (engine.cpp, clock_mode).
+        if (local.depth) local.depth->source.reset();
         local.properties = {{job.wrapper + "." + job.label, task.veval.source}};
         local.smart = {front::ToolUse::off, {}};
         local.veval = {front::ToolUse::off, {}};

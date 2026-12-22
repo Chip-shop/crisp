@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
                 std::cout << landing.edge->instance << ' ' << landing.property << ": " << landing.refusal << '\n';
 
         const namespacet ns(design.transitionSystem().symbol_table);
-        veval::lowering::writeModuleSpecs(lowered, ns, {options.top, {}, argv[4]});
+        veval::lowering::writeModuleSpecs(lowered, ns, {options.top, argv[4], {}});
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
