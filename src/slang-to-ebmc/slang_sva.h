@@ -54,6 +54,15 @@ private:
     const syntax::SelectorSyntax * = nullptr);
   static irep_idt binary_property_id(BinaryAssertionOperator);
   exprt declaration_body(const syntax::SyntaxNode &node) const;
+  exprt
+  written_node(const syntax::SyntaxNode &, irep_idt, exprt::operandst) const;
+  exprt written_repetition(
+    const syntax::SyntaxNode &,
+    exprt body,
+    const syntax::SequenceRepetitionSyntax *) const;
+  exprt written_name(const syntax::SyntaxNode &) const;
+  std::optional<exprt> sva_operator(const syntax::SyntaxNode &) const;
+  exprt written_call(const syntax::InvocationExpressionSyntax &) const;
   exprt named_call(
     const AssertionInstanceExpression &call,
     AssertionKind kind,
@@ -82,11 +91,39 @@ private:
   exprt
   assertion_expr(const AssertionExpr &, AssertionKind, bool sequence) const;
   static irep_idt abort_id(const AbortAssertionExpr &);
-  exprt clocked_predicate(const ConcurrentAssertionStatement &, bool);
+  exprt sequence_concatenation(
+    const SequenceConcatExpr &,
+    AssertionKind,
+    SourceLocation) const;
+  std::optional<exprt> sequence_composition(
+    const BinaryAssertionExpr &,
+    AssertionKind,
+    SourceLocation) const;
+
+  // Event slots
+  struct clocked_propertyt;
+  exprt
+  clocked_predicate(const ConcurrentAssertionStatement &, bool module_level);
+
+  // The cycle model
+  struct propertyt;
   exprt property_condition(
     const ConcurrentAssertionStatement &,
     bool module_level,
     bool unlabeled);
+  void reject_invalid_default(const Expression *fallback) const;
+  const Symbol *property_clock(const propertyt &);
+  void check_property_scope(propertyt &) const;
+  bool two_state_monitor(const propertyt &) const;
+  void check_property_form(propertyt &) const;
+  void check_named_use(
+    propertyt &,
+    const AssertionInstanceExpression &,
+    bool in_trigger);
+  void check_property_calls(propertyt &);
+  void check_process_clock(const propertyt &) const;
+  exprt lowered_property(const propertyt &) const;
+
   const Symbol *assertion_clock(const TimingControl &timing);
   bool excludes_first_frame(const Expression &) const;
   std::vector<CaseAssertionExpr::ItemGroup>
