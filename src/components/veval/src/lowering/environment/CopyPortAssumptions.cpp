@@ -1,5 +1,4 @@
 #include "CopyPortAssumptions.h"
-#include "lowering/propagation/LandingEligibility.h"
 #include "lowering/Symbolic/PropertySubstitution.h"
 #include "frontend/rtl/ElaboratedDesign.h"
 #include <util/replace_expr.h>
@@ -9,7 +8,7 @@ std::vector<AssumptionCopy> copyPortAssumptions(const PropertyLanding& row) {
     std::vector<AssumptionCopy> copies;
     if (!row.isAssumption || row.isResetContract || row.monitor.hasLocalVariables ||
         row.result != LoweringCoverage::Full ||
-        !row.rebasePrintable || !admitLanding(row, LandingUse::Assumption)) return copies;
+        !row.rebasePrintable || !usableAsAssumption(row)) return copies;
 
     std::map<exprt, std::vector<symbol_exprt>> inputs;
     for (const auto& binding : row.edge->bindings)

@@ -8,6 +8,5 @@
 
 namespace veval::environment {
 using VerdictMap = std::map<std::string, lowering::ProofLine>;
-void writeVerdicts(const VerdictMap&, std::ostream&);
 VerdictMap readVerdicts(std::istream&, const std::string& sourcePath = {});
 }

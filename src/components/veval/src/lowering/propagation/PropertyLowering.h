@@ -238,12 +238,6 @@ std::string stopReason(const PropertyLanding&);
 // Unique reason codes in precedence order; excludes the no-port-binding fallback.
 std::vector<std::string> stopReasons(const PropertyLanding&);
 
-// Dependency maps are target <- sources; delayedDrives reads trans(),
-// combinationalDrives reads invar(). Both serve attribution, not rewriting.
-using DelayedDrives = std::map<irep_idt, std::set<irep_idt>>;
-
-DelayedDrives delayedDrives(const transition_systemt&);
-
 // Representative -> members, built once to avoid rescanning aliases per observation.
 using AliasClasses = std::map<irep_idt, std::vector<irep_idt>>;
 
@@ -253,8 +247,6 @@ AliasClasses aliasClasses(const std::map<irep_idt, irep_idt>& aliases);
 std::map<std::string, std::string> clockNets(
     const std::vector<InstanceEdge>&,
     const std::map<irep_idt, irep_idt>& aliases);
-
-DelayedDrives combinationalDrives(const transition_systemt&);
 
 // Forward attribution index: source -> sorted unique destinations.
 using ForwardDrives =
@@ -267,19 +259,15 @@ struct Attribution {
     bool empty() const { return delayed.empty() && combinational.empty(); }
 };
 
-// Workers share immutable IR and already-interned IDs. No concurrent IR mutation
-// or name interning is allowed; all workers join before returning. Zero is serial.
 Attribution attributionInputs(const transition_systemt&,
                               const std::vector<InstanceEdge>&,
-                              const std::map<irep_idt, irep_idt>& aliases,
-                              std::size_t workers = 1);
+                              const std::map<irep_idt, irep_idt>& aliases);
 
 // Instances without internal symbols, children or local invar()/trans() constraints.
 using BlackboxSet = std::set<std::string>;
 
 BlackboxSet blackboxInstances(const transition_systemt&,
-                             const std::vector<InstanceEdge>&,
-                             std::size_t threads = 1);
+                             const std::vector<InstanceEdge>&);
 
 // Bounded dependency reach, cached per source signal across all target instances.
 struct SequentialReach {
@@ -321,16 +309,10 @@ SequentialReach sequentialReach(const irep_idt& key,
                                 const std::map<irep_idt, irep_idt>& aliases,
                                 const AliasClasses&, const Attribution&);
 
-// Rewrite one edge using same-cycle aliases. Attribution only explains refusals.
-// Callers may supply shared alias/reach caches; empty arguments create local ones.
-PropertyLanding transportDown(const sva::Monitor&, const InstanceEdge&,
-                        const std::map<irep_idt, irep_idt>& aliases,
-                        const Attribution& attribution = {},
-                        const AliasClasses& classes = {},
-                        ReachCache* cache = nullptr,
-                        const BlackboxSet& blackboxes = {});
+// The certified monitor is the whole source property, and undoing every hop returns it.
+bool isExact(const PropertyLanding&);
 
-// Require an admitted, round-tripping landing with an authored or directional assume.
+// Require a placed, round-tripping landing with an authored or directional assume.
 // Reset contracts, abort-free strengthening and property-local variables are excluded.
 bool usableAsAssumption(const PropertyLanding&);
 
@@ -356,9 +338,6 @@ void warnAuthoredAssumesOverDriven(
     const std::vector<AuthoredAssumeOverDriven>&, std::ostream&,
     bool recorded = true);
 
-// Rename instance-scoped atoms to a standalone child top. Other atoms are unchanged.
-sva::Monitor rerootToChild(const PropertyLanding&, const std::string& childTop);
-
 // Try all edges from the source, then propagate full arrivals further down.
 // Keep one row per property/instance, apply placement, and optionally record stops.
 std::vector<PropertyLanding> lowerProperties(const sva::MonitorSet&,
@@ -367,7 +346,6 @@ std::vector<PropertyLanding> lowerProperties(const sva::MonitorSet&,
                                     const Attribution& attribution = {},
                                     const BlackboxSet& blackboxes = {},
                                     std::vector<StoppedAbove>* stopped = nullptr,
-                                    std::size_t threads = 1,
                                     const symbolic::CombinationalDefinitions* definitions = nullptr);
 
 void writeText(const std::vector<PropertyLanding>&, std::ostream&);

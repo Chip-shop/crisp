@@ -8,7 +8,6 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
-#include <regex>
 #include <sstream>
 #include <unistd.h>
 
@@ -404,15 +403,6 @@ double monotonic() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
-void Budget::check() const {
-    if (cancelled())
-        throw Expired("record reading interrupted");
-    if (monotonic() >= deadline)
-        throw Expired("record reading deadline exhausted");
-}
-double Budget::left() const {
-    return std::max(0.0, deadline - monotonic());
-}
 std::string Files::read(const fs::path &p) {
     std::ifstream in(relocatedPath(p.string()), std::ios::binary);
     if (!in)
@@ -420,8 +410,6 @@ std::string Files::read(const fs::path &p) {
     std::string out;
     char block[65536];
     while (in) {
-        if (budget)
-            budget->check();
         in.read(block, sizeof block);
         out.append(block, size_t(in.gcount()));
     }
@@ -438,59 +426,13 @@ J Files::json(const fs::path &p) {
     documents.emplace(key, value);
     return value;
 }
-J Files::ref(const fs::path &p) {
-    return object({{"path", str(fs::absolute(p).lexically_normal())}});
-}
-J Files::identities() const {
-    J out = list();
-    for (auto &v : documents)
-        append(out, str(v.first));
-    return out;
-}
-
-std::set<std::string> Files::openedInputs(const J &stream) {
-    const bool inlineText = stream["expanded_text"].is_string();
-    const bool reference = stream["expanded_text_ref"].is_string();
-    if (inlineText == reference ||
-        (inlineText && !stream["expanded_text_ref"].is_null()) ||
-        (reference && !stream["expanded_text"].is_null()))
-        throw std::runtime_error("expanded input needs exactly one text or file reference");
-    std::string key;
-    if (reference) {
-        auto path = fs::path(relocatedPath(text(stream["expanded_text_ref"])));
-        if (!path.is_absolute())
-            throw std::runtime_error("relative expanded frontend input");
-        key = path.lexically_normal().string();
-        auto found = openedInputCache.find(key);
-        if (found != openedInputCache.end())
-            return found->second;
-    }
-    std::istringstream input(reference ? read(key) : text(stream["expanded_text"]));
-    static const std::regex directive(R"REGEX(^`line [0-9]+ "([^"]+)" [0-9]+)REGEX");
-    std::set<std::string> opened;
-    std::string line;
-    size_t lines = 0;
-    while (std::getline(input, line)) {
-        if (budget && ++lines % 4096 == 0)
-            budget->check();
-        if (line.compare(0, 6, "`line ") != 0)
-            continue;
-        std::smatch match;
-        if (std::regex_search(line, match, directive))
-            opened.insert(fs::weakly_canonical(relocatedPath(match[1].str())).string());
-    }
-    if (reference)
-        openedInputCache.emplace(key, opened);
-    return opened;
-}
 
 class Stream {
     std::ifstream in;
-    Budget &budget;
     size_t count = 0;
 
   public:
-    Stream(const fs::path &path, Budget &b) : in(path, std::ios::binary), budget(b) {
+    explicit Stream(const fs::path &path) : in(path, std::ios::binary) {
         if (!in)
             throw std::runtime_error("unreadable JSON: " + path.string());
     }
@@ -500,8 +442,8 @@ class Stream {
         return in.peek();
     }
     int get() {
-        if ((++count & 65535) == 0)
-            budget.check();
+        if ((++count & 65535) == 0 && cancelled())
+            throw Expired("record reading interrupted");
         return in.get();
     }
     void take(char c) {
@@ -562,37 +504,11 @@ class Stream {
             throw std::runtime_error("trailing JSON input");
     }
 };
-void streamObject(const fs::path &path, Budget &b,
-                  const std::function<void(const std::string &, J &&)> &scalar,
-                  const std::function<void(const std::string &, J &&)> &row) {
-    Stream in(path, b);
-    in.take('{');
-    std::map<std::string, bool> seen;
-    if (in.peek() != '}') {
-        while (true) {
-            J k = parse(in.value());
-            if (!k.is_string() || seen.count(k.value))
-                throw std::runtime_error("invalid/duplicate root JSON key");
-            seen[k.value] = true;
-            in.take(':');
-            if (in.peek() == '[')
-                in.rows([&](J &&v) { row(k.value, std::move(v)); });
-            else
-                scalar(k.value, parse(in.value()));
-            if (in.peek() == '}')
-                break;
-            in.take(',');
-        }
-    }
-    in.take('}');
-    in.finish();
-}
 // Preserve every root field (including empty arrays) while changing records.
 // Read and publish one row at a time: transport logs can exceed memory.
 void rewriteObjectRows(const fs::path &path,
                        const std::function<void(const std::string &, J &)> &row) {
-    Budget budget(std::numeric_limits<double>::infinity());
-    Stream in(path,budget); in.take('{');
+    Stream in(path); in.take('{');
     util::writeAtomic(path.string(),[&](std::ostream &out){
         out<<'{'; bool firstKey=true; std::set<std::string> seen;
         if(in.peek()!='}')while(true){
@@ -608,14 +524,6 @@ void rewriteObjectRows(const fs::path &path,
         }
         in.take('}');in.finish();out<<"}\n";
     });
-}
-void streamArray(const fs::path &path, Budget &b, const std::function<void(J &&)> &row) {
-    Stream in(path, b);
-    if (in.peek() == '[')
-        in.rows(row);
-    else
-        row(parse(in.value()));
-    in.finish();
 }
 void save(const fs::path &p, const J &j) {
     if (!p.parent_path().empty())

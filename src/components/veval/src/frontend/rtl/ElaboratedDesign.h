@@ -61,10 +61,6 @@ public:
     // that all diagnostics come out the same way.
     message_handlert& messageHandler() const;
 
-    // Identifier of the design root, which is `$root' itself -- NOT the top
-    // module. Signals live one level below it.
-    std::string top() const;
-
     // Identifier of the top module's instance under $root, which is where
     // its signals actually live: `Verilog::$root.child'. This is the prefix
     // to build a signal name from, and mistaking top() for it silently

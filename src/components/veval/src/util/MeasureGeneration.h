@@ -52,19 +52,7 @@ inline ProcessMemory processMemory() noexcept {
 }
 struct Phase;
 struct Sink;
-inline thread_local Sink* active = nullptr;
-struct Metrics {
-    std::map<std::string, std::uint64_t> counts;
-    std::map<std::string, double> measured;
-    bool failed = false;
-};
-inline thread_local Metrics* collected = nullptr;
-struct CollectWorkerMetrics {
-    Sink* previousSink = active;
-    Metrics* previousMetrics = collected;
-    explicit CollectWorkerMetrics(Metrics* metrics) { active = nullptr; collected = metrics; }
-    ~CollectWorkerMetrics() { active = previousSink; collected = previousMetrics; }
-};
+inline Sink* active = nullptr;
 struct Sink {
     std::ofstream file;
     std::uint64_t sequence = 0, nextCall = 0;
@@ -94,7 +82,7 @@ struct Phase {
     Sink* sink = active;
     const char* name;
     std::string subject;
-    Clock::time_point started, lastProgress;
+    Clock::time_point started;
     std::uint64_t id = 0, parent = 0;
     double childSeconds = 0;
     int exceptions = std::uncaught_exceptions();
@@ -105,7 +93,7 @@ struct Phase {
         if (!enabled()) { sink = nullptr; return; }
         try {
         subject = target;
-        started = lastProgress = Clock::now();
+        started = Clock::now();
         id = ++sink->nextCall;
         if (!sink->stack.empty()) parent = sink->stack.back()->id;
         sink->stack.push_back(this);
@@ -158,12 +146,6 @@ struct Phase {
         out.flush();
         if (!out) sink->fail("write/flush failed");
     }
-    void progress() {
-        if (!sink || sink->failed || seconds(Clock::now() - lastProgress) < 5) return;
-        lastProgress = Clock::now();
-        try { event("progress"); }
-        catch (...) { sink->fail("diagnostic progress write failed"); }
-    }
     void stop() {
         if (!sink || stopped) return;
         stopped = true;
@@ -176,31 +158,18 @@ struct Phase {
     ~Phase() { stop(); }
 };
 inline void count(const char* name, std::uint64_t value = 1) {
-    if (collected) {
-        try { collected->counts[name] += value; }
-        catch (...) { collected->failed = true; }
-        return;
-    }
     if (!enabled() || active->stack.empty()) return;
     try { active->stack.back()->counts[name] += value; }
     catch (...) { active->fail("diagnostic counter allocation failed"); }
 }
 struct Measure {
     Phase* phase = enabled() && !active->stack.empty() ? active->stack.back() : nullptr;
-    Metrics* metrics = collected;
     const char* name;
     Clock::time_point started;
     explicit Measure(const char* label) : name(label) {
-        if (phase || metrics) started = Clock::now();
+        if (phase) started = Clock::now();
     }
     void stop() {
-        if (metrics) {
-            try {
-                metrics->measured[name] += seconds(Clock::now() - started);
-                ++metrics->counts[name];
-            } catch (...) { metrics->failed = true; }
-            metrics = nullptr;
-        }
         if (!phase) return;
         try {
             phase->measured[name] += seconds(Clock::now() - started);
@@ -210,17 +179,6 @@ struct Measure {
     }
     ~Measure() { stop(); }
 };
-inline void merge(const std::vector<Metrics>& workers) {
-    if (!enabled() || active->stack.empty()) return;
-    auto& phase = *active->stack.back();
-    for (const auto& worker : workers) {
-        if (worker.failed) active->fail("worker diagnostic allocation failed");
-        try {
-            for (const auto& [name, value] : worker.counts) phase.counts[name] += value;
-            for (const auto& [name, value] : worker.measured) phase.measured[name] += value;
-        } catch (...) { active->fail("worker diagnostic merge failed"); }
-    }
-}
 template<class F> decltype(auto) timed(const char* name, F&& function) {
     if (!enabled()) return std::forward<F>(function)();
     Phase phase(name);

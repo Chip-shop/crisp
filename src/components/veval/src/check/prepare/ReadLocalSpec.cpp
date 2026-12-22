@@ -36,8 +36,6 @@ Product::Product(const fs::path &p, Files &files) : path(p) {
                     {"initial_state", str("unconstrained")},
                     {"text", J()}});
     for (size_t i = 0; i < lines.size(); ++i) {
-        if (files.budget)
-            files.budget->check();
         auto &line = lines[i];
         if (std::regex_match(line, match, header)) {
             auto name = match[1].str(), value = trim(match[2]);
@@ -74,8 +72,6 @@ Product::Product(const fs::path &p, Files &files) : path(p) {
         const auto begin = offsets[i];
         bool ended = false;
         while (++i < lines.size()) {
-            if (files.budget)
-                files.budget->check();
             body += ' ' + lines[i];
             auto t = trim(lines[i]);
             if (t.size() >= 2 && t.substr(t.size() - 2) == ");") {

@@ -201,7 +201,7 @@ void writeTransportLogs(const CommandLineOptions& invocation, const TransportLog
         }
         generation::timed("logs.database", [&] {
             veval::result_validation::writeDatabase(invocation.logDir, graph, transports,
-                                         discharge, edges, set, invocation.generationThreads.value_or(1));
+                                         discharge, edges, set);
         });
         std::cerr << "wrote indexed lowering database to "
                   << (std::filesystem::path(invocation.logDir) / "consflow.sqlite") << "\n";

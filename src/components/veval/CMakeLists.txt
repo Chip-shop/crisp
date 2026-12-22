@@ -88,7 +88,6 @@ add_library(veval_lowering STATIC
     ${VEVAL_SRC}/lowering/environment/AssumptionDependencies.cpp
     ${VEVAL_SRC}/lowering/environment/CopyPortAssumptions.cpp
     ${VEVAL_SRC}/lowering/output/WriteLocalSpecs.cpp
-    ${VEVAL_SRC}/lowering/propagation/LandingEligibility.cpp
     ${VEVAL_SRC}/lowering/propagation/PropertyLowering.cpp
     ${VEVAL_SRC}/lowering/connectivity/SignalReachability.cpp
     ${VEVAL_SRC}/lowering/reports/ReachabilityReport.cpp

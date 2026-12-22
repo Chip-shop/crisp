@@ -5,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <memory>
 #include <openssl/evp.h>
 #include <sstream>
@@ -94,5 +95,8 @@ std::string Arguments::get(const std::string &s, const std::string &fallback) co
 }
 std::string Arguments::required(const std::string &s) const {
     auto value = get(s); if (value.empty()) throw std::runtime_error("required option " + s); return value;
+}
+void noteSingleThread(std::size_t requested) {
+    if (requested > 1) std::cerr << "veval is currently running in single-threaded mode\n";
 }
 } // namespace veval::verification

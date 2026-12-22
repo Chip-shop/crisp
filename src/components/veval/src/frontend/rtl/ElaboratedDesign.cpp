@@ -262,10 +262,6 @@ message_handlert& ElaboratedDesign::messageHandler() const {
     return *impl->messageHandler;
 }
 
-std::string ElaboratedDesign::top() const {
-    return id2string(impl->transitionSystem->main_symbol->name);
-}
-
 std::string ElaboratedDesign::topInstance() const {
     return id2string(impl->transitionSystem->main_symbol->name) + '.' +
            impl->topModule;

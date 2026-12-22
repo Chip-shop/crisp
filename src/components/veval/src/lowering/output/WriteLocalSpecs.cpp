@@ -1,5 +1,4 @@
 #include "WriteLocalSpecs.h"
-#include "lowering/propagation/LandingEligibility.h"
 #include "util/files/AtomicOutput.h"
 #include "util/ReadGeneratedSva.h"
 #include "frontend/sva/LocalVariableMonitor.h"
@@ -613,7 +612,7 @@ bool referencesChildInstance(const std::vector<const PropertyLanding*>& carried,
 
 // Admit only exact landings with a printable expression in the target scope.
 bool tier1(const PropertyLanding& transport) {
-    return admitLanding(transport, LandingUse::Exact) && transport.edge->productPortError.empty() &&
+    return transport.placed && isExact(transport) && transport.edge->productPortError.empty() &&
            transport.functionPrintError.empty() && transport.rebasePrintable &&
            transport.monitor.sourceProperty.is_not_nil() &&
            !namesOutsideInstance(transport) &&
@@ -1098,19 +1097,6 @@ void writeAggregateBreakdown(std::ostream& out,
 
 }  // namespace
 
-std::optional<std::string> renderProperty(const exprt& expression,
-                                          const namespacet& ns) {
-    return propertyText(expression, &ns);
-}
-std::optional<std::string> renderProperty(const exprt& expression,
-                                          const exprt& original,
-                                          const namespacet& ns) {
-    return propertyText(productExpression(expression, original), &ns);
-}
-std::string productClockPort(const InstanceEdge& edge, const std::string& overridePort) {
-    return overridePort.empty() ? clockPort(edge) : overridePort;
-}
-
 namespace {
 // A common source event net must reach through whole bindings; gated clocks are distinct.
 struct SampledClock {
@@ -1403,7 +1389,7 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
 
         const auto ports = declaredPorts(edge, ns);
         // Constant-only products need no design clock; use a wrapper clock when absent.
-        auto clock = productClockPort(edge, carried.empty() ? "" : options.clockPort);
+        auto clock = carried.empty() || options.clockPort.empty() ? clockPort(edge) : options.clockPort;
         if (!carried.empty() && !options.clockPort.empty()) {
             const auto port = std::find_if(ports.begin(), ports.end(),
                 [&](const Port& p) { return p.name == clock; });
@@ -1670,12 +1656,6 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
                                                             row->property)) {
                 out << "\n  // omitted environment assumption from: "
                     << row->property << "\n";
-                for (const auto& hop : row->flowEdges)
-                    if (hop.kind == "symeval" &&
-                        hop.record.compare(0, 6, "field:") == 0)
-                        stats.fieldOmissions.push_back({hop.record, row->instance,
-                            row->property, row->evidenceOrigin, path.string(),
-                            options.environmentProfile.name()});
                 continue;
             }
 
@@ -1708,13 +1688,6 @@ ModuleSpecStats writeModuleSpecs(const std::vector<PropertyLanding>& transports,
             if (std::any_of(row->flowEdges.begin(), row->flowEdges.end(),
                            [](const auto& edge) { return edge.kind == "combinational-definition"; }))
                 out << "  // Same-cycle ancestor definitions expanded before port substitution.\n";
-            if (!row->evidenceOrigin.empty() &&
-                std::any_of(row->flowEdges.begin(), row->flowEdges.end(),
-                            [](const PropertyLanding::FlowEdge& edge) {
-                                return edge.kind == "symeval" &&
-                                       edge.record.compare(0, 6, "field:") == 0;
-                            }))
-                out << "  // original-source-entry: " << row->evidenceOrigin << "\n";
             writeRouteComment(out, *row);
             if (assume) {
                 out << "  // arrival: "

@@ -11,7 +11,6 @@
 #include "lowering/environment/LocalEnvironment.h"
 #include "lowering/propagation/PropertyLowering.h"
 
-#include <cstddef>
 #include <functional>
 #include <map>
 #include <stdexcept>
@@ -39,7 +38,6 @@ struct LoweredDesign {
 struct LoweringConfig {
     // single-path, split or root (see singlePathPlacement).
     std::string placement = "single-path";
-    std::size_t threads = 1;
     // Skip attribution, which explains failures but does not change the result.
     bool blind = false;
     // Which transported assumptions products state.

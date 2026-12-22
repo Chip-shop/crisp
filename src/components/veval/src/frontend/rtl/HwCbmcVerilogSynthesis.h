@@ -30,11 +30,4 @@ transt verilog_synthesis(
   bool initial_zero,
   message_handlert &);
 
-bool verilog_synthesis(
-  exprt &,
-  const irep_idt &module_identifier,
-  verilog_standardt,
-  message_handlert &,
-  const namespacet &);
-
 #endif

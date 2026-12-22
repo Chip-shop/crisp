@@ -1,7 +1,6 @@
 #include "util/database/JsonEscape.h"
 #include "PropertyLowering.h"
 #include "util/MeasureGeneration.h"
-#include "util/process/ParallelFor.h"
 #include "lowering/Symbolic/PropertySubstitution.h"
 #include "lowering/environment/CopyPortAssumptions.h"
 
@@ -19,7 +18,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <functional>
 #include <optional>
 #include <numeric>
@@ -201,6 +199,27 @@ std::string toString(LoweringCoverage result) {
             return "blocked";
     }
     return "?";
+}
+
+// A partial landing still carries a sound weaker constraint; a blocked one carries nothing.
+static bool translated(const PropertyLanding& row) {
+    return row.result != LoweringCoverage::Blocked && row.certified && row.roundTrips;
+}
+
+bool isExact(const PropertyLanding& row) {
+    return translated(row) && row.result == LoweringCoverage::Full;
+}
+
+bool usableAsAssumption(const PropertyLanding& row) {
+    // A reset contract holds only initially, so it must never become an always-assumption.
+    return row.placed && translated(row) && !row.isResetContract && !row.abortDropped &&
+           !row.monitor.hasLocalVariables && (row.isAssumption || row.isAssumptionHere);
+}
+
+AssumeGrade assumeGrade(const PropertyLanding& row) {
+    if (row.abortDropped || row.monitor.hasLocalVariables || !translated(row))
+        return AssumeGrade::Refused;
+    return isExact(row) ? AssumeGrade::ClaimedSyntactic : AssumeGrade::SoundAsConstraint;
 }
 
 std::string toString(AssumeGrade grade) {
@@ -546,11 +565,11 @@ std::string blockingMember(const PortBinding& binding) {
     return {};
 }
 
+}  // namespace
+
 // Clock domains come from port bindings: trans() uses one global step.
 // Clock-port names are "clock" or begin with "clk"; unlike globalClockOrReset,
 // this convention includes domain-specific clocks and excludes reset names.
-}  // namespace
-
 std::map<std::string, std::string> clockNets(
     const std::vector<InstanceEdge>& edges,
     const std::map<irep_idt, irep_idt>& aliases) {
@@ -610,7 +629,6 @@ class OperandSymbols {
     };
     std::vector<CachedNames> cache;
     std::uint64_t hits = 0, visited = 0;
-    bool report;
     CachedNames& slot(const void* key) {
         auto hash = std::hash<const void*>{}(key);
         hash ^= hash >> 17;
@@ -619,14 +637,9 @@ class OperandSymbols {
         return cache[hash & (maxEntries - 1)];
     }
 public:
-    explicit OperandSymbols(bool report = true) : report(report) {}
-    std::uint64_t cacheHits() const { return hits; }
-    std::uint64_t visitedNodes() const { return visited; }
     ~OperandSymbols() {
-        if (report) {
-            profile::count("attribution.symbol-cache-hits", hits);
-            profile::count("attribution.symbol-nodes", visited);
-        }
+        profile::count("attribution.symbol-cache-hits", hits);
+        profile::count("attribution.symbol-nodes", visited);
     }
     std::vector<irep_idt> collect(const exprt& root) {
         if (cache.empty()) cache.resize(maxEntries);
@@ -738,9 +751,6 @@ void stableSortTransports(std::vector<PropertyLanding>& rows, std::size_t first,
 // Boolean and word assignments both use ID_equal; delayed targets use
 // ID_next_symbol. Collect all RHS dependencies, including enables and holds.
 // These are possible paths, not a proof of a fixed-cycle value relation.
-}  // namespace
-
-namespace {
 template <typename Emit>
 void equalityDrives(const exprt& expr, bool delayed, OperandSymbols& symbols, Emit emit) {
     if (expr.id() != ID_equal || expr.operands().size() != 2) return;
@@ -799,7 +809,7 @@ std::uint64_t normalizeDrives(ForwardDrives& forward) {
     return edges;
 }
 
-ForwardDrives forwardDrives(const exprt& relation, bool delayed, std::size_t) {
+ForwardDrives forwardDrives(const exprt& relation, bool delayed) {
     profile::Phase timer(delayed ? "attribution.delayed-drives"
                                 : "attribution.combinational-drives");
     ForwardDrives forward;
@@ -811,24 +821,6 @@ ForwardDrives forwardDrives(const exprt& relation, bool delayed, std::size_t) {
     return forward;
 }
 } // namespace
-
-DelayedDrives delayedDrives(const transition_systemt& system) {
-    DelayedDrives drives;
-    forEachDrive(system.trans_expr.trans(), true,
-                 [&](const irep_idt& target, const irep_idt& source) {
-        drives[target].insert(source);
-    });
-    return drives;
-}
-
-DelayedDrives combinationalDrives(const transition_systemt& system) {
-    DelayedDrives drives;
-    forEachDrive(system.trans_expr.invar(), false,
-                 [&](const irep_idt& target, const irep_idt& source) {
-        drives[target].insert(source);
-    });
-    return drives;
-}
 
 namespace {
 
@@ -1273,7 +1265,7 @@ struct PreparedEdge {
 PreparedEdge prepareEdge(const InstanceEdge& edge,
                          const std::map<irep_idt, irep_idt>& aliases,
                          const BlackboxSet& blackboxes,
-                         const Complements& complements = Complements{}) {
+                         const Complements& complements) {
     profile::Measure preparation("transport.edge-index-build");
     auto indexes = invert(edge, aliases, complements);
     return {std::move(indexes[0]), std::move(indexes[1]),
@@ -1683,7 +1675,7 @@ static PropertyLanding transportDownPrepared(MonitorReadCache& readCache,
                         const std::shared_ptr<const InstanceEdge>& ownedEdge,
                         const std::map<irep_idt, irep_idt>& aliases,
                         const Attribution& attribution,
-                        const AliasClasses& classes, ReachCache* cache,
+                        const AliasClasses& classIndex, ReachCache& reachCache,
                         const PreparedEdge& prepared) {
     const auto& monitor = readCache.monitor;
     const auto& edge = *ownedEdge;
@@ -1695,14 +1687,6 @@ static PropertyLanding transportDownPrepared(MonitorReadCache& readCache,
     transport.instance = edge.instance;
     transport.module = edge.module;
     transport.edge = ownedEdge;
-
-    // Standalone calls may omit the shared alias index and reach cache.
-    AliasClasses local;
-    if (classes.empty() && !aliases.empty()) local = aliasClasses(aliases);
-    const AliasClasses& classIndex = classes.empty() ? local : classes;
-
-    ReachCache privateCache;
-    ReachCache& reachCache = cache ? *cache : privateCache;
 
     const auto index = indexEdge(monitor, prepared);
 
@@ -1750,20 +1734,6 @@ static PropertyLanding transportDownPrepared(MonitorReadCache& readCache,
     }
 
     return transport;
-}
-
-PropertyLanding transportDown(const sva::Monitor& monitor,
-                        const InstanceEdge& edge,
-                        const std::map<irep_idt, irep_idt>& aliases,
-                        const Attribution& attribution,
-                        const AliasClasses& classes, ReachCache* cache,
-                        const BlackboxSet& blackboxes) {
-    // Standalone callers always prepare the exact current arguments. Nothing
-    // is cached by instance name or shared across independent calls/designs.
-    const auto prepared = prepareEdge(edge, aliases, blackboxes);
-    MonitorReadCache readCache(monitor);
-    return transportDownPrepared(readCache, std::make_shared<const InstanceEdge>(edge), aliases, attribution,
-                                 classes, cache, prepared);
 }
 
 
@@ -1843,33 +1813,6 @@ void warnAuthoredAssumesOverDriven(
         out << "warning: " << driven.size() << " authored assumption landing"
             << (driven.size() == 1 ? "" : "s")
             << " over nets the design drives.\n";
-}
-
-sva::Monitor rerootToChild(const PropertyLanding& transport,
-                                 const std::string& childTop) {
-    // `top.u_c1.' -> `<childTop>.'
-    const auto instancePrefix = transport.instance + '.';
-
-    std::map<irep_idt, exprt> substitution;
-
-    for (const auto& symbol : transport.monitor.atomSymbols()) {
-        auto shown = display(symbol.get_identifier());
-        if (shown.compare(0, instancePrefix.size(), instancePrefix) != 0)
-            continue;
-
-        auto member = shown.substr(instancePrefix.size());
-
-        // childTop is already a full identifier -- ElaboratedDesign::top()
-        // gives the frontend's own namespacing -- so append the member to it
-        // directly. Re-adding the language prefix would produce
-        // `Verilog::$root.Verilog::child.v_o' and refer to nothing.
-        auto renamed = childTop + '.' + member;
-
-        substitution.emplace(symbol.get_identifier(),
-                             symbol_exprt{renamed, symbol.type()});
-    }
-
-    return symbolic::substituteAtoms(transport.monitor, substitution);
 }
 
 SequentialReach sequentialReach(const irep_idt& key,
@@ -1961,19 +1904,17 @@ SequentialReach sequentialReach(const irep_idt& key,
 
 Attribution attributionInputs(const transition_systemt& system,
                               const std::vector<InstanceEdge>& edges,
-                              const std::map<irep_idt, irep_idt>& aliases,
-                              std::size_t workers) {
+                              const std::map<irep_idt, irep_idt>& aliases) {
     Attribution attribution;
-    attribution.delayed = forwardDrives(system.trans_expr.trans(), true, workers);
-    attribution.combinational = forwardDrives(system.trans_expr.invar(), false, workers);
+    attribution.delayed = forwardDrives(system.trans_expr.trans(), true);
+    attribution.combinational = forwardDrives(system.trans_expr.invar(), false);
     attribution.clocks = clockNets(edges, aliases);
     return attribution;
 }
 
 // Classify module bodies without entering child implementations during lowering.
 BlackboxSet blackboxInstances(const transition_systemt& system,
-                              const std::vector<InstanceEdge>& edges,
-                              std::size_t threads) {
+                              const std::vector<InstanceEdge>& edges) {
     std::set<std::string, std::less<>> instances;
     for (const auto& edge : edges) instances.insert(edge.instance);
     std::set<std::string> hasBody;
@@ -2017,22 +1958,19 @@ BlackboxSet blackboxInstances(const transition_systemt& system,
                 pending.push_back(&*it);
         } else roots.push_back(expr);
     }
-    const auto workers = util::workerCount(roots.size(), threads);
-    std::vector<std::set<const std::string*>> discovered(workers);
     profile::count("blackbox.constraints", roots.size());
-    profile::count("blackbox.workers", workers);
-    util::parallelFor(roots.size(), threads, [&](std::size_t index, std::size_t worker) {
-        auto& known = discovered[worker];
+    profile::count("blackbox.workers", !roots.empty());
+    for (const auto* root : roots) {
         const std::string* enclosing = nullptr;
         std::string firstName;
         bool multipleNames = false, settled = false;
-        visitOperandDagUntil(*roots[index], [&](const exprt& e) {
+        visitOperandDagUntil(*root, [&](const exprt& e) {
             if (e.id() != ID_symbol && e.id() != ID_next_symbol) return false;
             const auto name = display(e.get(ID_identifier));
             const auto* scope = owner(name, true);
             // Different owners meet at an ancestor already counted above.
             // More names cannot move that common scope down into a new body.
-            if (!scope || hasBody.count(*scope) || known.count(scope) ||
+            if (!scope || hasBody.count(*scope) ||
                 (enclosing && scope != enclosing)) {
                 settled = true;
                 return true;
@@ -2043,10 +1981,8 @@ BlackboxSet blackboxInstances(const transition_systemt& system,
             } else multipleNames |= name != firstName;
             return false;
         });
-        if (!settled && multipleNames) known.insert(enclosing);
-    });
-    for (const auto& found : discovered)
-        for (const auto* instance : found) hasBody.insert(*instance);
+        if (!settled && multipleNames) hasBody.insert(*enclosing);
+    }
 
     BlackboxSet blackboxes;
     for (const auto& instance : instances)
@@ -2117,7 +2053,7 @@ std::vector<PropertyLanding> lowerProperties(
     const std::vector<InstanceEdge>& edges,
     const std::map<irep_idt, irep_idt>& aliases,
     const Attribution& attribution, const BlackboxSet& blackboxes,
-    std::vector<StoppedAbove>* stopped, std::size_t threads,
+    std::vector<StoppedAbove>* stopped,
     const symbolic::CombinationalDefinitions* definitions) {
     profile::Phase callPhase("transport.call");
     profile::count("transport.monitors", set.monitors.size());
@@ -2128,21 +2064,15 @@ std::vector<PropertyLanding> lowerProperties(
     // Complement definitions across the whole design, read once.
     const auto complements = collectComplements(edges);
 
-    const auto workers = util::workerCount(set.monitors.size(), threads);
-    profile::count("transport.workers", workers);
-    const bool measuring = profile::enabled();
-    std::vector<profile::Metrics> workerMetrics(workers);
+    profile::count("transport.workers", !set.monitors.empty());
     std::vector<std::optional<PreparedEdge>> prepared(edges.size());
     std::vector<std::shared_ptr<const InstanceEdge>> sharedEdges(edges.size());
     if (!set.monitors.empty()) {
         profile::Phase indexing("transport.edge-index");
-        std::vector<profile::Metrics> metrics(util::workerCount(edges.size(), threads));
-        util::parallelFor(edges.size(), threads, [&](std::size_t i, std::size_t worker) {
-            profile::CollectWorkerMetrics capture(measuring ? &metrics[worker] : nullptr);
+        for (std::size_t i = 0; i < edges.size(); ++i) {
             sharedEdges[i] = std::make_shared<const InstanceEdge>(edges[i]);
             prepared[i].emplace(prepareEdge(edges[i], aliases, blackboxes, complements));
-        });
-        profile::merge(metrics);
+        }
     }
 
     struct LoweredSource {
@@ -2151,14 +2081,12 @@ std::vector<PropertyLanding> lowerProperties(
         profile::Clock::duration dedupElapsed{};
         std::map<std::pair<std::string, std::string>, std::vector<std::string>> disagreements;
     };
-    // Each worker keeps its own reach cache across properties. The design,
-    // edge indexes and source monitors are immutable throughout the pool.
-    std::vector<ReachCache> caches(workers);
-    std::vector<LoweredSource> sources(set.monitors.size());
-    auto lowerOne = [&](std::size_t source, std::size_t worker) {
-        profile::CollectWorkerMetrics capture(measuring ? &workerMetrics[worker] : nullptr);
+    // Shared by all properties; the design and edge indexes do not change here.
+    ReachCache reachCache;
+    std::vector<LoweredSource> sources;
+    sources.reserve(set.monitors.size());
+    for (const auto& monitor : set.monitors) {
         profile::Measure sourceWork("transport.source-work");
-        auto& reachCache = caches[worker];
         std::vector<PropertyLanding> result;
         // Every source is tried at every edge on its first frontier. Reserve
         // those retained rows once, instead of copying the accumulated records
@@ -2220,8 +2148,6 @@ std::vector<PropertyLanding> lowerProperties(
         };
 
         {
-            const auto& monitor = set.monitors[source];
-            profile::Phase sourcePhase("transport.source", monitor.property);
             const auto first = result.size();
             // The first frontier visits every edge. A refused row never enters
             // the frontier, so its slot can be replaced if a later route lands.
@@ -2268,7 +2194,7 @@ std::vector<PropertyLanding> lowerProperties(
                     const auto position = static_cast<std::size_t>(&edge - edges.data());
                     auto transport =
                         transportDownPrepared(readCache, sharedEdges[position], aliases, attribution,
-                                              classes, &reachCache, *prepared[position]);
+                                              classes, reachCache, *prepared[position]);
                     if (definitions && transport.result != LoweringCoverage::Full) {
                         const auto& inverse = prepared[position]->inverse;
                         const auto& direct = prepared[position]->direct;
@@ -2286,7 +2212,7 @@ std::vector<PropertyLanding> lowerProperties(
                             auto rewritten = symbolic::substituteAtoms(here.monitor, expanded);
                             MonitorReadCache expandedReads(rewritten);
                             auto candidate = transportDownPrepared(expandedReads, sharedEdges[position], aliases,
-                                attribution, classes, &reachCache, *prepared[position]);
+                                attribution, classes, reachCache, *prepared[position]);
                             if (candidate.result == LoweringCoverage::Full && candidate.roundTrips) {
                                 candidate.source = here.monitor;
                                 candidate.expandedDefinitions =
@@ -2351,7 +2277,6 @@ std::vector<PropertyLanding> lowerProperties(
                     } else if (transport.result != LoweringCoverage::Blocked) {
                         result[rowAt[position]] = std::move(transport);
                     }
-                    sourcePhase.progress();
                 }
             }
             // Every route index belongs to this frontier. None is live now.
@@ -2365,11 +2290,9 @@ std::vector<PropertyLanding> lowerProperties(
             deduplicate(first);
         }
 
-        sources[source] = {std::move(result), rowsBeforeDedup, collapsed, disagreed,
-                           dedupElapsed, std::move(disagreements)};
-    };
-    util::parallelFor(set.monitors.size(), threads, lowerOne);
-    profile::merge(workerMetrics);
+        sources.push_back({std::move(result), rowsBeforeDedup, collapsed, disagreed,
+                           dedupElapsed, std::move(disagreements)});
+    }
 
     std::vector<PropertyLanding> result;
     std::size_t count = 0, rowsBeforeDedup = 0, collapsed = 0, disagreed = 0;
