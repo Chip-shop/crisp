@@ -724,26 +724,25 @@ public:
 // temporary array, and in-place comparison sorting moves them repeatedly.
 // The original index is the tie-breaker, preserving stable-sort semantics.
 template <typename Less>
-void stableSortTransports(std::vector<PropertyLanding>& rows, std::size_t first,
-                          Less less) {
-    std::vector<std::size_t> order(rows.size() - first);
+void stableSortTransports(std::vector<PropertyLanding>& rows, Less less) {
+    std::vector<std::size_t> order(rows.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        if (less(rows[first + a], rows[first + b])) return true;
-        if (less(rows[first + b], rows[first + a])) return false;
+        if (less(rows[a], rows[b])) return true;
+        if (less(rows[b], rows[a])) return false;
         return a < b;
     });
     for (std::size_t i = 0; i < order.size(); ++i) {
         if (order[i] == i) continue;
-        auto saved = std::move(rows[first + i]);
+        auto saved = std::move(rows[i]);
         auto at = i;
         while (order[at] != i) {
             const auto from = order[at];
-            rows[first + at] = std::move(rows[first + from]);
+            rows[at] = std::move(rows[from]);
             order[at] = at;
             at = from;
         }
-        rows[first + at] = std::move(saved);
+        rows[at] = std::move(saved);
         order[at] = at;
     }
 }
@@ -2048,6 +2047,246 @@ void placeSinglePath(std::vector<PropertyLanding>& rows, std::vector<StoppedAbov
                   << "(the property stays at the parent; see stopped_above in transport.json)\n";
 }
 
+namespace {
+
+// Rows of the search: how many there were, and what deduplication did with them.
+struct RouteTally {
+    std::size_t before = 0, collapsed = 0, disagreed = 0;
+    profile::Clock::duration dedupElapsed{};
+};
+
+// Keep one row for each instance: any arrival beats a refusal, then the
+// shallowest route wins, then the first one found.
+void deduplicateRoutes(std::vector<PropertyLanding>& rows, RouteTally& tally) {
+    const auto began = profile::Clock::now();
+    tally.before += rows.size();
+    std::set<std::string> arrived;
+    for (const auto& row : rows)
+        if (row.result != LoweringCoverage::Blocked)
+            arrived.insert(row.property + '\0' + row.instance);
+    rows.erase(
+        std::remove_if(rows.begin(), rows.end(), [&](const PropertyLanding& row) {
+            return row.result == LoweringCoverage::Blocked &&
+                   arrived.count(row.property + '\0' + row.instance) != 0;
+        }),
+        rows.end());
+
+    stableSortTransports(rows, [](const PropertyLanding& a, const PropertyLanding& b) {
+        if (a.property != b.property) return a.property < b.property;
+        if (a.instance != b.instance) return a.instance < b.instance;
+        return a.routeDepth < b.routeDepth;
+    });
+    std::map<std::string, LoweringCoverage> kept;
+    rows.erase(
+        std::remove_if(rows.begin(), rows.end(), [&](const PropertyLanding& row) {
+            const auto [known, first] =
+                kept.emplace(row.property + '\0' + row.instance, row.result);
+            if (first) return false;
+            tally.collapsed++;
+            if (known->second != row.result) {
+                tally.disagreed++;
+                std::cerr << "two routes disagree: " << row.property << " at "
+                          << row.instance << " is " << toString(known->second)
+                          << " and " << toString(row.result) << "\n";
+            }
+            return true;
+        }),
+        rows.end());
+    tally.dedupElapsed += profile::Clock::now() - began;
+}
+
+// Pushes one property at a time down every instance edge it can cross. The
+// edge indexes and the reach cache are shared by all properties.
+class RouteSearch {
+public:
+    RouteSearch(const std::vector<InstanceEdge>& edges,
+                const std::map<irep_idt, irep_idt>& aliases,
+                const Attribution& attribution, const BlackboxSet& blackboxes,
+                const symbolic::CombinationalDefinitions* definitions)
+        : edges(edges), aliases(aliases), attribution(attribution),
+          definitions(definitions), classes(aliasClasses(aliases)) {
+        // Complement definitions across the whole design, read once.
+        const auto complements = collectComplements(edges);
+        profile::Phase indexing("transport.edge-index");
+        crossings.reserve(edges.size());
+        for (const auto& edge : edges)
+            crossings.push_back({std::make_shared<const InstanceEdge>(edge),
+                                 prepareEdge(edge, aliases, blackboxes, complements)});
+    }
+
+    std::vector<PropertyLanding> lower(const sva::Monitor& source, RouteTally& tally);
+
+private:
+    struct Crossing {
+        std::shared_ptr<const InstanceEdge> edge;
+        PreparedEdge prepared;
+    };
+
+    // The property as it arrived at an instance, from where it can go deeper.
+    struct Arrival {
+        sva::Monitor monitor;
+        std::string instance;  // empty at the top
+        std::size_t depth = 0;
+        // Rows this arrival came through, top first. The round trip of
+        // anything pushed from here undoes every one of them.
+        std::vector<std::size_t> route;
+    };
+
+    PropertyLanding cross(MonitorReadCache& reads, const Crossing& crossing) {
+        return transportDownPrepared(reads, crossing.edge, aliases, attribution,
+                                     classes, reachCache, crossing.prepared);
+    }
+
+    // Replace parent signals that do not cross the edge by their combinational
+    // definitions, and return the landing when that carries the whole property.
+    std::optional<PropertyLanding> crossExpanded(const sva::Monitor& parent,
+                                                 const MonitorReadCache& reads,
+                                                 const Crossing& crossing,
+                                                 const std::string& property);
+
+    const std::vector<InstanceEdge>& edges;
+    const std::map<irep_idt, irep_idt>& aliases;
+    const Attribution& attribution;
+    const symbolic::CombinationalDefinitions* definitions;
+    // Inverted once: the search walks forward and the map is keyed the other way.
+    const AliasClasses classes;
+    std::vector<Crossing> crossings;  // parallel to `edges'
+    ReachCache reachCache;
+};
+
+std::optional<PropertyLanding> RouteSearch::crossExpanded(
+    const sva::Monitor& parent, const MonitorReadCache& reads,
+    const Crossing& crossing, const std::string& property) {
+    const auto& edge = *crossing.edge;
+    const auto& inverse = crossing.prepared.inverse;
+    const auto& direct = crossing.prepared.direct;
+    const auto available = [&](const symbol_exprt& symbol) {
+        const auto id = symbol.get_identifier();
+        const auto alias = aliases.find(id);
+        const auto key = alias == aliases.end() ? id : alias->second;
+        const auto shown = display(id), prefix = edge.instance + '.';
+        return shown.compare(0, prefix.size(), prefix) == 0 ||
+               direct.whole.count(id) || direct.slices.count(id) ||
+               inverse.whole.count(key) || inverse.slices.count(key);
+    };
+    auto expanded = definitions->expand(reads.observations, edge.instance, available);
+    if (expanded.empty()) return {};
+
+    const auto rewritten = symbolic::substituteAtoms(parent, expanded);
+    MonitorReadCache expandedReads(rewritten);
+    auto landing = cross(expandedReads, crossing);
+    if (landing.result != LoweringCoverage::Full || !landing.roundTrips) return {};
+    landing.source = parent;
+    landing.expandedDefinitions =
+        std::make_shared<const std::map<irep_idt, exprt>>(std::move(expanded));
+    for (const auto& [id, value] : *landing.expandedDefinitions) {
+        std::ostringstream equation;
+        equation << display(id) << " = " << format(value);
+        landing.flowEdges.push_back({"combinational-definition", equation.str(), edge.parentInstance});
+    }
+    landing.evidenceOrigin = property;
+    landing.roundTrips = roundTripsToTop(parent, {&landing});
+    landing.roundTripsOneHop = landing.roundTrips;
+    if (!landing.roundTrips) return {};
+    return landing;
+}
+
+std::vector<PropertyLanding> RouteSearch::lower(const sva::Monitor& source,
+                                                RouteTally& tally) {
+    profile::Measure sourceWork("transport.source-work");
+    // The first frontier tries every edge, so there is at least one row for
+    // each. A refused row never enters the frontier: a later arrival at the
+    // same instance takes its slot, and otherwise the shallow first refusal
+    // stays. Reserving the slots once avoids copying rows as the vector grows.
+    std::vector<PropertyLanding> rows;
+    rows.reserve(edges.size());
+    std::vector<std::optional<std::size_t>> rowAt(edges.size());
+    std::vector<std::size_t> refused(edges.size(), 0);
+    std::size_t attempts = 0;
+
+    std::vector<Arrival> frontier{{source, std::string{}, 0, {}}};
+    std::set<std::string> visited;
+    while (!frontier.empty()) {
+        profile::count("transport.frontier-pops");
+        const auto here = std::move(frontier.back());
+        frontier.pop_back();
+        MonitorReadCache reads(here.monitor);
+
+        for (std::size_t position = 0; position < edges.size(); ++position) {
+            const auto& edge = edges[position];
+            // At the top every edge is below us; deeper, an edge elsewhere in
+            // the hierarchy cannot be reached and must not count as a refusal.
+            if (!here.instance.empty()) {
+                const auto prefix = here.instance + '.';
+                if (edge.instance.compare(0, prefix.size(), prefix) != 0) continue;
+            }
+            if (visited.count(edge.instance)) continue;
+
+            profile::count("transport.down-calls");
+            auto landing = cross(reads, crossings[position]);
+            if (definitions && landing.result != LoweringCoverage::Full)
+                if (auto expanded = crossExpanded(here.monitor, reads, crossings[position],
+                                                  source.property))
+                    landing = std::move(*expanded);
+            ++attempts;
+
+            // Hierarchy depth, not search steps: with aliases followed, one
+            // step can reach a grandchild.
+            landing.depth = edge.depth;
+            landing.routeDepth = here.depth;
+
+            // Below the first edge the round trip is checked against the
+            // original through the whole route, not only the parent's version.
+            if (landing.certified && !here.route.empty()) {
+                std::vector<const PropertyLanding*> hops{&landing};
+                for (auto it = here.route.rbegin(); it != here.route.rend(); ++it)
+                    hops.push_back(&rows[*it]);
+                landing.roundTrips = roundTripsToTop(source, hops);
+                const auto& previous = rows[here.route.back()];
+                if (!previous.flowEdges.empty()) {
+                    landing.flowEdges.insert(landing.flowEdges.begin(),
+                        previous.flowEdges.begin(), previous.flowEdges.end());
+                    landing.evidenceOrigin = source.property;
+                }
+            }
+
+            const bool arrived = landing.result != LoweringCoverage::Blocked;
+            auto& row = rowAt[position];
+            if (arrived) {
+                visited.insert(edge.instance);
+                // A partial landing is already about only some of the bits. A
+                // slice of a slice would compound an untracked approximation.
+                if (landing.result == LoweringCoverage::Full) {
+                    auto route = here.route;
+                    route.push_back(row.value_or(rows.size()));
+                    frontier.push_back(
+                        {landing.monitor, edge.instance, landing.depth, std::move(route)});
+                }
+            } else {
+                ++refused[position];
+            }
+
+            if (!row) {
+                row = rows.size();
+                rows.push_back(std::move(landing));
+            } else if (arrived) {
+                rows[*row] = std::move(landing);
+            }
+        }
+    }
+
+    // Count the refusals that never got a row of their own. Those replaced by
+    // an arrival are not duplicates.
+    tally.before += attempts - rows.size();
+    for (std::size_t i = 0; i < rowAt.size(); ++i)
+        if (refused[i] > 1 && rows[*rowAt[i]].result == LoweringCoverage::Blocked)
+            tally.collapsed += refused[i] - 1;
+    deduplicateRoutes(rows, tally);
+    return rows;
+}
+
+}  // namespace
+
 std::vector<PropertyLanding> lowerProperties(
     const sva::MonitorSet& set,
     const std::vector<InstanceEdge>& edges,
@@ -2058,272 +2297,39 @@ std::vector<PropertyLanding> lowerProperties(
     profile::Phase callPhase("transport.call");
     profile::count("transport.monitors", set.monitors.size());
     profile::count("transport.edges", edges.size());
-    // Inverted once for the whole run, not once per edge: the search walks
-    // forward and the map is keyed the other way.
-    const auto classes = aliasClasses(aliases);
-    // Complement definitions across the whole design, read once.
-    const auto complements = collectComplements(edges);
-
     profile::count("transport.workers", !set.monitors.empty());
-    std::vector<std::optional<PreparedEdge>> prepared(edges.size());
-    std::vector<std::shared_ptr<const InstanceEdge>> sharedEdges(edges.size());
+
+    RouteTally tally;
+    std::vector<std::vector<PropertyLanding>> lowered;
     if (!set.monitors.empty()) {
-        profile::Phase indexing("transport.edge-index");
-        for (std::size_t i = 0; i < edges.size(); ++i) {
-            sharedEdges[i] = std::make_shared<const InstanceEdge>(edges[i]);
-            prepared[i].emplace(prepareEdge(edges[i], aliases, blackboxes, complements));
-        }
-    }
-
-    struct LoweredSource {
-        std::vector<PropertyLanding> rows;
-        std::size_t before = 0, collapsed = 0, disagreed = 0;
-        profile::Clock::duration dedupElapsed{};
-        std::map<std::pair<std::string, std::string>, std::vector<std::string>> disagreements;
-    };
-    // Shared by all properties; the design and edge indexes do not change here.
-    ReachCache reachCache;
-    std::vector<LoweredSource> sources;
-    sources.reserve(set.monitors.size());
-    for (const auto& monitor : set.monitors) {
-        profile::Measure sourceWork("transport.source-work");
-        std::vector<PropertyLanding> result;
-        // Every source is tried at every edge on its first frontier. Reserve
-        // those retained rows once, instead of copying the accumulated records
-        // during geometric growth. Extra temporary routes can still grow it.
-        result.reserve(edges.size());
-        std::size_t rowsBeforeDedup = 0, collapsed = 0, disagreed = 0;
-        profile::Clock::duration dedupElapsed{};
-        std::map<std::pair<std::string, std::string>, std::vector<std::string>> disagreements;
-
-        auto deduplicate = [&](std::size_t first) {
-            const auto began = profile::Clock::now();
-            rowsBeforeDedup += result.size() - first;
-            // Only the completed property's suffix is touched. Earlier rows are
-            // still the final records of their properties, not temporary routes.
-            std::set<std::string> arrived;
-            for (auto it = result.begin() + first; it != result.end(); ++it)
-                if (it->result != LoweringCoverage::Blocked)
-                    arrived.insert(it->property + '\0' + it->instance);
-            result.erase(
-                std::remove_if(result.begin() + first, result.end(),
-                               [&](const PropertyLanding& transport) {
-                                   return transport.result == LoweringCoverage::Blocked &&
-                                          arrived.count(transport.property + '\0' + transport.instance) != 0;
-                               }),
-                result.end());
-
-            // Preserve the old stable order: the shallowest route wins, and
-            // equal-depth ties retain their traversal order.
-            stableSortTransports(result, first,
-                             [](const PropertyLanding& a, const PropertyLanding& b) {
-                                 if (a.property != b.property) return a.property < b.property;
-                                 if (a.instance != b.instance) return a.instance < b.instance;
-                                 return a.routeDepth < b.routeDepth;
-                             });
-            std::map<std::string, LoweringCoverage> verdict;
-            result.erase(
-                std::remove_if(result.begin() + first, result.end(),
-                               [&](const PropertyLanding& transport) {
-                                   auto key = transport.property + '\0' + transport.instance;
-                                   auto known = verdict.find(key);
-                                   if (known == verdict.end()) {
-                                       verdict.emplace(key, transport.result);
-                                       return false;
-                                   }
-                                   collapsed++;
-                                   if (known->second != transport.result) {
-                                       disagreed++;
-                                       std::ostringstream message;
-                                       message << "two routes disagree: " << transport.property
-                                               << " at " << transport.instance << " is "
-                                               << toString(known->second) << " and "
-                                               << toString(transport.result) << "\n";
-                                       disagreements[{transport.property, transport.instance}].push_back(message.str());
-                                   }
-                                   return true;
-                               }),
-                result.end());
-            dedupElapsed += profile::Clock::now() - began;
-        };
-
-        {
-            const auto first = result.size();
-            // The first frontier visits every edge. A refused row never enters
-            // the frontier, so its slot can be replaced if a later route lands.
-            // Keep that one slot instead of retaining every refused attempt until
-            // deduplication. The shallow first refusal is the original tie winner.
-            std::vector<std::size_t> rowAt(edges.size(), result.max_size());
-            std::vector<std::size_t> refused(edges.size(), 0);
-            std::size_t attempts = 0;
-            // What has arrived somewhere and can be pushed further. Each entry is
-            // a monitor named in some instance's scope, plus that instance.
-            struct Arrival {
-                sva::Monitor monitor;
-                std::string instance;  // empty at the top
-                std::size_t depth = 0;
-                // The rows this arrival came through, top first, as indices into
-                // `result': the round trip of anything pushed from here undoes
-                // every one of them.
-                std::vector<std::size_t> route;
-            };
-
-            std::vector<Arrival> frontier{{monitor, std::string{}, 0, {}}};
-            std::set<std::string> visited;
-
-            while (!frontier.empty()) {
-                profile::count("transport.frontier-pops");
-                auto here = std::move(frontier.back());
-                frontier.pop_back();
-                MonitorReadCache readCache(here.monitor);
-
-                for (const auto& edge : edges) {
-                    // Only edges below where we are. At the top that is all of
-                    // them; deeper, an edge elsewhere in the hierarchy cannot be
-                    // reached from here and trying it would report a blocked
-                    // transport that was never on the table.
-                    if (!here.instance.empty()) {
-                        const auto prefix = here.instance + '.';
-                        if (edge.instance.compare(0, prefix.size(), prefix) != 0)
-                            continue;
-                    }
-
-                    if (visited.count(edge.instance)) continue;
-
-                    profile::count("transport.down-calls");
-                    const auto position = static_cast<std::size_t>(&edge - edges.data());
-                    auto transport =
-                        transportDownPrepared(readCache, sharedEdges[position], aliases, attribution,
-                                              classes, reachCache, *prepared[position]);
-                    if (definitions && transport.result != LoweringCoverage::Full) {
-                        const auto& inverse = prepared[position]->inverse;
-                        const auto& direct = prepared[position]->direct;
-                        auto available = [&](const symbol_exprt& symbol) {
-                            const auto id = symbol.get_identifier();
-                            const auto alias = aliases.find(id);
-                            const auto key = alias == aliases.end() ? id : alias->second;
-                            const auto shown = display(id), prefix = edge.instance + '.';
-                            return shown.compare(0, prefix.size(), prefix) == 0 ||
-                                direct.whole.count(id) || direct.slices.count(id) ||
-                                inverse.whole.count(key) || inverse.slices.count(key);
-                        };
-                        auto expanded = definitions->expand(readCache.observations, edge.instance, available);
-                        if (!expanded.empty()) {
-                            auto rewritten = symbolic::substituteAtoms(here.monitor, expanded);
-                            MonitorReadCache expandedReads(rewritten);
-                            auto candidate = transportDownPrepared(expandedReads, sharedEdges[position], aliases,
-                                attribution, classes, reachCache, *prepared[position]);
-                            if (candidate.result == LoweringCoverage::Full && candidate.roundTrips) {
-                                candidate.source = here.monitor;
-                                candidate.expandedDefinitions =
-                                    std::make_shared<const std::map<irep_idt, exprt>>(std::move(expanded));
-                                for (const auto& [id, value] : *candidate.expandedDefinitions) {
-                                    std::ostringstream equation;
-                                    equation << display(id) << " = " << format(value);
-                                    candidate.flowEdges.push_back({"combinational-definition", equation.str(), edge.parentInstance});
-                                }
-                                candidate.evidenceOrigin = monitor.property;
-                                candidate.roundTrips = roundTripsToTop(here.monitor, {&candidate});
-                                candidate.roundTripsOneHop = candidate.roundTrips;
-                                if (candidate.roundTrips) transport = std::move(candidate);
-                            }
-                        }
-                    }
-                    ++attempts;
-
-                    // How deep in the HIERARCHY, not how many search steps: with
-                    // aliases followed, a property about a chip output can reach
-                    // a grandchild in one step, and "one step" is not the number
-                    // a reader wants.
-                    transport.depth = edge.depth;
-                    transport.routeDepth = here.depth;
-
-                    // Below the first edge the round trip is checked against the
-                    // original, through every edge of the route, not against the
-                    // parent's version alone.
-                    if (transport.certified && !here.route.empty()) {
-                        std::vector<const PropertyLanding*> hops{&transport};
-                        for (auto it = here.route.rbegin(); it != here.route.rend(); ++it)
-                            hops.push_back(&result[*it]);
-                        transport.roundTrips = roundTripsToTop(monitor, hops);
-                        const auto& previous = result[here.route.back()];
-                        if (!previous.flowEdges.empty()) {
-                            transport.flowEdges.insert(transport.flowEdges.begin(),
-                                previous.flowEdges.begin(), previous.flowEdges.end());
-                            transport.evidenceOrigin = monitor.property;
-                        }
-                    }
-
-                    if (transport.result != LoweringCoverage::Blocked) {
-                        visited.insert(edge.instance);
-                        // Partial transports are not pushed further: the monitor
-                        // is already about only some of the bits, and taking a
-                        // slice of a slice compounds an approximation this code
-                        // does not track.
-                        if (transport.result == LoweringCoverage::Full) {
-                            auto route = here.route;
-                            route.push_back(rowAt[position] == result.max_size()
-                                                ? result.size() : rowAt[position]);
-                            frontier.push_back(
-                                {transport.monitor, edge.instance, transport.depth, std::move(route)});
-                        }
-                    } else {
-                        ++refused[position];
-                    }
-
-                    if (rowAt[position] == result.max_size()) {
-                        rowAt[position] = result.size();
-                        result.push_back(std::move(transport));
-                    } else if (transport.result != LoweringCoverage::Blocked) {
-                        result[rowAt[position]] = std::move(transport);
-                    }
-                }
-            }
-            // Every route index belongs to this frontier. None is live now.
-            // Preserve the old raw attempt and duplicate diagnostics. Refusals
-            // removed in favor of an arrival were not counted as duplicates.
-            rowsBeforeDedup += attempts - (result.size() - first);
-            for (std::size_t i = 0; i < rowAt.size(); ++i)
-                if (refused[i] > 1 &&
-                    result[rowAt[i]].result == LoweringCoverage::Blocked)
-                    collapsed += refused[i] - 1;
-            deduplicate(first);
-        }
-
-        sources.push_back({std::move(result), rowsBeforeDedup, collapsed, disagreed,
-                           dedupElapsed, std::move(disagreements)});
+        RouteSearch search(edges, aliases, attribution, blackboxes, definitions);
+        lowered.reserve(set.monitors.size());
+        for (const auto& monitor : set.monitors)
+            lowered.push_back(search.lower(monitor, tally));
     }
 
     std::vector<PropertyLanding> result;
-    std::size_t count = 0, rowsBeforeDedup = 0, collapsed = 0, disagreed = 0;
-    profile::Clock::duration dedupElapsed{};
-    for (const auto& source : sources) count += source.rows.size();
+    std::size_t count = 0;
+    for (const auto& rows : lowered) count += rows.size();
     result.reserve(count);
-    for (auto& source : sources) {
-        rowsBeforeDedup += source.before;
-        collapsed += source.collapsed;
-        disagreed += source.disagreed;
-        dedupElapsed += source.dedupElapsed;
-        for (const auto& [key, messages] : source.disagreements)
-            for (const auto& message : messages) std::cerr << message;
-        std::move(source.rows.begin(), source.rows.end(), std::back_inserter(result));
-        std::vector<PropertyLanding>().swap(source.rows);
+    for (auto& rows : lowered) {
+        std::move(rows.begin(), rows.end(), std::back_inserter(result));
+        std::vector<PropertyLanding>().swap(rows);
     }
     if (profile::enabled()) {
-        try { callPhase.measured["transport.dedup"] += profile::seconds(dedupElapsed); }
+        try { callPhase.measured["transport.dedup"] += profile::seconds(tally.dedupElapsed); }
         catch (...) { callPhase.sink->fail("diagnostic measurement allocation failed"); }
     }
-    profile::count("transport.rows-before-dedup", rowsBeforeDedup);
-    if (collapsed)
-        std::cerr << collapsed << " duplicate (property, instance) row(s) "
-                  << "collapsed, " << disagreed << " with disagreeing verdicts\n";
+    profile::count("transport.rows-before-dedup", tally.before);
+    if (tally.collapsed)
+        std::cerr << tally.collapsed << " duplicate (property, instance) row(s) "
+                  << "collapsed, " << tally.disagreed << " with disagreeing verdicts\n";
 
-    stableSortTransports(result, 0,
-                     [](const PropertyLanding& a, const PropertyLanding& b) {
-                         if (a.property != b.property) return a.property < b.property;
-                         if (a.depth != b.depth) return a.depth < b.depth;
-                         return a.instance < b.instance;
-                     });
+    stableSortTransports(result, [](const PropertyLanding& a, const PropertyLanding& b) {
+        if (a.property != b.property) return a.property < b.property;
+        if (a.depth != b.depth) return a.depth < b.depth;
+        return a.instance < b.instance;
+    });
 
     profile::count("transport.rows-after-dedup", result.size());
     if (singlePathPlacement) placeSinglePath(result, stopped);
