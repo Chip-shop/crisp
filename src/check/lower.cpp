@@ -12,6 +12,7 @@
 
 #include <ebmc/transition_system.h>
 #include <util/namespace.h>
+#include <verilog/verilog_bits.h>
 
 #include <algorithm>
 #include <map>
@@ -23,7 +24,25 @@ namespace crisp::check {
 namespace fs = std::filesystem;
 using namespace veval;
 
-void lower_for_veval(const front::Task& task, const fs::path& scratch, Reporter reporter) {
+namespace {
+
+// The one-bit signal whose value a reset contract fixes, if it has that form.
+std::optional<front::Reset> reset_premise(const exprt& predicate) {
+    const auto bit = [](const exprt& e) { return verilog_bits_opt(e.type()) == mp_integer{1}; };
+    const exprt* e = &predicate;
+    bool low = false;
+    for (; e->operands().size() == 1 && bit(e->operands()[0]); e = &e->operands()[0]) {
+        if (e->id() == ID_not || (e->id() == ID_bitnot && bit(*e))) low = !low;
+        else if (e->id() != ID_typecast) return {};
+    }
+    if (e->id() != ID_symbol || !bit(*e)) return {};
+    const auto name = id2string(to_symbol_expr(*e).get_identifier());
+    return front::Reset{name.substr(name.rfind('.') + 1), low ? front::Polarity::low : front::Polarity::high};
+}
+
+} // namespace
+
+std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::path& scratch, Reporter reporter) {
     if (!task.top) throw std::runtime_error("veval needs [design] top");
     frontend::ElaborateOptions options;
     for (const auto& file : task.files) options.files.push_back(fs::absolute(file.value).string());
@@ -164,7 +183,30 @@ void lower_for_veval(const front::Task& task, const fs::path& scratch, Reporter 
     products.includePaths = options.includePaths;
     products.syncPerFile = true;
     fs::create_directories(products.outDir);
-    lowering::writeModuleSpecs(transports, lowered.aliases, ns, products);
+    std::vector<VevalLanding> landings;
+    for (const auto& product : lowering::writeModuleSpecs(transports, lowered.aliases, ns, products).products) {
+        VevalLanding landing;
+        landing.instance = product.instance;
+        landing.depth = product.depth;
+        landing.product = fs::absolute(product.path);
+        landing.wrapper = product.wrapper;
+        landing.clock = product.clock;
+        if (const auto found = lowered.environment.find(product.instance); found != lowered.environment.end())
+            for (const auto& premise : found->second.premises) {
+                using Source = environment::Premise::Source;
+                if (premise.source == Source::TieOff) continue; // the product states it
+                VevalLanding::Premise item{premise.shown, {}, {}};
+                if (premise.source == Source::ResetContract) item.reset = reset_premise(premise.constraint);
+                else item.clamp = premise.expression;
+                landing.premises.push_back(std::move(item));
+            }
+        for (const auto& assertion : product.assertions) {
+            landing.property = assertion.property;
+            landing.label = assertion.label;
+            landings.push_back(landing);
+        }
+    }
+    return landings;
 }
 
 } // namespace crisp::check

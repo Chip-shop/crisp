@@ -748,7 +748,9 @@ bool run_engine(const front::Task& task, const std::filesystem::path& scratch, R
                 EngineRun operation, Deadline deadline, const std::set<std::string>& skip,
                 const ObligationInputs& obligation, Resident* resident, const std::vector<std::string>& inject) {
     try {
-        if (operation == EngineRun::lower) lower_for_veval(task, scratch, reporter);
+        if (operation == EngineRun::lower)
+            for (const auto& landing : lower_for_veval(task, scratch, reporter))
+                reporter.send(0, "landing", encode(landing));
         else solve(task, scratch, reporter, operation, deadline, skip, obligation, resident, inject);
         return true;
     } catch (const UndrivenError&) {

@@ -302,8 +302,9 @@ std::map<std::string, InstanceEnvironment> environment(
         premise.source = Premise::Source::ResetContract;
         premise.constraint = *predicate;
         // Use the predicate's actual signal and polarity, not a guessed reset port.
+        premise.expression = localText(*predicate, ns);
         premise.shown = "reset asserted at the initial instant, from `" +
-                        row.property + "' (predicate: " + localText(*predicate, ns) + ")";
+                        row.property + "' (predicate: " + premise.expression + ")";
         addPremise(row.instance, std::move(premise));
     }
 
@@ -330,9 +331,9 @@ std::map<std::string, InstanceEnvironment> environment(
             premise.when = Premise::When::Always;
             premise.source = Premise::Source::TieOff;
             premise.constraint = binding.relation();
-            premise.shown = binding.localName() + " == " +
-                            veval::frontend::productExpression(binding.value, ns) +
-                            " (the design's own tie-off)";
+            premise.expression = binding.localName() + " == " +
+                                 veval::frontend::productExpression(binding.value, ns);
+            premise.shown = premise.expression + " (the design's own tie-off)";
             addPremise(edge.instance, std::move(premise));
         }
 
@@ -372,9 +373,9 @@ std::map<std::string, InstanceEnvironment> environment(
             const auto limit = from_integer(*bound, binding.port.type());
             premise.constraint =
                 binary_relation_exprt{binding.port, ID_le, limit};
-            premise.shown = bareName(binding.port) + " <= " +
-                            veval::frontend::productExpression(limit, ns) +
-                            " (the parent drives it through a clamp)";
+            premise.expression = bareName(binding.port) + " <= " +
+                                 veval::frontend::productExpression(limit, ns);
+            premise.shown = premise.expression + " (the parent drives it through a clamp)";
             addPremise(edge.instance, std::move(premise));
         }
     }
