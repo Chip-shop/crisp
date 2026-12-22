@@ -14,11 +14,9 @@
 
 namespace veval::cli {
 
-std::string jsonEscape(const std::string& text) {
-    return veval::util::jsonEscape(text);
-}
+using util::jsonEscape;
 
-std::string commandOutput(const std::string& command) {
+static std::string commandOutput(const std::string& command) {
     std::string output;
     auto* pipe = popen(command.c_str(), "r");
     if (pipe == nullptr) return output;
@@ -37,12 +35,12 @@ std::string readText(const std::filesystem::path& path) {
             std::istreambuf_iterator<char>()};
 }
 
-std::string sha256(const std::string& path) {
+static std::string sha256(const std::string& path) {
     if (path.empty()) return {};
     return veval::verification::fileDigest(path);
 }
 
-std::string utcTimestamp() {
+static std::string utcTimestamp() {
     const auto now = std::chrono::system_clock::to_time_t(
         std::chrono::system_clock::now());
     std::tm value{};

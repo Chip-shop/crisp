@@ -17,7 +17,11 @@ target_link_libraries(hw_cbmc_frontend PUBLIC Threads::Threads)
 add_library(veval_frontend STATIC
     ${VEVAL_SRC}/frontend/rtl/ElaboratedDesign.cpp
     ${VEVAL_SRC}/util/verilog/ExpressionPrinter.cpp
-    ${VEVAL_SRC}/frontend/input/ReplaceDontCareConstants.cpp)
+    ${VEVAL_SRC}/frontend/input/ReplaceDontCareConstants.cpp
+    ${VEVAL_SRC}/frontend/sva/ClockSampling.cpp
+    ${VEVAL_SRC}/frontend/sva/LocalVariableMonitor.cpp
+    ${VEVAL_SRC}/frontend/sva/PropertyMonitor.cpp
+    ${VEVAL_SRC}/frontend/sva/SafetyMonitor.cpp)
 target_link_libraries(veval_frontend PUBLIC hw_cbmc_frontend)
 target_include_directories(veval_frontend PUBLIC ${VEVAL_SRC})
 
@@ -48,76 +52,62 @@ if(BUILD_TESTING)
             COMMAND "${CMAKE_COMMAND}" "-DVEVAL=$<TARGET_FILE:veval>"
                 "-DEBMC=${veval_test_ebmc}" "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/test"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/test/AggregatePortProduct.cmake")
-    endif()
-    if(EXISTS "${veval_test_ebmc}")
         add_test(NAME veval.select_ranges_product
             COMMAND "${CMAKE_COMMAND}" "-DVEVAL=$<TARGET_FILE:veval>"
                 "-DEBMC=${veval_test_ebmc}" "-DDESIGN=${CMAKE_CURRENT_SOURCE_DIR}/test/select_ranges.sv"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/test/SelectRangesProduct.cmake")
-    endif()
-    if(EXISTS "${veval_test_ebmc}")
         add_test(NAME veval.aggregate_function_product
             COMMAND "${CMAKE_COMMAND}" "-DVEVAL=$<TARGET_FILE:veval>"
                 "-DEBMC=${veval_test_ebmc}" "-DDESIGN=${CMAKE_CURRENT_SOURCE_DIR}/test/aggregate_function.sv"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/test/AggregateFunctionProduct.cmake")
-    endif()
-    add_executable(veval_dual_port_ram_test test/DualPortRam.cpp)
-    target_link_libraries(veval_dual_port_ram_test PRIVATE veval_frontend)
-    add_test(NAME veval.dual_port_ram COMMAND veval_dual_port_ram_test
-        "${CMAKE_CURRENT_SOURCE_DIR}/test/dual_port_ram.sv")
-    if(EXISTS "${veval_test_ebmc}")
         add_test(NAME veval.dual_port_ram_ebmc
             COMMAND "${CMAKE_COMMAND}" "-DEBMC=${veval_test_ebmc}"
                 "-DDESIGN=${CMAKE_CURRENT_SOURCE_DIR}/test/dual_port_ram.sv"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/test/DualPortRamEbmc.cmake")
     endif()
+    add_executable(veval_dual_port_ram_test test/DualPortRam.cpp)
+    target_link_libraries(veval_dual_port_ram_test PRIVATE veval_frontend)
+    add_test(NAME veval.dual_port_ram COMMAND veval_dual_port_ram_test
+        "${CMAKE_CURRENT_SOURCE_DIR}/test/dual_port_ram.sv")
 endif()
-
-add_library(veval_sva STATIC ${VEVAL_SRC}/frontend/sva/PropertyMonitor.cpp
-    ${VEVAL_SRC}/frontend/sva/LocalVariableMonitor.cpp
-    ${VEVAL_SRC}/frontend/sva/ClockSampling.cpp
-    ${VEVAL_SRC}/frontend/sva/SafetyMonitor.cpp)
-target_link_libraries(veval_sva PUBLIC veval_frontend)
-
-add_library(veval_lowering STATIC
-    ${VEVAL_SRC}/lowering/Symbolic/BitRewriting.cpp
-    ${VEVAL_SRC}/lowering/Symbolic/PropertySubstitution.cpp
-    ${VEVAL_SRC}/lowering/Symbolic/CombinationalDefinitions.cpp
-    ${VEVAL_SRC}/lowering/Symbolic/SignalAliases.cpp
-    ${VEVAL_SRC}/lowering/connectivity/ConnectionMap.cpp
-    ${VEVAL_SRC}/lowering/environment/AssumptionDependencies.cpp
-    ${VEVAL_SRC}/lowering/environment/CopyPortAssumptions.cpp
-    ${VEVAL_SRC}/lowering/output/WriteLocalSpecs.cpp
-    ${VEVAL_SRC}/lowering/propagation/PropertyLowering.cpp
-    ${VEVAL_SRC}/lowering/connectivity/SignalReachability.cpp
-    ${VEVAL_SRC}/lowering/reports/ReachabilityReport.cpp
-    ${VEVAL_SRC}/lowering/reports/ExportHierarchyGraph.cpp)
-target_link_libraries(veval_lowering PUBLIC veval_frontend veval_sva Threads::Threads)
 
 # Shared linear JSON parser for lowering records and engine receipts.
 add_library(veval_json STATIC ${VEVAL_SRC}/util/database/Json.cpp)
 target_link_libraries(veval_json PUBLIC hw_cbmc_frontend)
 target_include_directories(veval_json PUBLIC ${VEVAL_SRC})
-# Environment and annotation support does not run a model checker.
-add_library(veval_environment STATIC
-    ${VEVAL_SRC}/lowering/environment/LocalEnvironment.cpp
+
+# Everything up to the written products. No model checker runs here.
+add_library(veval_lowering STATIC
     ${VEVAL_SRC}/lowering/LowerDesign.cpp
-    ${VEVAL_SRC}/util/database/SavedVerdicts.cpp
-    ${VEVAL_SRC}/lowering/reports/VerdictReport.cpp)
-target_link_libraries(veval_environment PUBLIC veval_frontend veval_sva
-    veval_lowering veval_json)
+    ${VEVAL_SRC}/lowering/Symbolic/BitRewriting.cpp
+    ${VEVAL_SRC}/lowering/Symbolic/CombinationalDefinitions.cpp
+    ${VEVAL_SRC}/lowering/Symbolic/PropertySubstitution.cpp
+    ${VEVAL_SRC}/lowering/Symbolic/SignalAliases.cpp
+    ${VEVAL_SRC}/lowering/connectivity/ConnectionMap.cpp
+    ${VEVAL_SRC}/lowering/connectivity/SignalReachability.cpp
+    ${VEVAL_SRC}/lowering/environment/AssumptionDependencies.cpp
+    ${VEVAL_SRC}/lowering/environment/CopyPortAssumptions.cpp
+    ${VEVAL_SRC}/lowering/environment/LocalEnvironment.cpp
+    ${VEVAL_SRC}/lowering/output/WriteLocalSpecs.cpp
+    ${VEVAL_SRC}/lowering/propagation/PropertyLowering.cpp
+    ${VEVAL_SRC}/lowering/reports/ExportHierarchyGraph.cpp
+    ${VEVAL_SRC}/lowering/reports/ReachabilityReport.cpp
+    ${VEVAL_SRC}/lowering/reports/VerdictReport.cpp
+    ${VEVAL_SRC}/util/database/SavedVerdicts.cpp)
+target_link_libraries(veval_lowering PUBLIC veval_frontend veval_json Threads::Threads)
 
 # --- executables ------------------------------------------------------------
-add_library(veval_check_inputs STATIC
-    ${VEVAL_SRC}/util/database/LoweringDatabase.cpp
-    ${VEVAL_SRC}/check/prepare/ReadLocalSpec.cpp)
-target_link_libraries(veval_check_inputs PUBLIC hw_cbmc_frontend veval_json ${SQLite3_LIBRARIES})
-target_include_directories(veval_check_inputs PUBLIC ${SQLite3_INCLUDE_DIRS} ${VEVAL_SRC})
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-add_library(veval_verification STATIC ${VEVAL_SRC}/util/task/CommandArgumentsAndFiles.cpp
-    ${VEVAL_SRC}/util/process/RunWithResourceLimits.cpp ${VEVAL_SRC}/util/sby/SbyHarness.cpp
-    ${VEVAL_SRC}/util/sby/SbyRunner.cpp ${VEVAL_SRC}/check/prepare/JobSchema.cpp)
-target_link_libraries(veval_verification PUBLIC veval_check_inputs OpenSSL::Crypto)
+add_library(veval_verification STATIC
+    ${VEVAL_SRC}/check/prepare/JobSchema.cpp
+    ${VEVAL_SRC}/check/prepare/ReadLocalSpec.cpp
+    ${VEVAL_SRC}/util/database/LoweringDatabase.cpp
+    ${VEVAL_SRC}/util/process/RunWithResourceLimits.cpp
+    ${VEVAL_SRC}/util/sby/SbyHarness.cpp
+    ${VEVAL_SRC}/util/sby/SbyRunner.cpp
+    ${VEVAL_SRC}/util/task/CommandArgumentsAndFiles.cpp)
+target_include_directories(veval_verification PUBLIC ${SQLite3_INCLUDE_DIRS})
+target_link_libraries(veval_verification PUBLIC veval_json ${SQLite3_LIBRARIES} OpenSSL::Crypto)
 add_executable(consflow_jobs ${VEVAL_SRC}/check/prepare/GenerateJobs.cpp
     ${VEVAL_SRC}/check/prepare/AuditJobEnvironment.cpp ${VEVAL_SRC}/check/prepare/ProjectEnvironment.cpp)
 target_link_libraries(consflow_jobs PRIVATE veval_verification)
@@ -138,8 +128,7 @@ add_library(veval_cli STATIC
     ${VEVAL_SRC}/util/task/WriteGenerationMetadata.cpp
     ${VEVAL_SRC}/lowering/RunLowering.cpp
     ${VEVAL_SRC}/lowering/output/ExportLoweringResults.cpp)
-target_link_libraries(veval_cli PUBLIC
-    veval_lowering veval_sva veval_environment veval_check_inputs veval_verification)
+target_link_libraries(veval_cli PUBLIC veval_lowering veval_verification)
 add_executable(veval ${VEVAL_SRC}/main.cpp)
 add_dependencies(veval consflow_jobs consflow_engine consflow_sby consflow_constants)
 target_link_libraries(veval PRIVATE veval_cli)
@@ -160,23 +149,28 @@ if(VEVAL_USE_JEMALLOC)
     endif()
     target_link_libraries(veval PRIVATE ${VEVAL_JEMALLOC_LIBRARY})
 endif()
-add_library(veval_commands STATIC ${VEVAL_SRC}/util/process/RunExternalCommand.cpp)
-target_include_directories(veval_commands PUBLIC ${VEVAL_SRC})
 add_library(veval_workflow STATIC
+    ${VEVAL_SRC}/check/CheckSpecCommand.cpp
+    ${VEVAL_SRC}/check/run/CheckReport.cpp
+    ${VEVAL_SRC}/check/run/RunPropertyChecks.cpp
+    ${VEVAL_SRC}/frontend/input/PrepareSpecSources.cpp
     ${VEVAL_SRC}/lowering/LoweringStore.cpp
-    src/util/task/TaskInputAndExecution.cpp src/util/process/SuperviseStage.cpp src/util/cli/ReadSbyTask.cpp
-    src/frontend/input/PrepareSpecSources.cpp src/check/CheckSpecCommand.cpp src/check/run/RunPropertyChecks.cpp src/util/task/RunProgressLog.cpp src/check/results/CheckReport.cpp)
-target_link_libraries(veval_workflow PUBLIC veval_check_inputs veval_lowering veval_commands veval_verification)
+    ${VEVAL_SRC}/util/cli/ReadSbyTask.cpp
+    ${VEVAL_SRC}/util/process/RunExternalCommand.cpp
+    ${VEVAL_SRC}/util/process/SuperviseStage.cpp
+    ${VEVAL_SRC}/util/task/RunProgressLog.cpp
+    ${VEVAL_SRC}/util/task/TaskInputAndExecution.cpp)
+target_link_libraries(veval_workflow PUBLIC veval_lowering veval_verification)
 target_compile_definitions(veval_workflow PRIVATE VEVAL_WORKFLOW_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(veval_workflow PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(veval PRIVATE veval_workflow)
 add_executable(consflow_check ${VEVAL_SRC}/check/CheckSavedLowering.cpp)
-target_link_libraries(consflow_check PRIVATE veval_workflow veval_verification)
+target_link_libraries(consflow_check PRIVATE veval_workflow)
 # Exact identifier boundary for the legacy SBY orchestration shell.
 add_executable(consflow_yosys_identifier ${VEVAL_SRC}/util/yosys/YosysIdentifier.cpp)
 add_dependencies(veval consflow_yosys_identifier)
 add_executable(consflow_sva_monitor ${VEVAL_SRC}/frontend/sva/CompileSvaMonitor.cpp)
-target_link_libraries(consflow_sva_monitor PRIVATE veval_sva)
+target_link_libraries(consflow_sva_monitor PRIVATE veval_frontend)
 add_dependencies(veval consflow_sva_monitor)
 add_executable(consflow_live_trace ${VEVAL_SRC}/util/sby/ReadLivenessTrace.cpp)
 add_dependencies(veval consflow_live_trace)

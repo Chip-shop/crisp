@@ -1,6 +1,6 @@
-#include "util/process/CurrentExecutablePath.h"
+#include "util/process/ChildProcess.h"
 #include "../task/TaskInputAndExecution.h"
-#include "util/cli/CheckCommands.h"
+#include "util/cli/Commands.h"
 #include "../task/RunProgressLog.h"
 #include "util/process/RunExternalCommand.h"
 #include <algorithm>
@@ -111,7 +111,6 @@ J Process::run(const std::string &stage, const std::vector<std::string> &argv, c
 }
 }
 #else
-#include "util/process/ChildProcess.h"
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>

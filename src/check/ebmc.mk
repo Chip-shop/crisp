@@ -35,22 +35,17 @@ $(CRISP_LOWER): $(CRISP_ROOT)/src/check/lower.cpp $(CRISP_ROOT)/src/check/ebmc.m
 # engine's warning flags, so warnings stay warnings here.
 CRISP_VEVAL := $(CRISP_ROOT)/src/components/veval/src
 CRISP_VEVAL_SOURCES := \
-	frontend/rtl/ElaboratedDesign.cpp util/verilog/ExpressionPrinter.cpp \
-	frontend/input/ReplaceDontCareConstants.cpp \
-	frontend/sva/PropertyMonitor.cpp frontend/sva/LocalVariableMonitor.cpp \
-	frontend/sva/ClockSampling.cpp frontend/sva/SafetyMonitor.cpp \
-	lowering/Symbolic/BitRewriting.cpp lowering/Symbolic/PropertySubstitution.cpp \
-	lowering/Symbolic/CombinationalDefinitions.cpp lowering/Symbolic/SignalAliases.cpp \
+	frontend/rtl/ElaboratedDesign.cpp frontend/rtl/HwCbmcVerilogSynthesis.cpp \
+	frontend/sva/ClockSampling.cpp frontend/sva/LocalVariableMonitor.cpp \
+	frontend/sva/PropertyMonitor.cpp frontend/sva/SafetyMonitor.cpp \
+	lowering/LowerDesign.cpp \
+	lowering/Symbolic/BitRewriting.cpp lowering/Symbolic/CombinationalDefinitions.cpp \
+	lowering/Symbolic/PropertySubstitution.cpp lowering/Symbolic/SignalAliases.cpp \
 	lowering/connectivity/ConnectionMap.cpp lowering/environment/AssumptionDependencies.cpp \
-	lowering/environment/CopyPortAssumptions.cpp lowering/output/WriteLocalSpecs.cpp \
-	lowering/propagation/PropertyLowering.cpp \
-	lowering/connectivity/SignalReachability.cpp lowering/reports/ReachabilityReport.cpp \
+	lowering/environment/CopyPortAssumptions.cpp lowering/environment/LocalEnvironment.cpp \
+	lowering/output/WriteLocalSpecs.cpp lowering/propagation/PropertyLowering.cpp \
 	lowering/reports/ExportHierarchyGraph.cpp \
-	util/database/Json.cpp \
-	lowering/environment/LocalEnvironment.cpp lowering/LowerDesign.cpp util/database/SavedVerdicts.cpp \
-	lowering/reports/VerdictReport.cpp \
-	check/prepare/ReadLocalSpec.cpp \
-	frontend/rtl/HwCbmcVerilogSynthesis.cpp util/verilog/ProductExpression.cpp
+	util/verilog/ExpressionPrinter.cpp util/verilog/ProductExpression.cpp
 CRISP_VEVAL_OBJECTS := $(patsubst %.cpp,$(CRISP_ROOT)/build/veval/%.o,$(CRISP_VEVAL_SOURCES))
 $(CRISP_ROOT)/build/veval/%.o: $(CRISP_VEVAL)/%.cpp $(CRISP_ROOT)/src/check/ebmc.mk
 	@mkdir -p "$(@D)"

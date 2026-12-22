@@ -12,9 +12,7 @@ namespace lowering {
 
 namespace {
 
-std::string escape(const std::string& text) {
-    return veval::util::jsonEscape(text);
-}
+using util::jsonEscape;
 
 // Serialized status names are shared by reports and generated comments.
 const char* const kProved = "proved";
@@ -317,18 +315,18 @@ void writeJson(const AssumptionDependencyReport& report, std::ostream& out) {
     out << "{\n \"discharge\": [\n";
     for (std::size_t i = 0; i < ordered.size(); i++) {
         const auto& record = *ordered[i];
-        out << "  {\"property\": \"" << escape(record.property)
-            << "\", \"instance\": \"" << escape(record.instance)
-            << "\", \"classification\": \"" << escape(record.classification)
+        out << "  {\"property\": \"" << jsonEscape(record.property)
+            << "\", \"instance\": \"" << jsonEscape(record.instance)
+            << "\", \"classification\": \"" << jsonEscape(record.classification)
             << "\", \"discharge\": [";
         for (std::size_t s = 0; s < record.discharge.size(); s++)
             out << (s ? ", " : "") << "{\"instance\": \""
-                << escape(record.discharge[s].instance) << "\", \"status\": \""
-                << escape(record.discharge[s].status) << "\", \"detail\": \""
-                << escape(record.discharge[s].detail) << "\"}";
+                << jsonEscape(record.discharge[s].instance) << "\", \"status\": \""
+                << jsonEscape(record.discharge[s].status) << "\", \"detail\": \""
+                << jsonEscape(record.discharge[s].detail) << "\"}";
         out << "], \"internally_driven\": [";
         for (std::size_t d = 0; d < record.internallyDriven.size(); d++)
-            out << (d ? ", " : "") << "\"" << escape(record.internallyDriven[d])
+            out << (d ? ", " : "") << "\"" << jsonEscape(record.internallyDriven[d])
                 << "\"";
         out << "], \"granted_over_driven\": "
             << (record.grantedOverDriven ? "true" : "false");
@@ -338,11 +336,11 @@ void writeJson(const AssumptionDependencyReport& report, std::ostream& out) {
     std::size_t written = 0;
     for (const auto& [key, tier] : report.premiseTier) {
         auto tab = key.find('\t');
-        out << "  {\"instance\": \"" << escape(key.substr(0, tab))
+        out << "  {\"instance\": \"" << jsonEscape(key.substr(0, tab))
             << "\", \"property\": \""
-            << escape(tab == std::string::npos ? std::string()
+            << jsonEscape(tab == std::string::npos ? std::string()
                                                : key.substr(tab + 1))
-            << "\", \"tier\": \"" << escape(tier) << "\"}"
+            << "\", \"tier\": \"" << jsonEscape(tier) << "\"}"
             << (++written == report.premiseTier.size() ? "\n" : ",\n");
     }
     out << " ],\n \"summary\": {\"proved\": " << report.proved

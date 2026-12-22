@@ -35,4 +35,6 @@ struct Encoding {
 using NativeEncoder = std::function<Encoding(const std::string &, const std::string &, size_t)>;
 J buildWrapper(const SbyProduct &, const std::set<std::string> &, const NativeEncoder & = {},
                bool multiclock = false);
+// Run SBY on the wrapped product and turn its output into a receipt.
+J runSby(J request, double deadline);
 } // namespace veval::verification

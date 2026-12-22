@@ -1,4 +1,4 @@
-#include "SbyRunner.h"
+#include "SbyHarness.h"
 #include <iostream>
 #include <limits>
 int main(int argc,char **argv) {

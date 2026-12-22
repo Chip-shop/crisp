@@ -17,9 +17,7 @@ namespace lowering {
 
 namespace {
 
-std::string escape(const std::string& text) {
-    return veval::util::jsonEscape(text);
-}
+using util::jsonEscape;
 
 std::string display(const irep_idt& identifier) {
     return frontend::displayName(id2string(identifier));
@@ -175,16 +173,16 @@ void writeGraphJson(const DesignGraph& graph, std::ostream& out) {
         << " \"nodes\": [\n";
     for (std::size_t i = 0; i < graph.nodes.size(); i++) {
         const auto& node = graph.nodes[i];
-        out << "  {\"instance\": \"" << escape(node.instance)
-            << "\", \"module\": \"" << escape(node.module)
+        out << "  {\"instance\": \"" << jsonEscape(node.instance)
+            << "\", \"module\": \"" << jsonEscape(node.module)
             << "\", \"depth\": " << node.depth << ", \"parent\": \""
-            << escape(node.parent) << "\", \"scope\": \""
-            << escape(node.scope) << "\", \"ports\": " << node.ports
+            << jsonEscape(node.parent) << "\", \"scope\": \""
+            << jsonEscape(node.scope) << "\", \"ports\": " << node.ports
             << ", \"environment_profile\": \""
-            << escape(node.environmentProfile) << "\", \"premises\": [";
+            << jsonEscape(node.environmentProfile) << "\", \"premises\": [";
         for (std::size_t p = 0; p < node.premises.size(); p++) {
             out << (p ? ", " : "") << "{\"assume\": \""
-                << escape(node.premises[p].assume) << "\", \"arrival\": \""
+                << jsonEscape(node.premises[p].assume) << "\", \"arrival\": \""
                 << node.premises[p].arrival << "\"";
             if (!node.premises[p].grade.empty())
                 out << ", \"grade\": \"" << node.premises[p].grade << "\"";
@@ -200,8 +198,8 @@ void writeGraphJson(const DesignGraph& graph, std::ostream& out) {
     out << " ],\n \"edges\": [\n";
     for (std::size_t i = 0; i < graph.edges.size(); i++) {
         const auto& edge = graph.edges[i];
-        out << "  {\"parent\": \"" << escape(edge.parent)
-            << "\", \"child\": \"" << escape(edge.child)
+        out << "  {\"parent\": \"" << jsonEscape(edge.parent)
+            << "\", \"child\": \"" << jsonEscape(edge.child)
             << "\", \"ports_bound\": " << edge.portsBound
             << ", \"bits_bound\": " << edge.bitsBound
             << ", \"bindings_unsupported\": " << edge.bindingsUnsupported
@@ -210,22 +208,22 @@ void writeGraphJson(const DesignGraph& graph, std::ostream& out) {
     out << " ],\n \"records\": [\n";
     for (std::size_t i = 0; i < graph.records.size(); i++) {
         const auto& record = graph.records[i];
-        out << "  {\"entry\": \"" << escape(record.entry)
-            << "\", \"instance\": \"" << escape(record.instance)
+        out << "  {\"entry\": \"" << jsonEscape(record.entry)
+            << "\", \"instance\": \"" << jsonEscape(record.instance)
             << "\", \"result\": \"" << record.result
-            << "\", \"stop_reason\": \"" << escape(record.stopReason)
+            << "\", \"stop_reason\": \"" << jsonEscape(record.stopReason)
             << "\",\n   \"route\": [";
         for (std::size_t r = 0; r < record.route.size(); r++) {
             out << (r ? ", " : "") << "{\"edge\": \""
-                << escape(record.route[r].edge) << "\", \"kind\": \""
-                << escape(record.route[r].kind) << "\", \"relation\": \""
-                << escape(record.route[r].relation) << "\"";
+                << jsonEscape(record.route[r].edge) << "\", \"kind\": \""
+                << jsonEscape(record.route[r].kind) << "\", \"relation\": \""
+                << jsonEscape(record.route[r].relation) << "\"";
             if (record.route[r].kind == "binding")
                 out << ", \"composite\": "
                     << (record.route[r].composite ? "true" : "false")
                     << ", \"span\": " << record.route[r].span;
             if (!record.route[r].detail.empty())
-                out << ", \"detail\": \"" << escape(record.route[r].detail)
+                out << ", \"detail\": \"" << jsonEscape(record.route[r].detail)
                     << "\"";
             out << "}";
         }

@@ -1,4 +1,4 @@
-#include "util/process/CurrentExecutablePath.h"
+#include "util/process/ChildProcess.h"
 #include "LoweringStore.h"
 #include "../check/run/RunPropertyChecks.h"
 #include "util/task/CommandArgumentsAndFiles.h"

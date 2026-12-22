@@ -1,6 +1,6 @@
 #include "../prepare/JobSchema.h"
 #include "../../util/process/RunWithResourceLimits.h"
-#include "util/sby/SbyRunner.h"
+#include "util/sby/SbyHarness.h"
 #include "util/database/LoweringDatabase.h"
 #include <algorithm>
 #include <fcntl.h>

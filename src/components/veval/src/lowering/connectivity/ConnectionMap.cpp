@@ -217,9 +217,7 @@ std::string asString(const exprt& expr) {
     return frontend::displayName(out.str());
 }
 
-std::string escape(const std::string& s) {
-    return veval::util::jsonEscape(s);
-}
+using util::jsonEscape;
 
 }  // namespace
 
@@ -437,26 +435,26 @@ void writeJson(const std::vector<InstanceEdge>& edges, std::ostream& out) {
     for (std::size_t e = 0; e < edges.size(); e++) {
         const auto& edge = edges[e];
         out << "  {\n";
-        out << "   \"instance\": \"" << escape(edge.instance) << "\",\n";
-        out << "   \"module\": \"" << escape(edge.module) << "\",\n";
+        out << "   \"instance\": \"" << jsonEscape(edge.instance) << "\",\n";
+        out << "   \"module\": \"" << jsonEscape(edge.module) << "\",\n";
         out << "   \"bindings\": [\n";
         for (std::size_t b = 0; b < edge.bindings.size(); b++) {
             const auto& binding = edge.bindings[b];
             out << "    {\"port\": \""
-                << escape(frontend::displayName(
+                << jsonEscape(frontend::displayName(
                        id2string(binding.port.get_identifier())))
                 << "\", \"direction\": \"" << (binding.isOutput ? "out" : "in")
                 << "\", \"kind\": \"" << toString(binding.kind)
                 << "\", \"parent_expr\": \""
                 // Computed expressions stay empty, as in the database writer.
                 << (binding.kind == BindingKind::Computed ? std::string{} :
-                    escape(asString(binding.parentExpr)))
+                    jsonEscape(asString(binding.parentExpr)))
                 << "\", \"parent_symbols\": [";
             auto symbols = binding.parentSymbols();
             for (std::size_t s = 0; s < symbols.size(); s++) {
                 if (s != 0) out << ", ";
                 out << "\""
-                    << escape(frontend::displayName(
+                    << jsonEscape(frontend::displayName(
                            id2string(symbols[s].get_identifier())))
                     << "\"";
             }

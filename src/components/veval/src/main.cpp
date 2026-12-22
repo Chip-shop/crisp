@@ -1,7 +1,6 @@
 // Process setup, command dispatch and the top-level error boundary.
 #include "util/cli/Commands.h"
 #include "util/cli/ParseArguments.h"
-#include "util/cli/CheckCommands.h"
 #include "lowering/LoweringStore.h"
 #include "util/files/AtomicOutput.h"
 #include "util/task/CommandArgumentsAndFiles.h"
