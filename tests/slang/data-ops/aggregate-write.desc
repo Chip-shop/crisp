@@ -1,0 +1,14 @@
+CORE
+aggregate-write.sv
+--frontend slang-strict --bound 2
+^\[main\.record\] .*: PROVED up to bound 2$
+^\[main\.overlay\] .*: PROVED up to bound 2$
+^\[main\.slice\] .*: PROVED up to bound 2$
+^\[main\.direction\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.wrong_slice\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

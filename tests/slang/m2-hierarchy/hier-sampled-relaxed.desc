@@ -1,0 +1,24 @@
+CORE
+hier-sampled.sv
+--frontend slang --top main --bound 4
+^\[main\.u1\.p_past\] .*: PROVED up to bound 4$
+^\[main\.u1\.p_rose\] .*: PROVED up to bound 4$
+^\[main\.u1\.p_fell\] .*: PROVED up to bound 4$
+^\[main\.u1\.p_stable\] .*: PROVED up to bound 4$
+^\[main\.u1\.p_changed\] .*: PROVED up to bound 4$
+^\[main\.u1\.p_bad\] .*: REFUTED$
+^\[main\.u2\.p_past\] .*: PROVED up to bound 4$
+^\[main\.u2\.p_rose\] .*: PROVED up to bound 4$
+^\[main\.u2\.p_fell\] .*: PROVED up to bound 4$
+^\[main\.u2\.p_stable\] .*: PROVED up to bound 4$
+^\[main\.u2\.p_changed\] .*: PROVED up to bound 4$
+^\[main\.u2\.p_bad\] .*: REFUTED$
+^\[main\.p_top_past\] .*: PROVED up to bound 4$
+^\[main\.p_two_inst\] .*: PROVED up to bound 4$
+^\[main\.p_two_diff\] .*: REFUTED$
+^\[main\.p_warm_logic\] .*: PROVED up to bound 4$
+^\[main\.p_warm_logic_refute\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend:

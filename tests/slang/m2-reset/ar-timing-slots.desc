@@ -1,0 +1,9 @@
+CORE
+ar-timing.sv
+--frontend slang-strict --slang-multi-clock -D PULSE --bound 5
+^\[main\.env\] .*: ASSUMED$
+^\[main\.one\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

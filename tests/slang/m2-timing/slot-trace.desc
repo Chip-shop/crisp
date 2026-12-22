@@ -1,0 +1,17 @@
+CORE
+slot-trace.sv
+--frontend slang-strict --slang-multi-clock --bound 5 --trace --vcd -
+^\[main\.sampled\] .*: REFUTED$
+^Slot 5 \(decision\)$
+^  S\.main\.copy = 0$
+^  O\.main\.copy = 1$
+^\$comment Logical time
+^\$comment posedge main\.gate wave 2 \$end$
+^#5$
+^EXIT=10$
+^SIGNAL=0$
+--
+^#6
+^Slot 6
+::previous
+::\$settled

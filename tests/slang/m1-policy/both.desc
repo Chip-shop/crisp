@@ -1,0 +1,9 @@
+CORE
+values-reg.sv
+--frontend slang-strict -DSEQCONST --undriven const --bound 4
+^\[main\.free\].*: REFUTED$
+^\[main\.stable\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,10 @@
+CORE
+main.sv
+--frontend slang --bound 3 -D COUNTBITS_GUARD -p main.verdict
+^Omitting unsupported assumption main\.guard from property checking$
+^\[main\.guard\].*: UNSUPPORTED: system or method call$
+^\[command-line assertion\].*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Counterexample

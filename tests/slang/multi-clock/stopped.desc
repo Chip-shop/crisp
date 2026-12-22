@@ -1,0 +1,11 @@
+CORE
+predicates.sv
+--frontend slang-strict --slang-multi-clock --bound 3 --top stopped
+^\[stopped\.env\] .*: ASSUMED$
+^\[stopped\.no_edge\] .*: PROVED up to bound 3$
+^\[stopped\.no_hit\] .*: REFUTED up to bound 3$
+^\[stopped\.free\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

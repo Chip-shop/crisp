@@ -1,0 +1,7 @@
+CORE
+enum-base.sv
+--frontend ebmc -D INTEGER --bound 3
+^\[main\.neg\] .*: PROVED up to bound 3$
+^\[main\.pos\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

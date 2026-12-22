@@ -1,0 +1,12 @@
+CORE
+retry-assume.sv
+--frontend ebmc --bound 8 --trace
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.inexact\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.independent\] .*: PROVED up to bound 8$
+^\[main\.dependent\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.dependent\] .*: REFUTED
+^Counterexample:

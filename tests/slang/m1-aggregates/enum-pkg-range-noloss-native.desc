@@ -1,0 +1,9 @@
+CORE
+enum-pkg-range-noloss.sv
+--frontend ebmc --top main --bound 3
+^\[main\.p_enum\] .*: PROVED up to bound 3$
+^\[main\.cover\.1\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

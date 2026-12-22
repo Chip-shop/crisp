@@ -1,0 +1,16 @@
+CORE
+four-state-div.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.0\.1\.zero\] .*: PROVED up to bound 2$
+^\[main\.0\.1\.cast\] .*: PROVED up to bound 2$
+^\[main\.0\.unknown\] .*: PROVED up to bound 2$
+^\[main\.0\.signed_result\] .*: PROVED up to bound 2$
+^\[main\.saved\] .*: PROVED up to bound 2$
+^\[main\.persistent\] .*: PROVED up to bound 2$
+^\[main\.hit\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+::read_x
+#zero_x_value
+^warning:

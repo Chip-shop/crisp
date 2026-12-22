@@ -1,0 +1,15 @@
+CORE
+checker.sv
+--frontend slang-strict --bound 4
+^\[main\.a\.check_d\.checks\.immediate\] .*: PROVED up to bound 4$
+^\[main\.a\.check_d\.checks\.known\] .*: ASSUMED$
+^\[main\.a\.check_d\.checks\.visited\] .*: PROVED$
+^\[main\.a\.check_d\.captured\] .*: PROVED up to bound 4$
+^\[main\.b\.check_d\.checks\.immediate\] .*: PROVED up to bound 4$
+^\[main\.b\.check_d\.checks\.known\] .*: ASSUMED$
+^\[main\.b\.check_d\.checks\.visited\] .*: PROVED$
+^\[main\.b\.check_d\.captured\] .*: PROVED up to bound 4$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

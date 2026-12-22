@@ -1,0 +1,6 @@
+CORE
+zd-alias.sv
+--frontend slang-strict -D OUT -D INOUT --top main --bound 3
+output net port 'loop_init' coerced to 'inout' \[-Wport-coercion\]
+^EXIT=2$
+^SIGNAL=0$

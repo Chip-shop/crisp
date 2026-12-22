@@ -1,0 +1,11 @@
+CORE
+enum-param.sv
+--frontend ebmc --top main --bound 3
+^\[main\.c1\.pa\] .*: PROVED up to bound 3$
+^\[main\.c1\.pb\] .*: PROVED up to bound 3$
+^\[main\.c1\.wrong\] .*: REFUTED$
+^\[main\.c2\.pa\] .*: PROVED up to bound 3$
+^\[main\.c2\.pb\] .*: PROVED up to bound 3$
+^\[main\.c2\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

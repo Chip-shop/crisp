@@ -1,0 +1,18 @@
+CORE
+four-state.sv
+--frontend slang-strict --four-state --bound 3 --property main.1.2.bad_z --numbered-trace --vcd -
+^main\.snapshot@0 = 01xz$
+^main\.partial@0 = xx10$
+^main\.bus@0 = 01xz$
+^main\.captured@0 = 0$
+^main\.q@0 = x$
+^main\.bus@1 = 1000$
+^main\.captured@1 = x$
+^main\.q@1 = z$
+^main\.q@2 = z$
+^  \$var reg 4 main\.snapshot snapshot \[3:0\] \$end$
+^b01xz main\.snapshot$
+^xmain\.q$
+^zmain\.q$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,6 @@
+CORE
+package-lanes.sv
+--frontend slang-strict --top live --show-properties
+package variable done not supported
+^EXIT=2$
+^SIGNAL=0$

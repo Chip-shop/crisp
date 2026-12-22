@@ -1,0 +1,7 @@
+CORE
+attr-inert.sv
+--frontend ebmc --bound 3
+^\[main\.same\] .*: PROVED up to bound 3$
+^\[main\.low\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

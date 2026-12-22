@@ -1,0 +1,6 @@
+CORE
+mixed.sv
+--frontend slang-strict --top main --bound 2
+^\[main\.p\] always main\.y: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

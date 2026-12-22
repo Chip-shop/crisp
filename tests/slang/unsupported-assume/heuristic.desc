@@ -1,0 +1,11 @@
+CORE
+main.sv
+--frontend slang --initial-zero --numbered-trace -D COUNTBITS_GUARD
+^\[main\.guard\].*: UNSUPPORTED: system or method call$
+^\[main\.verdict\].*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.verdict\].*: REFUTED
+^Counterexample
+^Writing VCD file

@@ -1,0 +1,10 @@
+CORE
+async2sync.sv
+--frontend ebmc --bound 3
+^\[main\.pulse\] .*: ASSUMED$
+^\[main\.now\] .*: REFUTED$
+^\[main\.bad\] .*: PROVED up to bound 3$
+^\[main\.history\] .*: REFUTED$
+^\[main\.cold\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

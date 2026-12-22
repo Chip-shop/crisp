@@ -1,0 +1,6 @@
+CORE
+ar.sv
+--frontend ebmc -D LEGACY --bound 5
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

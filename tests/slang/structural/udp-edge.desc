@@ -1,0 +1,6 @@
+CORE
+udp-unsupported.sv
+--frontend slang-strict -DEDGE
+slang frontend: sequential or edge-sensitive UDP not supported
+^EXIT=2$
+^SIGNAL=0$

@@ -1,0 +1,25 @@
+CORE
+functions.sv
+--frontend slang-strict --bound 2
+^\[main\.valid\] .*: ASSUMED$
+^\[main\.two\] .*: ASSUMED$
+^\[main\.nonzero\] .*: ASSUMED$
+^\[main\.sum\] .*: PROVED up to bound 2$
+^\[main\.exactly\] .*: PROVED up to bound 2$
+^\[main\.at_most\] .*: PROVED up to bound 2$
+^\[main\.constrained\] .*: PROVED up to bound 2$
+^\[main\.unique_grant\] .*: PROVED up to bound 2$
+^\[main\.remaining\] .*: PROVED up to bound 2$
+^\[main\.history\] .*: PROVED up to bound 2$
+^\[main\.scalar\] .*: PROVED up to bound 2$
+^\[main\.size\] .*: PROVED up to bound 2$
+^\[main\.log\] .*: PROVED up to bound 2$
+^\[main\.binary\] .*: PROVED up to bound 2$
+^\[main\.bad_count\] .*: REFUTED$
+^\[main\.bad_grant\] .*: REFUTED$
+^\[main\.bad_log\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

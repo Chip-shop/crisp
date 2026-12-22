@@ -1,0 +1,7 @@
+CORE
+oob-read.sv
+--frontend ebmc --allow-constant-oob-read --bound 3
+^\[main\.part\] .*: REFUTED$
+^\[main\.bit_select\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,6 @@
+CORE
+bit-tree.sv
+--frontend slang-strict --slang-multi-clock -D CYCLE --show-properties
+combinational feedback in --slang-multi-clock
+^EXIT=2$
+^SIGNAL=0$

@@ -1,0 +1,10 @@
+CORE
+past-fixtures.sv
+--frontend ebmc --undriven const --bound 4
+^\[main\.any\] .*: REFUTED$
+^\[main\.written\] .*: PROVED up to bound 4$
+^\[main\.kept\] .*: PROVED up to bound 4$
+^\[main\.follows\] .*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--

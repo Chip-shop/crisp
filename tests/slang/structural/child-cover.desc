@@ -1,0 +1,9 @@
+CORE
+child-cover.sv
+--frontend slang-strict --bound 4
+^\[main\.u\.reach\] .*: PROVED$
+^\[main\.u\.step\] .*: PROVED$
+^\[main\.fixed\.reach\] .*: REFUTED up to bound 4$
+^\[main\.fixed\.step\] .*: REFUTED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,10 @@
+CORE
+enum-narrow-fit.sv
+--frontend slang --top main --bound 3
+^\[main\.p_fit\] .*: PROVED up to bound 3$
+^\[main\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported
+using --frontend ebmc

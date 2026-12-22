@@ -1,0 +1,10 @@
+CORE
+latch-slices.sv
+--frontend slang-strict --bound 4
+^\[main\.open_lo\] .*: PROVED up to bound 4$
+^\[main\.open_hi\] .*: PROVED up to bound 4$
+^\[main\.hold_lo\] .*: PROVED up to bound 4$
+^\[main\.hold_hi\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

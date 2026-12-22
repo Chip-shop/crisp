@@ -1,0 +1,10 @@
+CORE
+charge-conflict.sv
+--frontend slang-strict --bound 5
+^\[main\.retained\].*: PROVED up to bound 5$
+^\[main\.zero\].*: REFUTED$
+^\[main\.one\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

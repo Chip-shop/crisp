@@ -1,0 +1,11 @@
+CORE
+reset.sv
+--frontend slang-strict --bound 8 -DRESET_FRAME=2
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.overlap\] .*: PROVED up to bound 8$
+^\[main\.next\] .*: PROVED up to bound 8$
+^\[main\.new_attempt\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

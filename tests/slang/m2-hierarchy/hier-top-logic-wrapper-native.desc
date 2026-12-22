@@ -1,0 +1,11 @@
+CORE
+hier-top-logic-wrapper.sv
+--frontend ebmc --top main --bound 4
+^\[main\.boolean_arrow\] .*: PROVED up to bound 4$
+^\[main\.captured\] .*: PROVED up to bound 4$
+^\[main\.next_cycle\] .*: PROVED up to bound 4$
+^\[main\.overlap\] .*: PROVED up to bound 4$
+^\[main\.p_refute\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

@@ -1,0 +1,7 @@
+CORE
+four-state-table.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.0\.assert\.1\] .*: PROVED up to bound 2$
+^\[main\.0\.16\.assert\.64\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

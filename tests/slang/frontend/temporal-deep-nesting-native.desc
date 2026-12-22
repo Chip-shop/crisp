@@ -1,0 +1,9 @@
+CORE
+temporal-deep-nesting.sv
+--frontend ebmc --bound 3
+^\[main\.deep\] .*: PROVED up to bound 3$
+^\[main\.keep\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+slang frontend

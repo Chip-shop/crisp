@@ -1,0 +1,8 @@
+CORE
+oob-unpacked-read.sv
+--frontend slang --allow-constant-oob-read --top main --bound 3
+cannot refer to element 2 of 'bit\$\[2\]' \[-Windex-oob\]
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

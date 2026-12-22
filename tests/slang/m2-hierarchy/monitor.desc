@@ -1,0 +1,11 @@
+CORE
+monitor.sv
+--frontend slang-strict --top main --bound 4
+^\[main\.good\].*: PROVED up to bound 4$
+^\[main\.packed_read\].*: PROVED up to bound 4$
+^\[main\.bad\].*: REFUTED$
+^\[main\.rising\].*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--
+UNSUPPORTED

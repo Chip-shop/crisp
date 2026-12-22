@@ -1,0 +1,7 @@
+CORE
+main.sv
+--frontend slang --top ansi_output_initializer --bound 3
+slang frontend: port declaration initializer at .* not supported; using --frontend ebmc for this design
+output ports must not have a default value
+^EXIT=2$
+^SIGNAL=0$

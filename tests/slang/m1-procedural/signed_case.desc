@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top signed_case --bound 3
+^\[signed_case\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

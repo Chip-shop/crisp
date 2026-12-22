@@ -1,0 +1,13 @@
+CORE
+wired.sv
+--frontend slang-strict --bound 4
+^\[main\.dominate\] .*: PROVED up to bound 4$
+^\[main\.low\] .*: PROVED up to bound 4$
+^\[main\.high\] .*: PROVED up to bound 4$
+^\[main\.mask\] .*: PROVED up to bound 4$
+^\[main\.merge\] .*: PROVED up to bound 4$
+^\[main\.conflict\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

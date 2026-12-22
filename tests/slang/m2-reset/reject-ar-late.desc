@@ -1,0 +1,6 @@
+CORE
+ar.sv
+--frontend slang-strict -D LATE --bound 5 --slang-clock-mode single
+slang frontend: non-single-clock posedge not supported
+^EXIT=2$
+^SIGNAL=0$

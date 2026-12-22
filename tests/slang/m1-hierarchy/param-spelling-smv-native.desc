@@ -1,0 +1,17 @@
+CORE
+param-spelling.sv
+--frontend ebmc --top main --smv-word-level
+^INVAR o_narrow = 0ud4_11$
+^INVAR o_same = 0uh8_AB$
+^INVAR o_signed = -0sd8_85$
+^INVAR o_dec = 0ud4_1$
+^INVAR o_logic = 0ud8_171$
+^INVAR o_dir = 0ud4_11$
+^INVAR o_chain = 0ud8_11$
+^INVAR o_fn = 0ud4_11$
+^INVAR o_fs = 0uh8_AB$
+^INVAR o_ln = 0ud4_10$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

@@ -1,0 +1,8 @@
+CORE
+ref.sv
+--frontend slang-strict --bound 2
+^\[main\.increment\].*: PROVED up to bound 2$
+^\[main\.copied\].*: PROVED up to bound 2$
+^\[main\.wrong\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

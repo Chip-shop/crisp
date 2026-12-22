@@ -1,0 +1,41 @@
+CORE
+param-spelling.sv
+--frontend ebmc --top main --show-symbol-table
+activate-multi-line-match
+\* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=S module=Verilog::\$root pretty_name=main\.S$
+\* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=W module=Verilog::\$root pretty_name=main\.W$
+\* value: 1\n      \* #verilog_value: 1\n  flags: macro mode=Verilog base_name=P module=Verilog::\$root pretty_name=main\.P$
+\* value: 1\n      \* #verilog_value: 1\n  flags: macro mode=Verilog base_name=IP module=Verilog::\$root pretty_name=main\.IP$
+\* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=C1 module=Verilog::\$root pretty_name=main\.C1$
+\* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=U_NONE module=Verilog::\$root pretty_name=main\.U_NONE$
+\* value: 5\n      \* #verilog_value: 5\n  flags: macro mode=Verilog base_name=U5 module=Verilog::\$root pretty_name=main\.U5$
+\* value: 5\n      \* #verilog_value: 5\n  flags: macro mode=Verilog base_name=N5 module=Verilog::\$root pretty_name=main\.N5$
+\* value: A\n      \* #verilog_value: 4'hA\n  flags: macro mode=Verilog base_name=EL module=Verilog::\$root pretty_name=main\.EL$
+\* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=F_SAME module=Verilog::\$root pretty_name=main\.F_SAME$
+\* value: 5\n      \* #verilog_value: 4'h5\n  flags: macro mode=Verilog base_name=PB module=Verilog::\$root pretty_name=main\.c1\.PB$
+\* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=P8 module=Verilog::\$root pretty_name=main\.c1\.P8$
+\* value: 5\n      \* #verilog_value: 4'h5\n  flags: macro mode=Verilog base_name=PU module=Verilog::\$root pretty_name=main\.c1\.PU$
+\* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=PU module=Verilog::\$root pretty_name=main\.c2\.PU$
+\* value: B\n  flags: macro mode=Verilog base_name=V module=Verilog::\$root pretty_name=main\.V$
+\* value: AB\n  flags: macro mode=Verilog base_name=T module=Verilog::\$root pretty_name=main\.T$
+\* value: AB\n  flags: macro mode=Verilog base_name=WID module=Verilog::\$root pretty_name=main\.WID$
+\* value: AB\n  flags: macro mode=Verilog base_name=L module=Verilog::\$root pretty_name=main\.L$
+\* value: 1\n  flags: macro mode=Verilog base_name=VP module=Verilog::\$root pretty_name=main\.VP$
+\* value: 1\n  flags: macro mode=Verilog base_name=B32 module=Verilog::\$root pretty_name=main\.B32$
+\* value: 1\n  flags: macro mode=Verilog base_name=JP module=Verilog::\$root pretty_name=main\.JP$
+\* value: B\n  flags: macro mode=Verilog base_name=D module=Verilog::\$root pretty_name=main\.D$
+\* value: 1\n  flags: macro mode=Verilog base_name=DIR_DEC module=Verilog::\$root pretty_name=main\.DIR_DEC$
+\* value: B\n  flags: macro mode=Verilog base_name=C2 module=Verilog::\$root pretty_name=main\.C2$
+\* value: B\n  flags: macro mode=Verilog base_name=C3 module=Verilog::\$root pretty_name=main\.C3$
+\* value: AB\n  flags: macro mode=Verilog base_name=U_RANGE module=Verilog::\$root pretty_name=main\.U_RANGE$
+\* value: 5\n  flags: macro mode=Verilog base_name=I5 module=Verilog::\$root pretty_name=main\.I5$
+\* value: A\n  flags: macro mode=Verilog base_name=WIDE_LA module=Verilog::\$root pretty_name=main\.WIDE_LA$
+\* value: B\n  flags: macro mode=Verilog base_name=F_NARROW module=Verilog::\$root pretty_name=main\.F_NARROW$
+\* value: A\n  flags: macro mode=Verilog base_name=LN module=Verilog::\$root pretty_name=main\.LN$
+\* value: A\n  flags: macro mode=Verilog base_name=BN module=Verilog::\$root pretty_name=main\.BN$
+\* value: 5\n  flags: macro mode=Verilog base_name=PB module=Verilog::\$root pretty_name=main\.c2\.PB$
+\* value: 5\n  flags: macro mode=Verilog base_name=P8 module=Verilog::\$root pretty_name=main\.c2\.P8$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

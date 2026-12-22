@@ -1,0 +1,9 @@
+CORE
+clock-origin.sv
+--frontend slang --top main -D VECTOR --bound 5
+^file clock-origin\.sv line 6 column \d+: slang frontend: derived clock main\.a\.tick, using event-slot mode$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

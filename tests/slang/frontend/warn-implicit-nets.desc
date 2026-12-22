@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang --warn-implicit-nets
+slang frontend cannot honor --warn-implicit-nets
+^EXIT=2$
+^SIGNAL=0$

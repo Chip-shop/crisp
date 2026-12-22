@@ -1,0 +1,10 @@
+CORE
+async2sync.sv
+--frontend slang --bound 3
+^\[main\.pulse\] .*: ASSUMED$
+^\[main\.now\] .*: PROVED up to bound 3$
+^\[main\.bad\] .*: REFUTED$
+^\[main\.history\] .*: PROVED up to bound 3$
+^\[main\.cold\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$

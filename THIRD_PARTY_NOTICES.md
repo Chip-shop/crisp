@@ -16,15 +16,15 @@ Crisp, linked with:
 
 ## `bin/ebmc`
 
-EBMC with CBMC and MiniSat 2.2.1, as above.
+EBMC with CBMC and MiniSat 2.2.1, as above, and the Slang front end of Crisp (`src/slang-to-ebmc`).
 
 ## `bin/slang`
 
 - **slang** v11.0.0 (https://github.com/MikePopoloski/slang): MIT, `licenses/slang.txt`. It includes
   {fmt} 12.1.0 (MIT, `licenses/fmt.txt`), mimalloc 3.3.2 (MIT, `licenses/mimalloc.txt`), Boost.Unordered
   (BSL-1.0, `licenses/BSL-1.0.txt`) and BS::thread_pool (MIT, Barak Shoshany).
-- **Crisp and EBMC** embed slang with the PLENA compatibility patch
-  (`src/slang-to-ebmc/slang-v11-plena.patch` in EBMC).
+- `bin/crisp` and `bin/ebmc` embed slang with the PLENA compatibility patch
+  (`src/slang-to-ebmc/slang-v11-plena.patch`).
 
 ## `bin/smart`
 

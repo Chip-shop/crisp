@@ -1,0 +1,9 @@
+CORE
+four-state-reject.sv
+--frontend slang-strict --four-state --bound 1 --top main -D CYCLE
+combinational feedback through .*bus
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\*\* Results

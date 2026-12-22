@@ -1,0 +1,9 @@
+CORE
+oversize.sv
+--frontend slang --show-symbol-table
+cannot refer to element 65'h10000000000000000
+cannot refer to element 64'hffffffffffffffff
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

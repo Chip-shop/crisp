@@ -1,0 +1,9 @@
+CORE
+unclocked-two-clocks.sv
+--frontend slang --slang-default-clock clk1 --bound 5 --slang-clock-mode single
+^file unclocked-two-clocks\.sv line 5 column \d+: error: slang frontend: non-single-clock posedge not supported$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

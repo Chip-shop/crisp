@@ -1,0 +1,6 @@
+CORE
+unit-typedef-range.sv
+--frontend ebmc -D BIT --bound 3
+^\[main\.lsb\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

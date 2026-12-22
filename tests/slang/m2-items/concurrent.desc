@@ -1,0 +1,10 @@
+CORE
+concurrent.sv
+--frontend slang-strict --bound 5
+^\[main\.blk\.guard\] assume always main\.d: ASSUMED$
+^\[main\.blk\.p\] always main\.d: PROVED up to bound 5$
+^\[main\.blk\.assert\.1\] always !main\.d: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

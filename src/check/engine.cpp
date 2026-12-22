@@ -28,9 +28,7 @@
 #include <verilog/verilog_language.h>
 #include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_types.h>
-#ifdef HAVE_SLANG
 #include <slang-to-ebmc/slang_frontend.h>
-#endif
 
 #include <algorithm>
 #include <atomic>
@@ -50,6 +48,9 @@
 #include <unistd.h>
 
 namespace crisp::check {
+
+// EBMC's property lowering and checker consult the registry too, not only resident sessions.
+[[maybe_unused]] static const bool slang_registered = (slang_register_frontend(), true);
 
 bool on_path(const std::string& program) {
     const char* path = std::getenv("PATH");
@@ -147,11 +148,7 @@ std::string reset_expression(const front::Reset& reset, const std::string& top) 
 
 std::string slang_frontend_arg(const front::Task& task) {
     if (front::model_task(task) || task.frontend.value != front::Frontend::slang) return {};
-#ifdef HAVE_SLANG
     return task.rtl_mode.value == front::RtlMode::strict ? "slang-strict" : "slang";
-#else
-    throw std::runtime_error("frontend slang requires a Crisp build with slang support");
-#endif
 }
 
 using ClockMode = resident_open_optionst::clock_modet;
@@ -513,9 +510,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     CertificationNotes messages(cmd, "Crisp");
     messages.set_verbosity(messaget::M_WARNING);
     Verilog language(cmd, messages);
-#ifdef HAVE_SLANG
     if (!slang_frontend_arg(task).empty()) language.typed_frontend = slang_elaborate;
-#endif
     const auto report_undriven = [&](const auto& undriven) {
         for (const auto& net : undriven)
             reporter.send(0, "undriven", "undriven " + net.name + " at " +
@@ -742,15 +737,10 @@ std::shared_ptr<Resident> open_resident(const front::Task& task) {
     options.prepare = [&](transition_systemt& system) {
         if (task.reset) Verilog(cmd, messages).apply_reset(task, system);
     };
-#ifdef HAVE_SLANG
     if (const auto fe = slang_frontend_arg(task); !fe.empty()) {
         options.slang_clock_mode = clock_mode(task);
-        const auto mode = fe == "slang-strict"
-            ? resident_sessiont::frontendt::SLANG_STRICT
-            : resident_sessiont::frontendt::SLANG;
-        return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages, mode))});
+        return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages, fe))});
     }
-#endif
     return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages))});
 }
 

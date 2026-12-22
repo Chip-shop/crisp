@@ -1,0 +1,9 @@
+CORE
+retry-unsafe-bound.sv
+--frontend slang --bound 3
+slang frontend: unsafe temporal bound on retry
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+native decides

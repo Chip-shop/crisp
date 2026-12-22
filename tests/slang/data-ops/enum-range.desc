@@ -1,0 +1,15 @@
+CORE
+enum-range.sv
+--frontend slang-strict --bound 2
+^\[main\.values\] .*: PROVED up to bound 2$
+^\[main\.order\] .*: PROVED up to bound 2$
+^\[main\.decode\] .*: PROVED up to bound 2$
+^\[main\.narrow\] .*: PROVED up to bound 2$
+^\[main\.sign_ext\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.wrong_cast\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

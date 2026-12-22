@@ -1,0 +1,6 @@
+CORE
+unit-typedef.sv
+--frontend ebmc --bound 3
+^\[main\.p\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

@@ -1,0 +1,9 @@
+CORE
+logical.sv
+--frontend slang-strict --bound 2
+^\[main\.0\.imply\] .*: PROVED up to bound 2$
+^\[main\.0\.eager\] .*: PROVED up to bound 2$
+^\[main\.truth\] .*: PROVED up to bound 2$
+^\[main\.vectors\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

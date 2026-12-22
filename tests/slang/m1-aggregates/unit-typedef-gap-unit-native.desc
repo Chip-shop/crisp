@@ -1,0 +1,7 @@
+CORE
+unit-typedef-gap.sv
+--frontend ebmc --top main -D UNIT --bound 3
+^\[main\.p\] always \(main\.a \|=> main\.q\): PROVED up to bound 3$
+^\[main\.ok\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

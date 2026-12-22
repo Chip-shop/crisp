@@ -1,0 +1,6 @@
+CORE
+gated.sv
+--frontend slang --top gated --clock-gate-contract gated.contract --reset gated.rst_ni
+--clock-gate-contract conflicts with --reset
+^EXIT=2$
+^SIGNAL=0$

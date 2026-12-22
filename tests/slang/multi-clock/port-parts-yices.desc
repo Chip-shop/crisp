@@ -1,0 +1,13 @@
+CORE
+port-parts.sv
+--frontend slang-strict --top main --bound 1 --yices
+^\[main\.0\.bit_final\] .*: REFUTED$
+^\[main\.0\.bit_deferred\] .*: REFUTED$
+^\[main\.0\.range_final\] .*: REFUTED$
+^\[main\.0\.member_final\] .*: REFUTED$
+^\[main\.0\.word_final\] .*: REFUTED$
+^\[main\.0\.chain_final\] .*: REFUTED$
+^\[main\.0\.open_final\] .*: REFUTED$
+^\[main\.0\.same\] .*: PROVED up to bound 1$
+^EXIT=10$
+^SIGNAL=0$

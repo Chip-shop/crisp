@@ -1,0 +1,6 @@
+CORE
+package-fields.sv
+--frontend slang-strict --slang-multi-clock -D CYCLE --show-properties
+combinational feedback through
+^EXIT=2$
+^SIGNAL=0$

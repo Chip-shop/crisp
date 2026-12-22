@@ -1,0 +1,21 @@
+CORE
+hier-top-logic-ops.sv
+--frontend slang --top main --bound 3
+^\[main\.p_unary\] .*: PROVED up to bound 3$
+^\[main\.p_arith\] .*: PROVED up to bound 3$
+^\[main\.p_bitwise\] .*: PROVED up to bound 3$
+^\[main\.p_logical\] .*: PROVED up to bound 3$
+^\[main\.p_rel\] .*: PROVED up to bound 3$
+^\[main\.p_shift\] .*: PROVED up to bound 3$
+^\[main\.p_concat\] .*: PROVED up to bound 3$
+^\[main\.p_cond\] .*: PROVED up to bound 3$
+^\[main\.p_cast\] .*: PROVED up to bound 3$
+^\[main\.p_select\] .*: PROVED up to bound 3$
+^\[main\.p_const_calls\] .*: PROVED up to bound 3$
+^\[main\.p_logic_idx_in\] .*: PROVED up to bound 3$
+^\[main\.p_logic_idx_oob\] .*: PROVED up to bound 3$
+^\[main\.p_bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend:

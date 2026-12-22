@@ -1,0 +1,14 @@
+CORE
+retry-abort.sv
+--frontend slang --k-induction --bound 8 --trace
+slang frontend: unused compilation-unit checker at .* not supported; using --frontend ebmc for this design
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.range_disabled\] .*: UNSUPPORTED: unsupported by k-induction$
+^\[main\.early\] .*: UNSUPPORTED: unsupported by k-induction$
+^\[main\.plain\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+on retry
+^\[main\.early\] .*: (PROVED|REFUTED)
+^Counterexample:

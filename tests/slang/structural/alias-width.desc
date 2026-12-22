@@ -1,0 +1,6 @@
+CORE
+alias-slice.sv
+--frontend slang-strict -D WIDTH --show-trans
+all aliased nets must have the same width
+^EXIT=2$
+^SIGNAL=0$

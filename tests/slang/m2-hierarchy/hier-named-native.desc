@@ -1,0 +1,8 @@
+CORE
+hier-named.sv
+--frontend ebmc --top main --bound 5
+^\[main\.c\.captured\] always main\.c\.capture: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

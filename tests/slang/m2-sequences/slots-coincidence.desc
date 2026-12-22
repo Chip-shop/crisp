@@ -1,0 +1,17 @@
+CORE
+slots.sv
+--frontend slang-strict --slang-multi-clock --top coincidence --bound 3
+^\[coincidence\.launched\] .*: PROVED$
+^\[coincidence\.inc\] .*: REFUTED$
+^\[coincidence\.strict\] .*: PROVED up to bound 3$
+^\[coincidence\.now\] .*: REFUTED$
+^\[coincidence\.later\] .*: PROVED up to bound 3$
+^\[coincidence\.first_only\] .*: REFUTED up to bound 3$
+^\[coincidence\.completed\] .*: PROVED$
+^\[coincidence\.required\] .*: REFUTED$
+^\[coincidence\.vacuous\] .*: PROVED up to bound 3$
+^\[coincidence\.no_hit\] .*: REFUTED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

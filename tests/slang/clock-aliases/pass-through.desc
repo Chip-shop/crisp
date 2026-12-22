@@ -1,0 +1,6 @@
+CORE
+derived.sv
+--frontend slang-strict --bound 4
+^\[main\.follows\].*: PROVED up to bound 4$
+^EXIT=0$
+^SIGNAL=0$

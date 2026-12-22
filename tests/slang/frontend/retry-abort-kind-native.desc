@@ -1,0 +1,12 @@
+CORE
+retry-abort.sv
+--frontend ebmc --k-induction --bound 8 --trace
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.range_disabled\] .*: UNSUPPORTED: unsupported by k-induction$
+^\[main\.early\] .*: UNSUPPORTED: unsupported by k-induction$
+^\[main\.plain\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.early\] .*: (PROVED|REFUTED)
+^Counterexample:

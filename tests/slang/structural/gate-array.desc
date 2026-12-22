@@ -1,0 +1,10 @@
+CORE
+gate-array.sv
+--frontend slang-strict --bound 2
+^\[main\.products\] .*: PROVED up to bound 2$
+^\[main\.sums\] .*: PROVED up to bound 2$
+^\[main\.parities\] .*: PROVED up to bound 2$
+^\[main\.outputs_ok\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

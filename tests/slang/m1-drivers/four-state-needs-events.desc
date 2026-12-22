@@ -1,0 +1,9 @@
+CORE
+four-state-slots.sv
+--frontend slang-strict --four-state --bound 5 --slang-clock-mode single
+mixed or derived clocks with --four-state .*--slang-multi-clock
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\*\* Results

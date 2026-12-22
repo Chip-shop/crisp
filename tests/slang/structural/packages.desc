@@ -1,0 +1,8 @@
+CORE
+packages.sv
+--frontend slang-strict --bound 2
+^\[main\.g\.roundtrip\] .*: PROVED up to bound 2$
+^\[main\.check_state\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

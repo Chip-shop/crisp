@@ -1,0 +1,7 @@
+CORE
+unconnected-drive.sv
+--frontend slang-strict --bound 3
+^\[main\.pulls\] .*: PROVED up to bound 3$
+^\[main\.explicit_value\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

@@ -1,0 +1,7 @@
+CORE
+main.sv
+--frontend slang-strict --top descending --bound 1
+\[descending.g\[3\].signed_index\].*PROVED
+\[descending.g\[1\].signed_index\].*PROVED
+^EXIT=0$
+^SIGNAL=0$

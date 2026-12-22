@@ -1,0 +1,11 @@
+CORE
+enum-scalar.sv
+--frontend slang-strict --bound 5
+^\[main\.p_cmp\] .*: PROVED up to bound 5$
+^\[main\.p_val\] .*: PROVED up to bound 5$
+^\[main\.p_track\] .*: PROVED up to bound 5$
+^\[main\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

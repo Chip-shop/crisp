@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang -D COUNTBITS_GUARD -p main.good --bound 3 --smt2
+error: refusing export without unsupported assumption main\.guard$
+^EXIT=6$
+^SIGNAL=0$

@@ -1,0 +1,14 @@
+CORE
+free-x.sv
+--frontend slang-strict --bound 2
+^\[main\.valid\].*: PROVED up to bound 2$
+^\[main\.overlap\].*: PROVED up to bound 2$
+^\[main\.zero\].*: REFUTED$
+^\[main\.one\].*: REFUTED$
+^\[main\.word_zero\].*: REFUTED$
+^\[main\.word_one\].*: REFUTED$
+^\[main\.lane_zero\].*: REFUTED$
+^\[main\.lane_one\].*: REFUTED$
+^\[main\.partial\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

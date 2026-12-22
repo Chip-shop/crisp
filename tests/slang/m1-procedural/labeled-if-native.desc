@@ -1,0 +1,8 @@
+CORE
+labeled-if.sv
+--frontend ebmc --top main --bound 3
+^\[main\.0\.assume\.1\] .*: ASSUMED$
+^\[main\.0\.p_reset\] .*: PROVED up to bound 3$
+^\[main\.0\.p_unguarded\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

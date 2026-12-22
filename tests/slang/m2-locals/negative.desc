@@ -1,0 +1,10 @@
+CORE
+negative-local.sv
+--frontend slang --bound 6
+^\[main\.guard\] .*: UNSUPPORTED: named assertion body$
+^\[main\.keep\] .*: PROVED up to bound 6$
+^\[main\.verdict\] .*: INCONCLUSIVE$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

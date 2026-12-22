@@ -1,0 +1,18 @@
+CORE
+stream.sv
+--frontend slang-strict --bound 2
+^\[main\.same\] .*: PROVED up to bound 2$
+^\[main\.bits\] .*: PROVED up to bound 2$
+^\[main\.blocks\] .*: PROVED up to bound 2$
+^\[main\.tail\] .*: PROVED up to bound 2$
+^\[main\.unpack\] .*: PROVED up to bound 2$
+^\[main\.record\] .*: PROVED up to bound 2$
+^\[main\.split\] .*: PROVED up to bound 2$
+^\[main\.nested\] .*: PROVED up to bound 2$
+^\[main\.bad_order\] .*: REFUTED$
+^\[main\.bad_unpack\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

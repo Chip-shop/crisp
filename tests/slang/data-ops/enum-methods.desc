@@ -1,0 +1,10 @@
+CORE
+enum-methods.sv
+--frontend slang-strict --bound 2
+^\[main\.queries\].*: PROVED up to bound 2$
+^\[main\.wrap\].*: PROVED up to bound 2$
+^\[main\.dynamic\].*: PROVED up to bound 2$
+^\[main\.invalid\].*: PROVED up to bound 2$
+^\[main\.wrong\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

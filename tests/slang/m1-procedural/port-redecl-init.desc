@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top port_redecl_init --bound 3
+^\[port_redecl_init\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

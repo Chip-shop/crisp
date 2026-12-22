@@ -1,0 +1,14 @@
+CORE
+loops.sv
+--frontend slang-strict --bound 2
+^\[main\.counts\] .*: PROVED up to bound 2$
+^\[main\.packed_indices\] .*: PROVED up to bound 2$
+^\[main\.unpacked_indices\] .*: PROVED up to bound 2$
+^\[main\.omitted\] .*: PROVED up to bound 2$
+^\[main\.pretest\] .*: REFUTED$
+^\[main\.reversed\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

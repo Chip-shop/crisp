@@ -1,0 +1,9 @@
+CORE
+unclocked.sv
+--frontend ebmc -D REFUTED --bound 5
+^main\.p: finite bad frame 2 has an infinite extension by totality$
+^\[main\.p\] always main\.follows: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend

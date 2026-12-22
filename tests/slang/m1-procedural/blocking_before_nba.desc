@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top blocking_before_nba --bound 3
+^\[blocking_before_nba\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

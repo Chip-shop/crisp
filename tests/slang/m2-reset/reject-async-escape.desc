@@ -1,0 +1,6 @@
+CORE
+async-invalid.sv
+--frontend slang-strict --show-trans -D ESCAPE
+slang frontend: outside write to async-reset variable not supported
+^EXIT=2$
+^SIGNAL=0$

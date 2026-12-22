@@ -1,0 +1,18 @@
+CORE
+slot-abort.sv
+--frontend slang-strict --slang-multi-clock --top nba --bound 4
+^\[nba\.inherited\] .*: PROVED up to bound 4$
+^\[nba\.disabled\] .*: REFUTED up to bound 4$
+^\[nba\.override_off\] .*: REFUTED$
+^\[nba\.sampled\] .*: REFUTED$
+^\[nba\.abort_sample\] .*: REFUTED$
+^\[nba\.active\] .*: PROVED up to bound 4$
+^\[nba\.middle\] .*: PROVED up to bound 4$
+^\[nba\.mutant\] .*: REFUTED$
+^\[nba\.fresh\] .*: PROVED$
+^\[nba\.fresh_wait\] .*: REFUTED$
+^\[nba\.post\] .*: REFUTED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

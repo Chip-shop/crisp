@@ -1,0 +1,9 @@
+CORE
+limit.sv
+--frontend slang -D BAD --bound 1
+generate loop hit maximum step limit
+undeclared_name
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,6 @@
+coral-w4-env1-env2.v1
+ENV1 gated.test_enable_i
+ENV2 gated.rst_ni gated.clk_i
+RstSync gated.sync
+reset-mux gated.core_reset
+ClockGate gated.child

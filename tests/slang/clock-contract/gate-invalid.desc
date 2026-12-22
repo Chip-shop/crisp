@@ -1,0 +1,6 @@
+CORE
+gated.sv
+--frontend slang --top gated --clock-gate-contract bad.contract
+ENV1/ENV2 port binding mismatch
+^EXIT=2$
+^SIGNAL=0$

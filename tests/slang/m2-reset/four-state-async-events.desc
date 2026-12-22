@@ -1,0 +1,9 @@
+CORE
+four-state-async.sv
+--frontend slang-strict --four-state --slang-multi-clock -D EVENTS --bound 4
+^\[main\.3\.idle\] .*: ASSUMED$
+^\[main\.3\.reset_value\] .*: PROVED up to bound 4$
+^\[main\.3\.check_x\] .*: PROVED up to bound 4$
+^\[main\.3\.reached\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$

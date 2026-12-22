@@ -1,0 +1,15 @@
+CORE
+bitstream-cast.sv
+--frontend slang-strict --bound 2
+^\[main\.order\] .*: PROVED up to bound 2$
+^\[main\.nested\] .*: PROVED up to bound 2$
+^\[main\.packed_order\] .*: PROVED up to bound 2$
+^\[main\.union_view\] .*: PROVED up to bound 2$
+^\[main\.fields\] .*: PROVED up to bound 2$
+^\[main\.sizing\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

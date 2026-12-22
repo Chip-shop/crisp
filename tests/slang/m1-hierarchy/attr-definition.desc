@@ -1,0 +1,8 @@
+CORE
+guard.sv
+--frontend slang-strict --top attr_definition --show-symbol-table
+^  Verilog::\$root\.attr_definition\.u\.q$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

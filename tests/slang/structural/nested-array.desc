@@ -1,0 +1,10 @@
+CORE
+nested-array.sv
+--frontend slang-strict --bound 2
+^\[main\.u\[0\]\[2\]\.lane\] .*: PROVED up to bound 2$
+^\[main\.u\[1\]\[3\]\.lane\] .*: PROVED up to bound 2$
+^\[main\.result\] .*: PROVED up to bound 2$
+^\[main\.order_ok\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

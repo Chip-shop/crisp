@@ -1,0 +1,7 @@
+CORE
+enum-sys.sv
+--frontend ebmc --bound 3
+^\[main\.enc\] .*: PROVED up to bound 3$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

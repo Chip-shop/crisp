@@ -1,0 +1,6 @@
+CORE
+zd-alias.sv
+--frontend ebmc -D OUT --top main --bound 3
+^\[main\.init\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

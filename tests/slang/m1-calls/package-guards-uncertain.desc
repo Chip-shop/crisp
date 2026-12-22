@@ -1,0 +1,6 @@
+CORE
+package-guards.sv
+--frontend slang-strict --top uncertain --show-properties
+impure package subroutine positive not supported
+^EXIT=2$
+^SIGNAL=0$

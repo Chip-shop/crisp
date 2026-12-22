@@ -1,0 +1,8 @@
+CORE
+unsafe.sv
+--frontend slang-strict --top tagged_scalar --show-symbol-table
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported
+using --frontend ebmc

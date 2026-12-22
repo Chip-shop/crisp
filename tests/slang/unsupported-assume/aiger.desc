@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang -D COUNTBITS_GUARD --property main.verdict --aiger
+error: refusing export without unsupported assumption main\.guard$
+^EXIT=6$
+^SIGNAL=0$

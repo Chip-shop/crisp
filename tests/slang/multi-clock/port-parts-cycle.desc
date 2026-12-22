@@ -1,0 +1,6 @@
+CORE
+port-parts.sv
+--frontend slang-strict --top main --bound 1 -D CYCLE --slang-multi-clock
+combinational feedback through .*loop$
+^EXIT=2$
+^SIGNAL=0$

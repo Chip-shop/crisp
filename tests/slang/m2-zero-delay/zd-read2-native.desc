@@ -1,0 +1,11 @@
+CORE
+zd.sv
+--frontend ebmc -D READ2 --top main --bound 3
+^\[main\.one\] .*: PROVED up to bound 3$
+^\[main\.zero\] .*: REFUTED$
+^\[main\.bread\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+IEEE: b reads the old a in the active region, so b == 1 is not provable; native agrees.

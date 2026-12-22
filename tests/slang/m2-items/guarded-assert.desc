@@ -1,0 +1,10 @@
+CORE
+guarded-assert.sv
+--frontend slang-strict --bound 5
+^\[main\.blk\.checked\.assume\.1\] assume always main\.d: ASSUMED$
+^\[main\.blk\.checked\.p\] always main\.d: PROVED up to bound 5$
+^\[main\.outside\] always main\.d: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

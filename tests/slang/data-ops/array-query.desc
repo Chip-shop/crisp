@@ -1,0 +1,12 @@
+CORE
+array-query.sv
+--frontend slang-strict --bound 2
+^\[main\.bounds\] .*: PROVED up to bound 2$
+^\[main\.shape\] .*: PROVED up to bound 2$
+^\[main\.loop_copy\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

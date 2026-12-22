@@ -1,0 +1,8 @@
+CORE
+unclocked.sv
+--frontend slang-strict --bound 5
+^error: unclocked\.sv:14:23: error: sequence has no explicit clocking event and one cannot be inferred from context$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,11 @@
+CORE
+operators.sv
+--frontend slang-strict --bound 5
+^\[main\.first\].*: PROVED up to bound 5$
+^\[main\.second\].*: PROVED up to bound 5$
+^\[main\.shift\].*: PROVED up to bound 5$
+^\[main\.less\].*: PROVED up to bound 5$
+^\[main\.truncate\].*: PROVED up to bound 5$
+^\[main\.nonzero\].*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$

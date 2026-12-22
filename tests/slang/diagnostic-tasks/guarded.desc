@@ -1,0 +1,7 @@
+CORE
+tasks.sv
+--frontend slang --top selected --assert-diagnostic-tasks warning,error --bound 0
+\$warning_.*PROVED
+\$error_.*PROVED
+^EXIT=0$
+^SIGNAL=0$

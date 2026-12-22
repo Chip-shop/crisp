@@ -1,0 +1,9 @@
+CORE
+ar-events.sv
+--frontend slang-strict --slang-multi-clock --top held --bound 3
+^\[held\.levels\] .*: ASSUMED$
+^\[held\.4\.phantom\] .*: PROVED up to bound 3$
+^\[held\.reset_wins\] .*: PROVED up to bound 3$
+^\[held\.mutant\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

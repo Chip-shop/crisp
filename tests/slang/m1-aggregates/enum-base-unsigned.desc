@@ -1,0 +1,9 @@
+CORE
+enum-base.sv
+--frontend slang-strict --bound 3
+^\[main\.pos\] .*: PROVED up to bound 3$
+^\[main\.neg\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

@@ -1,0 +1,7 @@
+CORE
+package-guards.sv
+--frontend slang-strict --top main --bound 2
+^\[main\.constant_call\] .*: PROVED up to bound 2$
+^\[main\.runtime_call\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

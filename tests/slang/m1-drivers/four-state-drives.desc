@@ -1,0 +1,17 @@
+CORE
+four-state-drives.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.5\.overlap\] .*: PROVED up to bound 2$
+^\[main\.5\.enabled\] .*: PROVED up to bound 2$
+^\[main\.5\.disabled\] .*: PROVED up to bound 2$
+^\[main\.5\.ambiguous\] .*: PROVED up to bound 2$
+^\[main\.5\.release_bus\] .*: PROVED up to bound 2$
+^\[main\.5\.retain\] .*: PROVED up to bound 2$
+^\[main\.5\.mutant\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+::read_x
+#zero_x_value
+^warning:

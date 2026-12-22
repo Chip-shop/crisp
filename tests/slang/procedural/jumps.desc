@@ -1,0 +1,14 @@
+CORE
+jumps.sv
+--frontend slang-strict --bound 2
+^\[main\.counted\] .*: PROVED up to bound 2$
+^\[main\.dimensions\] .*: PROVED up to bound 2$
+^\[main\.tested\] .*: PROVED up to bound 2$
+^\[main\.steps\] .*: PROVED up to bound 2$
+^\[main\.fallthrough\] .*: REFUTED$
+^\[main\.inner_only\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

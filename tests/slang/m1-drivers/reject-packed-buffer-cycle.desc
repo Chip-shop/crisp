@@ -1,0 +1,8 @@
+CORE
+packed-buffer.sv
+--frontend slang-strict --four-state -D CYCLE --bound 2
+combinational feedback through
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

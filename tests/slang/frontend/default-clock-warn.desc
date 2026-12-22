@@ -1,0 +1,10 @@
+CORE
+default-clock-warn.sv
+--frontend slang --slang-default-clock clk --bound 5
+^slang frontend: unclocked properties use default clocking @\(posedge clk\) \(--slang-default-clock\)$
+^\[main\.p\] .*: PROVED up to bound 5$
+default-clock-warn\.sv:8:
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

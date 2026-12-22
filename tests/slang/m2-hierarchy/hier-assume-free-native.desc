@@ -1,0 +1,8 @@
+CORE
+hier-assume.sv
+--frontend ebmc --top main --bound 5 -D NO_ENV
+^\[main\.c\.p\] always \(main\.c\.q \|-> !main\.c\.a\): REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

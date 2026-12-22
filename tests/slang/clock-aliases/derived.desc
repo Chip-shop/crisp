@@ -1,0 +1,9 @@
+CORE
+derived.sv
+--frontend slang -D GATED --bound 4 --slang-clock-mode single
+derived clock main.g .*--clock-gate-contract
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+PROVED

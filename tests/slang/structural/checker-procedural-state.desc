@@ -1,0 +1,6 @@
+CORE
+checker-procedural.sv
+--frontend slang-strict -D STATE --bound 4
+slang frontend: unsupported procedural checker member not supported
+^EXIT=2$
+^SIGNAL=0$

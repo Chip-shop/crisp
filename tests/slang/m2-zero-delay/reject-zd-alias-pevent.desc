@@ -1,0 +1,6 @@
+CORE
+zd-alias.sv
+--frontend slang-strict -D PEVENT --top main --bound 3 --slang-clock-mode single
+slang frontend: statement Timed not supported
+^EXIT=2$
+^SIGNAL=0$

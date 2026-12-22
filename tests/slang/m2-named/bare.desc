@@ -1,0 +1,10 @@
+CORE
+bare.sv
+--frontend slang-strict --bound 6
+^\[main\.bare\] .*: REFUTED$
+^\[main\.called\] .*: REFUTED$
+^\[main\.control\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

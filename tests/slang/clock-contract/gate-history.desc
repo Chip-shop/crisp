@@ -1,0 +1,6 @@
+CORE
+gated.sv
+--frontend slang --clock-gate-contract gated.contract -D BAD_HISTORY
+non-two-state sample
+^EXIT=2$
+^SIGNAL=0$

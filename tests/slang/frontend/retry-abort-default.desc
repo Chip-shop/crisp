@@ -1,0 +1,14 @@
+CORE
+retry-abort.sv
+--frontend slang --trace
+slang frontend: unused compilation-unit checker at .* not supported; using --frontend ebmc for this design
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.range_disabled\] .*: PROVED up to bound 5$
+^\[main\.early\] .*: UNKNOWN$
+^\[main\.plain\] .*: PROVED \(CT=15\)$
+^EXIT=10$
+^SIGNAL=0$
+--
+on retry
+^\[main\.early\] .*: (PROVED|REFUTED)
+^Counterexample:

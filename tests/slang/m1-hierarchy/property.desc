@@ -1,0 +1,10 @@
+CORE
+main.sv
+--frontend slang-strict --top main --property main.right.connected --bound 3
+^\[main\.right\.connected\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+^\[main\.left\.
+^\[main\.right\.assert\.
+^\[main\.same\]

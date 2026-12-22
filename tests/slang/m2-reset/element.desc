@@ -1,0 +1,9 @@
+CORE
+element.sv
+--frontend slang-strict --top main --bound 4
+^\[main\.reset\] .*: PROVED up to bound 4$
+^\[main\.data\] .*: PROVED up to bound 4$
+^\[main\.held\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

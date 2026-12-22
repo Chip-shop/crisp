@@ -1,0 +1,6 @@
+CORE
+alias-slice.sv
+--frontend slang-strict -D DYNAMIC --show-trans
+reference to non-constant variable 'i'
+^EXIT=2$
+^SIGNAL=0$

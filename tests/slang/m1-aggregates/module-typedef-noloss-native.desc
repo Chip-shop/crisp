@@ -1,0 +1,9 @@
+CORE
+module-typedef-noloss.sv
+--frontend ebmc --bound 3
+^\[main\.p_ok\] .*: PROVED up to bound 3$
+^\[main\.cover\.1\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+slang frontend

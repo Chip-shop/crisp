@@ -1,0 +1,9 @@
+CORE
+earlier.sv
+--frontend slang-strict --bound 8
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.retained\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

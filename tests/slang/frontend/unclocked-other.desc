@@ -1,0 +1,9 @@
+CORE
+unclocked-other.sv
+--frontend slang --bound 5
+^error: unclocked-other\.sv:9:3: error: 'always' procedure does not advance time and so will create a simulation deadlock$
+^unclocked-other\.sv:11:23: error: sequence has no explicit clocking event and one cannot be inferred from context$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

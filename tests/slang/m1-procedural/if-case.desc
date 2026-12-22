@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top main --bound 3
+^\[main\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

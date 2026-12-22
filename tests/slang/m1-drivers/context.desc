@@ -1,0 +1,10 @@
+CORE
+context.sv
+--frontend slang-strict --bound 5
+^\[main\.sign_ext\].*: PROVED up to bound 5$
+^\[main\.zero_ext\].*: PROVED up to bound 5$
+^\[main\.arm\].*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

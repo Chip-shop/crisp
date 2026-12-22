@@ -1,0 +1,8 @@
+CORE
+ar.sv
+--frontend slang-strict -D LEGACY -D LOW --k-induction
+^\[main\.p\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

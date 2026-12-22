@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top block_id_control --bound 3
+^\[block_id_control\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

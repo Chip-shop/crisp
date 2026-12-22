@@ -1,0 +1,9 @@
+CORE
+inferred.sv
+--frontend slang-strict --bound 2
+^\[main\.inherited\].*: PROVED up to bound 2$
+^\[main\.override_disable\].*: REFUTED$
+^\[main\.same\].*: PROVED up to bound 2$
+^\[main\.wrong\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,10 @@
+CORE
+alias.sv
+--frontend slang-strict --bound 5
+^\[main\.shared\].*: PROVED up to bound 5$
+^\[main\.parent\].*: PROVED up to bound 5$
+^\[main\.other\].*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

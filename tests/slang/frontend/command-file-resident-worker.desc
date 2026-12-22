@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict -f command-file-resident-worker.f
+slang frontend cannot honor --resident-worker
+^EXIT=2$
+^SIGNAL=0$

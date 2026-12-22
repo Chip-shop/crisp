@@ -1,0 +1,6 @@
+CORE
+virtual-interface.sv
+--frontend slang-strict --show-trans
+slang frontend: virtual interface not supported
+^EXIT=2$
+^SIGNAL=0$

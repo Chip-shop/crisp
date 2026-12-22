@@ -1,0 +1,20 @@
+CORE
+qualified.sv
+--frontend slang-strict --bound 2
+^file .*qualified\.sv line 5 column \d+: slang \[widening\] qualified if statement$
+^file .*qualified\.sv line 11 column \d+: slang \[widening\] wildcard case statement$
+slang \[omission\] unique if violation checks omitted$
+slang \[omission\] unique0 if violation checks omitted$
+slang \[omission\] priority if violation checks omitted$
+slang \[omission\] unique case violation checks omitted$
+slang \[omission\] unique0 case violation checks omitted$
+slang \[omission\] priority case violation checks omitted$
+^\[main\.branches\] .*: PROVED up to bound 2$
+^\[main\.items\] .*: PROVED up to bound 2$
+^\[main\.overlap\] .*: REFUTED$
+^\[main\.missing\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

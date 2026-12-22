@@ -1,0 +1,15 @@
+CORE
+gates.sv
+--frontend slang-strict --slang-multi-clock --bound 3
+^\[main\.0\.active\] .*: PROVED up to bound 3$
+^\[main\.0\.sampled\] .*: PROVED up to bound 3$
+^\[main\.1\.same\] .*: PROVED up to bound 3$
+^\[main\.1\.two\] .*: PROVED$
+^\[main\.from_nba\] .*: PROVED$
+^\[main\.from_input\] .*: PROVED$
+^\[main\.falling\] .*: PROVED$
+^\[main\.mutant\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,9 @@
+CORE
+four-state-async.sv
+--frontend slang-strict --four-state --bound 3
+^\[main\.active\] .*: PROVED up to bound 3$
+^\[main\.release_q\] .*: PROVED up to bound 3$
+^\[main\.unknown_q\] .*: PROVED up to bound 3$
+^\[main\.hold_q\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

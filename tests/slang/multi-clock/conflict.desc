@@ -1,0 +1,6 @@
+CORE
+edges.sv
+--frontend slang-strict --top main --bound 2 --slang-multi-clock --slang-clock-mode single
+--slang-multi-clock conflicts with --slang-clock-mode single
+^EXIT=2$
+^SIGNAL=0$

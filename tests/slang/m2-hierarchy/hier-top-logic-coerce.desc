@@ -1,0 +1,10 @@
+CORE
+hier-top-logic-coerce.sv
+--frontend slang --top main --bound 3
+slang frontend: unsupported property Assert
+^\[main\.p\] .*: UNSUPPORTED:
+^EXIT=10$
+^SIGNAL=0$
+--
+PROVED
+REFUTED

@@ -1,0 +1,8 @@
+CORE
+packed-port.sv
+--frontend slang-strict --top main --bound 2
+^\[main\.u\..*assert\.1\] .*: PROVED up to bound 2$
+^\[main\.order\] .*: PROVED up to bound 2$
+^\[main\.bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

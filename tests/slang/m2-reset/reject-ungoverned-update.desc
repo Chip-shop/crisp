@@ -1,0 +1,9 @@
+CORE
+ungoverned.sv
+--frontend slang --bound 5 -D UPDATE --slang-clock-mode single
+^file ungoverned\.sv line \d+ column \d+: error: slang frontend: asynchronous reset process with updates outside its reset test requires a verified pass-through, --slang-clock-mode multi or --clock-gate-contract$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

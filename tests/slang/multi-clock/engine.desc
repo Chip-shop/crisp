@@ -1,0 +1,10 @@
+CORE
+edges.sv
+--frontend slang-strict --slang-multi-clock --top main --bound 2 --k-induction
+--slang-multi-clock does not support --k-induction
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+Generating Decision Problem
+Results:

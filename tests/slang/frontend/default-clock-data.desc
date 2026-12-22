@@ -1,0 +1,12 @@
+CORE
+default-clock-data.sv
+--frontend slang --slang-default-clock clk --bound 5 --slang-clock-mode single
+^file default-clock-data\.sv line 5 column 23: error: slang frontend: clock main\.clk read as data requires .*$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)
+--
+The sampled clock is 0 at its own edge, so a free value would refute the
+property, which holds.

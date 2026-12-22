@@ -1,0 +1,6 @@
+CORE
+tasks.sv
+--frontend slang --top selected --assert-diagnostic-tasks warning,warning
+--assert-diagnostic-tasks expects a comma-separated selection
+^EXIT=2$
+^SIGNAL=0$

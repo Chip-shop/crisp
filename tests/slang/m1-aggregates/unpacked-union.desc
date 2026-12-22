@@ -1,0 +1,7 @@
+CORE
+unpacked-union.sv
+--frontend slang-strict --bound 4
+^\[main\.alias_ok\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

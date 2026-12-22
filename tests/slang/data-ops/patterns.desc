@@ -1,0 +1,17 @@
+CORE
+patterns.sv
+--frontend slang-strict --bound 2
+^\[main\.positional\] .*: PROVED up to bound 2$
+^\[main\.named\] .*: PROVED up to bound 2$
+^\[main\.repeated\] .*: PROVED up to bound 2$
+^\[main\.fields\] .*: PROVED up to bound 2$
+^\[main\.resize\] .*: PROVED up to bound 2$
+^\[main\.nested\] .*: PROVED up to bound 2$
+^\[main\.keys\] .*: PROVED up to bound 2$
+^\[main\.bad_key\] .*: REFUTED$
+^\[main\.bad_field\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

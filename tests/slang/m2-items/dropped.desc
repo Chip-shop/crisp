@@ -1,0 +1,13 @@
+CORE
+dropped.sv
+--frontend slang --bound 3
+^\[main\.guard\].*: UNSUPPORTED: system or method call$
+^\[main\.safe\].*: PROVED up to bound 3$
+^\[main\.counterexample\].*: INCONCLUSIVE$
+^\[main\.possible\].*: INCONCLUSIVE$
+^\[main\.impossible\].*: REFUTED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+Writing VCD file

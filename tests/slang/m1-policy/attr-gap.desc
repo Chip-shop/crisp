@@ -1,0 +1,10 @@
+CORE
+attr-gap.sv
+--frontend slang --top main --bound 3
+^file .*attr-gap\.sv line 4 column \d+: slang frontend: attribute keep with an unsupported property (Assert|Assume) at .* not supported; using --frontend ebmc for this design$
+^\[main\.p\] always \(main\.a \|=> main\.q\): PROVED up to bound 3$
+^\[main\.ok\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+UNSUPPORTED

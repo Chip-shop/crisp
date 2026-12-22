@@ -1,0 +1,8 @@
+CORE
+main.sv
+--frontend slang-strict --top main --cutpoint main.left.q --bound 3
+^Cutpoint: main\.left\.q:2 net$
+^\[main\.left\.connected\].*: REFUTED$
+^\[main\.right\.connected\].*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$

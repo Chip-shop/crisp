@@ -1,0 +1,10 @@
+CORE
+ungoverned.sv
+--frontend slang --bound 5
+^file ungoverned\.sv line \d+ column \d+: slang frontend: asynchronous reset process with updates outside its reset test, using event-slot mode$
+^file ungoverned\.sv line \d+ column \d+: expected a top-level asynchronous reset test$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

@@ -1,0 +1,6 @@
+CORE
+ticks.sv
+--frontend slang --top main --bound 6 -D LOOP
+slang frontend: procedural cycle wait on retry
+^EXIT=2$
+^SIGNAL=0$

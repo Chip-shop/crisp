@@ -1,0 +1,10 @@
+CORE
+enum-pkg-range-noloss.sv
+--frontend slang --top main --bound 3
+^file .*enum-pkg-range-noloss\.sv line 5 column \d+: slang frontend: enum declaration with an unsupported unlabeled cover property at .* not supported; using --frontend ebmc for this design$
+^\[main\.p_enum\] .*: PROVED up to bound 3$
+^\[main\.cover\.1\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+UNSUPPORTED

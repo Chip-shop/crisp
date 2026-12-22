@@ -1,0 +1,12 @@
+CORE
+legacy-visible.sv
+--frontend slang-strict --bound 3 --four-state
+^\[main\.unseen\] .*: REFUTED$
+^\[main\.cleared\] .*: PROVED up to bound 3$
+^\[main\.image\] .*: PROVED up to bound 3$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.elements\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+event-slot mode

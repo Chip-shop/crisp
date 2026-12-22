@@ -1,0 +1,7 @@
+CORE
+udp.sv
+--frontend slang-strict --bound 2
+^\[main\.exact\].*: PROVED up to bound 2$
+^\[main\.wrong\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

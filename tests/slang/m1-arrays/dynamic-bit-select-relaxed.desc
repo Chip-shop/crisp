@@ -1,0 +1,27 @@
+CORE
+dynamic-bit-select.sv
+--frontend slang --bound 2
+^\[main\.named_dyn\] .*: PROVED up to bound 2$
+^\[main\.p_bool_in\] .*: PROVED up to bound 2$
+^\[main\.p_bool_oob\] .*: REFUTED$
+^\[main\.p_desc_in\] .*: PROVED up to bound 2$
+^\[main\.p_sdesc\] .*: PROVED up to bound 2$
+^\[main\.p_asc_0\] .*: PROVED up to bound 2$
+^\[main\.p_asc_3\] .*: PROVED up to bound 2$
+^\[main\.p_doff_4\] .*: PROVED up to bound 2$
+^\[main\.p_doff_7\] .*: PROVED up to bound 2$
+^\[main\.p_aoff_4\] .*: PROVED up to bound 2$
+^\[main\.p_aoff_7\] .*: PROVED up to bound 2$
+^\[main\.p_wide_u\] .*: PROVED up to bound 2$
+^\[main\.p_wide_s\] .*: PROVED up to bound 2$
+^\[main\.p_one_in\] .*: PROVED up to bound 2$
+^\[main\.p_one_oob\] .*: REFUTED$
+^\[main\.p_ooff_in\] .*: PROVED up to bound 2$
+^\[main\.p_ooff_oob\] .*: REFUTED$
+^\[main\.p_arr_bit\] .*: PROVED up to bound 2$
+^\[main\.p_bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

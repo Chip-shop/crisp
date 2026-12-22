@@ -1,0 +1,9 @@
+CORE
+clock-data.sv
+--frontend slang --bound 3 --slang-clock-mode single
+^file clock-data\.sv line 5 column \d+: error: slang frontend: clock main\.clk read as data requires a verified pass-through, --slang-clock-mode multi or --clock-gate-contract$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

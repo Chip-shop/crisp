@@ -1,0 +1,14 @@
+CORE
+bus.sv
+--frontend slang-strict --bound 5
+^\[main\.left\].*: PROVED up to bound 5$
+^\[main\.right\].*: PROVED up to bound 5$
+^\[main\.agree\].*: PROVED up to bound 5$
+^\[main\.conflict0\].*: REFUTED$
+^\[main\.conflict1\].*: REFUTED$
+^\[main\.shared\].*: PROVED up to bound 5$
+^\[main\.independent\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

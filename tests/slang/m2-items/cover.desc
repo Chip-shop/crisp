@@ -1,0 +1,13 @@
+CORE
+cover.sv
+--frontend slang-strict --bound 3
+^\[main\.keep\].*: PROVED up to bound 3$
+^\[main\.also\].*: PROVED up to bound 3$
+^\[main\.limit\].*: ASSUMED$
+^\[main\.reach\].*: PROVED$
+^\[main\.later\].*: REFUTED up to bound 3$
+^\[main\.blocked\].*: REFUTED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

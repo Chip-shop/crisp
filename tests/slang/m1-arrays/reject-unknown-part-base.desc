@@ -1,0 +1,8 @@
+CORE
+reject-unknown-part-base.sv
+--frontend slang-strict --show-symbol-table
+indexed part-select base or layout not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

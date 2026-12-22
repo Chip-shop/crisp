@@ -1,0 +1,6 @@
+CORE
+main.sv
+-f command-file-warn-implicit-nets.f
+slang frontend cannot honor --warn-implicit-nets
+^EXIT=2$
+^SIGNAL=0$

@@ -1,0 +1,16 @@
+CORE
+shift-distance.sv
+--frontend slang --k-induction
+^\[main\.left\] .*: PROVED$
+^\[main\.port\] .*: PROVED$
+^\[main\.param\] .*: PROVED$
+^\[main\.arith\] .*: PROVED$
+^\[main\.folded\] .*: PROVED$
+^\[main\.keep_left\] .*: REFUTED$
+^\[main\.keep_port\] .*: REFUTED$
+^\[main\.keep_param\] .*: REFUTED$
+^\[main\.keep_arith\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

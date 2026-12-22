@@ -1,0 +1,10 @@
+CORE
+four-state-trace.sv
+--frontend slang-strict --four-state --bound 2 --numbered-trace --vcd -
+^\[main\.wrong\] .*: REFUTED$
+^main\.q@0 = 0xx$
+^main\.q@1 = 1xz$
+^  \$var reg 3 main\.q q .*\$end$
+^b1xz main\.q$
+^EXIT=10$
+^SIGNAL=0$

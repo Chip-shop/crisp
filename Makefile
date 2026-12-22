@@ -9,15 +9,19 @@ HWCBMC := src/components/hw-cbmc
 CBMC := $(HWCBMC)/lib/cbmc
 SLANG := src/components/slang
 SLANG_PATCHED := build/slang-patched
+SLANG_PATCH := src/slang-to-ebmc/slang-v11-plena.patch
+SLANG_EBMC := build/slang-to-ebmc
+# The fork's makefile for src/ebmc, extended with Crisp's own programs.
+EBMC_MAKE = $(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" CRISP_ROOT="$(CURDIR)"
 # CalVer YY.M.D[.N] for releases (spec 49); source builds report dev.
 VERSION ?= dev
 CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
 FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
 APP_OBJECTS := build/main.o build/check/run.o $(FRONT_OBJECTS)
 
-.PHONY: crisp clean ebmc test test-front test-witness test-smart deps smart smart-deps veval slang dist FORCE
-# The default target: Crisp and the slang program that rtl-mode strict runs.
-crisp: build/crisp slang
+.PHONY: crisp clean ebmc slang-ebmc test test-front test-witness test-slang test-slang-unit test-smart deps smart smart-deps veval slang dist FORCE
+# The default target: Crisp, EBMC with the Slang front end, and the slang program that rtl-mode strict runs.
+crisp: build/crisp build/ebmc-slang slang
 
 $(HWCBMC)/src/ebmc/Makefile:
 	git submodule update --init -- $(HWCBMC)
@@ -28,21 +32,30 @@ $(CBMC)/src/Makefile: | $(HWCBMC)/src/ebmc/Makefile
 $(CBMC)/minisat-2.2.1/minisat/core/Solver.h: | $(CBMC)/src/Makefile
 	$(MAKE) -C $(CBMC)/src minisat2-download
 
-$(SLANG_PATCHED)/.patched: $(SLANG)/CMakeLists.txt $(HWCBMC)/src/ebmc/Makefile $(HWCBMC)/src/slang-to-ebmc/slang-v11-plena.patch
+$(SLANG_PATCHED)/.patched: $(SLANG)/CMakeLists.txt $(SLANG_PATCH)
 	@mkdir -p "$(dir $@)"
 	rm -rf "$(SLANG_PATCHED)"
 	git clone --shared "$(SLANG)" "$(SLANG_PATCHED)"
 	git -C "$(SLANG_PATCHED)" checkout --detach "$$(git -C "$(SLANG)" rev-parse HEAD)"
-	git -C "$(SLANG_PATCHED)" apply "$(abspath $(HWCBMC)/src/slang-to-ebmc/slang-v11-plena.patch)"
+	git -C "$(SLANG_PATCHED)" apply "$(abspath $(SLANG_PATCH))"
 	touch "$@"
 
-ebmc: $(HWCBMC)/src/ebmc/Makefile $(CBMC)/src/Makefile $(CBMC)/minisat-2.2.1/minisat/core/Solver.h $(SLANG_PATCHED)/.patched
-	+$(MAKE) -s -C $(HWCBMC)/src -j$(JOBS) SLANG=1 SLANG_SOURCE="$(abspath $(SLANG_PATCHED))" CMAKE_ARGS=-DCMAKE_BUILD_TYPE=Release ebmc.dir
+ebmc: $(HWCBMC)/src/ebmc/Makefile $(CBMC)/src/Makefile $(CBMC)/minisat-2.2.1/minisat/core/Solver.h
+	+$(MAKE) -s -C $(HWCBMC)/src -j$(JOBS) ebmc.dir
 
-build/crisp: $(APP_OBJECTS) ebmc
-	+$(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" \
-		SLANG=1 SLANG_SOURCE="$(abspath $(SLANG_PATCHED))" \
-		CRISP_ROOT="$(CURDIR)" CRISP_OBJECTS="$(abspath $(APP_OBJECTS))" "$(abspath $@)"
+# The Slang front end, a C++20 library compiled against hw-cbmc's headers with the compiler of the engine.
+slang-ebmc: $(SLANG_PATCHED)/.patched $(HWCBMC)/src/ebmc/Makefile $(CBMC)/src/Makefile
+	$(CMAKE) -S src/slang-to-ebmc -B $(SLANG_EBMC) -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+		-DCMAKE_CXX_COMPILER="$(lastword $(CXX))" -DSLANG_SOURCE="$(abspath $(SLANG_PATCHED))" \
+		-DEBMC_SRC="$(abspath $(HWCBMC)/src)"
+	$(CMAKE) --build $(SLANG_EBMC) --target slang-ebmc --parallel "$(JOBS)"
+
+build/crisp: $(APP_OBJECTS) ebmc slang-ebmc
+	+$(EBMC_MAKE) CRISP_OBJECTS="$(abspath $(APP_OBJECTS))" "$(abspath $@)"
+
+# After build/crisp: two runs of the fork's makefile at once would race.
+build/ebmc-slang: build/crisp
+	+$(EBMC_MAKE) "$(abspath $@)"
 
 # The version and the Crisp, EBMC, MALT and slang commits; replaced only when they change.
 build/version.h: FORCE
@@ -56,7 +69,7 @@ FORCE:
 
 # Crisp's own outputs only; submodule builds and the release inputs in build/ stay.
 clean:
-	rm -rf build/crisp build/main.o build/main.d build/version.h build/version.h.new \
+	rm -rf build/crisp build/ebmc-slang $(SLANG_EBMC) build/main.o build/main.d build/version.h build/version.h.new \
 		build/check build/front build/veval build/tests build/dist
 
 build/main.o build/check/run.o: build/version.h
@@ -77,10 +90,17 @@ test-front: build/crisp slang build/tests/test-front
 	bash tests/front/run.sh
 
 test-witness: build/crisp
-	+$(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" \
-		SLANG=1 SLANG_SOURCE="$(abspath $(SLANG_PATCHED))" \
-		CRISP_ROOT="$(CURDIR)" "$(abspath build/tests/test-witness)"
+	+$(EBMC_MAKE) "$(abspath build/tests/test-witness)"
 	build/tests/test-witness
+
+# The Slang front end's own suite, run through EBMC's command line, and its unit tests.
+test-slang: build/ebmc-slang
+	cd tests/slang && "$(abspath $(CBMC))/regression/test.pl" -e -p -c "$(abspath $<)" && \
+		python3 frontend/worker.py "$(abspath $<)" && python3 m2-timing/slot-trace.py "$(abspath $<)"
+
+test-slang-unit: build/ebmc-slang
+	+$(EBMC_MAKE) "$(abspath build/tests/test-slang-unit)"
+	build/tests/test-slang-unit
 
 test: test-front test-witness
 	bash tests/cases/run.sh
@@ -109,7 +129,8 @@ dist: crisp smart
 	@for f in $(SOLVERS); do test -x $$f || { echo "make dist: $$f is missing; see release/build.sh" >&2; exit 2; }; done
 	rm -rf $(DIST)
 	mkdir -p $(DIST)/bin $(DIST)/share/crisp/examples
-	install -m755 build/crisp $(HWCBMC)/src/ebmc/ebmc $(SLANG)/build/bin/slang $(SMART)/build/smart $(SOLVERS) $(DIST)/bin/
+	install -m755 build/crisp $(SLANG)/build/bin/slang $(SMART)/build/smart $(SOLVERS) $(DIST)/bin/
+	install -m755 build/ebmc-slang $(DIST)/bin/ebmc
 	cp -r examples/token $(DIST)/share/crisp/examples/
 	cp $(EXAMPLES) $(DIST)/share/crisp/examples/
 	cp -r LICENSE THIRD_PARTY_NOTICES.md licenses release/README-binary.md $(DIST)/

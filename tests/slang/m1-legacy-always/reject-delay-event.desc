@@ -1,0 +1,6 @@
+CORE
+rejected.sv
+--frontend slang-strict -D DELAY_EVENT --bound 3
+slang frontend: timing control Delay not supported
+^EXIT=2$
+^SIGNAL=0$

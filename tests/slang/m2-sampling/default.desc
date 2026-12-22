@@ -1,0 +1,10 @@
+CORE
+default.sv
+--frontend slang-strict --bound 6
+^\[main\.inherited\] .*: PROVED up to bound 6$
+^\[main\.overridden\] .*: REFUTED$
+^\[main\.explicit\] .*: PROVED up to bound 6$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,27 @@
+CORE
+scalar-compare.sv
+--frontend slang --bound 3
+^\[main\.p_plain_lt\] .*: PROVED up to bound 3$
+^\[main\.p_plain_le\] .*: PROVED up to bound 3$
+^\[main\.p_plain_gt\] .*: PROVED up to bound 3$
+^\[main\.p_plain_ge\] .*: PROVED up to bound 3$
+^\[main\.p_cat_lt\] .*: PROVED up to bound 3$
+^\[main\.p_cat_le\] .*: PROVED up to bound 3$
+^\[main\.p_cat_gt\] .*: PROVED up to bound 3$
+^\[main\.p_cat_ge\] .*: PROVED up to bound 3$
+^\[main\.p_cond_lt\] .*: PROVED up to bound 3$
+^\[main\.p_cond_le\] .*: PROVED up to bound 3$
+^\[main\.p_cond_gt\] .*: PROVED up to bound 3$
+^\[main\.p_cond_ge\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_lt\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_le\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_gt\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_ge\] .*: PROVED up to bound 3$
+^\[main\.c_imp\] .*: REFUTED up to bound 3$
+^\[main\.c_lt\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported
+ignoring <
+using --frontend ebmc

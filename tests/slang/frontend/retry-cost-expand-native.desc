@@ -1,0 +1,8 @@
+CORE
+retry-cost-expand.sv
+--frontend ebmc --bound 3
+^\[main\.p\] always \(always \[0:19\] \(always \[0:19\] main\.a\)\): REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend

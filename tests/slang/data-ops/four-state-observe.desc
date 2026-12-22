@@ -1,0 +1,18 @@
+CORE
+four-state-observe.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.0\.skip\] .*: PROVED up to bound 2$
+^\[main\.0\.enter\] .*: PROVED up to bound 2$
+^\[main\.0\.iterations\] .*: PROVED up to bound 2$
+^\[main\.0\.local_miss\] .*: REFUTED up to bound 2$
+^\[main\.bad\] .*: REFUTED$
+^\[main\.antecedent\] .*: PROVED up to bound 2$
+^\[main\.delayed\] .*: PROVED up to bound 2$
+^\[main\.matched\] .*: REFUTED$
+^\[main\.negate\] .*: PROVED up to bound 2$
+^\[main\.miss\] .*: REFUTED up to bound 2$
+^\[main\.hit\] .*: PROVED$
+^\[main\.require_true\] .*: ASSUMED$
+^\[main\.known\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$

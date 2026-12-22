@@ -1,0 +1,6 @@
+CORE
+automatic-locals.sv
+--frontend slang-strict --top nonlocal_write --show-properties
+call in immediate assertion not supported
+^EXIT=2$
+^SIGNAL=0$

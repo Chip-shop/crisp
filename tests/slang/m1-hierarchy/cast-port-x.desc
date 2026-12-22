@@ -1,0 +1,6 @@
+CORE
+cast-port.sv
+--frontend slang-strict --top main -D UNKNOWN --show-properties
+four-state conversion not supported
+^EXIT=2$
+^SIGNAL=0$

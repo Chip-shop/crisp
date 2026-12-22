@@ -1,0 +1,7 @@
+CORE
+tagged-packed.sv
+--frontend slang-strict --bound 4
+^\[main\.tag_ok\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

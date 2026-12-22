@@ -1,0 +1,13 @@
+CORE
+slots.sv
+--frontend slang-strict --slang-multi-clock --top overlap --bound 5
+^\[overlap\.twice\] .*: PROVED$
+^\[overlap\.old_hit\] .*: PROVED$
+^\[overlap\.new_hit\] .*: PROVED$
+^\[overlap\.second\] .*: REFUTED$
+^\[overlap\.local_delay\] .*: PROVED$
+^\[overlap\.delayed\] .*: PROVED up to bound 5$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

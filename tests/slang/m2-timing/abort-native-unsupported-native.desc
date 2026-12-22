@@ -1,0 +1,11 @@
+CORE
+abort-native-unsupported.sv
+--frontend ebmc --bound 8 --trace
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.rej_timed\] .*: UNSUPPORTED: abort operand completion is not supported$
+^\[main\.plain\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.rej_timed\] .*: (PROVED|REFUTED)
+^Counterexample:

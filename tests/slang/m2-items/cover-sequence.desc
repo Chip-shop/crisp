@@ -1,0 +1,11 @@
+CORE
+cover-sequence.sv
+--frontend slang-strict --bound 3
+^\[main\.\.1\] .*: ASSUMED$
+^\[main\.check_rule\] .*: PROVED up to bound 3$
+^\[main\.possible\] .*: PROVED$
+^\[main\.impossible\] .*: REFUTED up to bound 3$
+^\[main\.too_short\] .*: REFUTED up to bound 3$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

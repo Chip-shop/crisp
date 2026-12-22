@@ -1,0 +1,9 @@
+CORE
+unclocked-default.sv
+--frontend slang --slang-default-clock clk --bound 5
+^\[main\.p\] always main\.follows: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unclocked properties use default clocking

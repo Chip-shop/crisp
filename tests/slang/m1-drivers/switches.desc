@@ -1,0 +1,9 @@
+CORE
+switches.sv
+--frontend slang-strict --bound 5
+^\[main\.on\].*: PROVED up to bound 5$
+^\[main\.off\].*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

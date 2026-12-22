@@ -1,0 +1,7 @@
+CORE
+async-invalid.sv
+--frontend slang-strict --show-trans -D SECOND
+main\.q == \(main\.rst \? 0 : main\.\$async_reg\$q\)
+main\.r == \(main\.other \? 0\[0\] : main\.\$async_reg\$r\)
+^EXIT=0$
+^SIGNAL=0$

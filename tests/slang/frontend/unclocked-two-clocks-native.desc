@@ -1,0 +1,8 @@
+CORE
+unclocked-two-clocks.sv
+--frontend ebmc --bound 5
+^\[main\.p\] always main\.follows: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+slang frontend

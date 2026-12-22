@@ -1,0 +1,1 @@
+--slang-default-clock clk

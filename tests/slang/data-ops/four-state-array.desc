@@ -1,0 +1,11 @@
+CORE
+four-state-array.sv
+--frontend slang-strict --four-state --bound 2 --numbered-trace
+^\[main\.0\.sign_extend\] .*: PROVED up to bound 2$
+^\[main\.0\.empty\] .*: PROVED up to bound 2$
+^\[main\.0\.local_x\] .*: PROVED up to bound 2$
+^\[main\.changed\] .*: REFUTED$
+^main\.mem@0 = xxxxzzz1$
+^main\.mem@1 = zzz1zzz1$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,11 @@
+CORE
+wide-literals.sv
+--frontend slang-strict --bound 5
+^\[main\.high_z\].*: PROVED up to bound 5$
+^\[main\.sized_z\].*: PROVED up to bound 5$
+^\[main\.high_x\].*: REFUTED$
+^\[main\.low_x\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

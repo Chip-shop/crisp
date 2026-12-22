@@ -1,0 +1,8 @@
+CORE
+if-bare.sv
+--frontend slang-strict --show-symbol-table
+slang frontend: (ambiguous assertion else|assertion action) not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

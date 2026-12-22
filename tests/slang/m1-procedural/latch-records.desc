@@ -1,0 +1,10 @@
+CORE
+latch-records.sv
+--frontend slang-strict --top main --bound 6
+^\[main\.write_a\] .*: PROVED up to bound 6$
+^\[main\.write_b\] .*: PROVED up to bound 6$
+^\[main\.hold_a\] .*: PROVED up to bound 6$
+^\[main\.hold_b\] .*: PROVED up to bound 6$
+^\[main\.stale\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

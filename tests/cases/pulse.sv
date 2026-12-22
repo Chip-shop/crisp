@@ -1,6 +1,9 @@
 module pulse(input bit clk, rst);
   bit async_q = 1, sync_q = 1;
-  initial assume (!clk && !rst);
+  initial assume (!rst);
+`ifdef CLOCK_DATA
+  initial assume (!clk);
+`endif
   always_ff @(posedge clk or posedge rst)
     if (rst) async_q <= 0;
     else async_q <= 1;

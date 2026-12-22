@@ -1,0 +1,9 @@
+CORE
+four-state-oob.sv
+--frontend slang-strict --four-state --show-trans
+^Transition constraints:$
+^EXIT=0$
+^SIGNAL=0$
+--
+::read_x
+#zero_x_value

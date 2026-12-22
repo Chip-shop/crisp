@@ -1,0 +1,13 @@
+CORE
+four-state-strength.sv
+--frontend slang-strict --four-state --bound 1
+^\[main\.0\.supplies\] .*: PROVED up to bound 1$
+^\[main\.0\.external\] .*: PROVED up to bound 1$
+^\[main\.0\.conflict\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+::read_x
+#zero_x_value
+^warning:

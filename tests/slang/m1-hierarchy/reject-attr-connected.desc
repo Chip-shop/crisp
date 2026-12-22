@@ -1,0 +1,6 @@
+CORE
+guard.sv
+--frontend slang-strict -D CONNECTED --top attr_connected --show-symbol-table
+slang frontend: port connection attributes not supported
+^EXIT=2$
+^SIGNAL=0$

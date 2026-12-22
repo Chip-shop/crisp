@@ -1,0 +1,8 @@
+CORE
+four-state-reject.sv
+--frontend slang --four-state --bound 2 -D DRIVERS
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

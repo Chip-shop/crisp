@@ -1,0 +1,22 @@
+CORE
+deferred.sv
+--frontend slang-strict --slang-multi-clock --bound 1
+^\[main\.once\] final .*: REFUTED up to bound 1$
+^\[main\.startup\] #0 .*: PROVED$
+^\[main\.0\.blocking\] final .*: PROVED up to bound 1$
+^\[main\.0\.old\] final .*: REFUTED$
+^\[main\.0\.observed\] #0 .*: REFUTED$
+^\[main\.0\.enabled\] #0 .*: PROVED$
+^\[main\.0\.permitted\] final .*: ASSUMED$
+^\[main\.0\.check\] #0 .*: PROVED up to bound 1$
+^\[main\.1\.middle\] final .*: PROVED up to bound 1$
+^\[main\.settled\] final .*: PROVED up to bound 1$
+^\[main\.settled0\] #0 .*: PROVED up to bound 1$
+^\[main\.env\] #0 .*: ASSUMED$
+^\[main\.reached\] final .*: PROVED$
+^\[main\.2\.at_execution\] .*: PROVED$
+^\[main\.2\.3\.skipped\] final .*: PROVED up to bound 1$
+^\[main\.2\.3\.flushed\] #0 .*: REFUTED up to bound 1$
+^\[main\.independent\] #0 .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

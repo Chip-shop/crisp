@@ -1,0 +1,14 @@
+CORE
+enum-pkg-range.sv
+--frontend slang --top main --bound 3
+^\[main\.p_u\] .*: PROVED up to bound 3$
+^\[main\.p_m\] .*: PROVED up to bound 3$
+^\[main\.p_a\] .*: PROVED up to bound 3$
+^\[main\.p_s\] .*: PROVED up to bound 3$
+^\[main\.p_o\] .*: PROVED up to bound 3$
+^\[main\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported
+using --frontend ebmc

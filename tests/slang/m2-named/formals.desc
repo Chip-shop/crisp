@@ -1,0 +1,12 @@
+CORE
+formals.sv
+--frontend slang-strict --bound 4
+^\[main\.indexed\] .*: PROVED up to bound 4$
+^\[main\.repeats\] .*: PROVED up to bound 4$
+^\[main\.forwarded\] .*: PROVED up to bound 4$
+^\[main\.default_ok\] .*: PROVED up to bound 4$
+^\[main\.named\] .*: PROVED up to bound 4$
+^\[main\.inline_arg\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

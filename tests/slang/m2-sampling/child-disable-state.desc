@@ -1,0 +1,6 @@
+CORE
+child-disable.sv
+--frontend slang-strict --show-properties -D STATE
+state-dependent disable iff not supported
+^EXIT=2$
+^SIGNAL=0$

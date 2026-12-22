@@ -1,0 +1,10 @@
+CORE
+fatal-action.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.0\.good\] .*: PROVED up to bound 2$
+^\[main\.0\.bad\] .*: REFUTED$
+^\[main\.0\.halted\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

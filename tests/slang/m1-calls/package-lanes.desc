@@ -1,0 +1,6 @@
+CORE
+package-lanes.sv
+--frontend slang-strict --top main --bound 2
+^\[main\.lanes\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

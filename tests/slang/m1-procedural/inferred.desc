@@ -1,0 +1,10 @@
+CORE
+inferred.sv
+--frontend slang-strict --bound 4
+^\[main\.transparent\] .*: PROVED up to bound 4$
+^\[main\.retain\] .*: PROVED up to bound 4$
+^\[main\.complete\] .*: PROVED up to bound 4$
+^\[main\.startup\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

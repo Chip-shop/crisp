@@ -1,0 +1,9 @@
+CORE
+pair.sv
+--frontend slang-strict --bound 6
+^\[main\.keep\] .*: PROVED up to bound 6$
+^\[main\.test_p\] .*: PROVED up to bound 6$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

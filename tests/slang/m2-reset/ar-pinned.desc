@@ -1,0 +1,23 @@
+CORE
+ar-pinned.sv
+--frontend slang-strict --slang-multi-clock --top pinned -D PULSE --bound 5 --numbered-trace ar-timing.sv
+^\[pinned\.dut\.env\] .*: ASSUMED$
+^\[pinned\.dut\.one\] .*: REFUTED$
+^pinned\.clk@0 = 0$
+^pinned\.rst@0 = 0$
+^pinned\.clk@1 = 1$
+^pinned\.rst@1 = 0$
+^pinned\.dut\.r@1 = 1$
+^pinned\.clk@2 = 0$
+^pinned\.rst@2 = 0$
+^pinned\.clk@3 = 0$
+^pinned\.rst@3 = 1$
+^pinned\.clk@4 = 0$
+^pinned\.rst@4 = 0$
+^pinned\.clk@5 = 1$
+^pinned\.rst@5 = 0$
+^pinned\.dut\.r@5 = 0$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,6 @@
+CORE
+rejected.sv
+--frontend slang-strict --bound 3
+slang frontend: always without event control not supported
+^EXIT=2$
+^SIGNAL=0$

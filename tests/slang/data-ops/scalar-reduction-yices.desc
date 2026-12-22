@@ -1,0 +1,10 @@
+CORE
+scalar-reduction.sv
+--frontend slang-strict --bound 1 --yices
+^\[main\.constant\] .*: PROVED up to bound 1$
+^\[main\.keep\] .*: PROVED up to bound 1$
+^\[main\.invert\] .*: PROVED up to bound 1$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

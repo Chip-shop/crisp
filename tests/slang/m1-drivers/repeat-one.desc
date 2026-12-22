@@ -1,0 +1,10 @@
+CORE
+repeat-one.sv
+--frontend slang-strict --bound 5
+^\[main\.pull\].*: PROVED up to bound 5$
+^\[main\.copy\].*: PROVED up to bound 5$
+^\[main\.independent\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

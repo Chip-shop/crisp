@@ -1,0 +1,7 @@
+CORE
+automatic-locals.sv
+--frontend slang-strict --top main --bound 2
+^\[main\.fresh\] .*: PROVED up to bound 2$
+^\[main\.fields\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

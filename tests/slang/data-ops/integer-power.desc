@@ -1,0 +1,21 @@
+CORE
+integer-power.sv
+--frontend slang-strict --bound 2
+^\[main\.folded\] .*: PROVED up to bound 2$
+^\[main\.zero_x\] .*: PROVED up to bound 2$
+^\[main\.runtime_x\] .*: PROVED up to bound 2$
+^\[main\.scalar\] .*: PROVED up to bound 2$
+^\[main\.direct\] .*: PROVED up to bound 2$
+^\[main\.zero\] .*: PROVED up to bound 2$
+^\[main\.positive\] .*: PROVED up to bound 2$
+^\[main\.negative\] .*: PROVED up to bound 2$
+^\[main\.unsigned_base\] .*: PROVED up to bound 2$
+^\[main\.parity\] .*: PROVED up to bound 2$
+^\[main\.truncation\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.wrong_zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

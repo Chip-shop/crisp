@@ -1,0 +1,8 @@
+CORE
+past-4state-empty.sv
+--frontend ebmc --bound 8
+^\[main\.cold\] .*: REFUTED$
+^\[main\.flip\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

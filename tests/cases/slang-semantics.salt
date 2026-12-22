@@ -9,25 +9,28 @@ cycle
 auto_xz
 prove
 induction
+clock_data
 default_depth
 
 [files]
 implicit: pulse.sv
 pulse: pulse.sv
-xz: ../../src/components/hw-cbmc/regression/slang/data-ops/four-state.sv
-combined: ../../src/components/hw-cbmc/regression/slang/m1-drivers/four-state-slots.sv
-auto_xz: ../../src/components/hw-cbmc/regression/slang/m1-drivers/four-state-slots.sv
-cdc: ../../src/components/hw-cbmc/regression/slang/m2-sequences/slots.sv
-single: ../../src/components/hw-cbmc/regression/slang/m2-sequences/slots.sv
-cycle: ../../src/components/hw-cbmc/regression/slang/multi-clock/counter.sv
+xz: ../slang/data-ops/four-state.sv
+combined: ../slang/m1-drivers/four-state-slots.sv
+auto_xz: ../slang/m1-drivers/four-state-slots.sv
+cdc: ../slang/m2-sequences/slots.sv
+single: ../slang/m2-sequences/slots.sv
+cycle: ../slang/multi-clock/counter.sv
 prove: counter.sv
 induction: pulse.sv
+clock_data: pulse.sv
 default_depth: pulse.sv
 
 [design]
 cdc: top coincidence
 single: top coincidence
 prove: define STOP 9
+clock_data: define CLOCK_DATA
 
 [options]
 frontend slang
@@ -53,3 +56,4 @@ single: multi-clock off
 cycle: depth 2
 prove: mode bdd
 induction: mode kind
+clock_data: mode kind

@@ -1,0 +1,11 @@
+CORE
+two-release.sv
+--frontend slang-strict --bound 6
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.history\] .*: PROVED up to bound 6$
+^\[main\.check\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

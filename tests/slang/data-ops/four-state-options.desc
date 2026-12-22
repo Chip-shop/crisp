@@ -1,0 +1,6 @@
+CORE
+four-state.sv
+--frontend slang-strict --four-state --bound 2 --initial-zero
+--four-state does not support --initial-zero
+^EXIT=2$
+^SIGNAL=0$

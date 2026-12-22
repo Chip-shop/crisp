@@ -1,0 +1,7 @@
+CORE
+four-state.sv
+--frontend slang --four-state --bound 3 --property main.1.2.bad_z --waveform
+^ *main\.q +x +z +z
+^ *main\.snapshot +01xz +01xz +01xz
+^EXIT=10$
+^SIGNAL=0$

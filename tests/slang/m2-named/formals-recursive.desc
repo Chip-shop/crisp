@@ -1,0 +1,6 @@
+CORE
+formals-recursive.sv
+--frontend slang-strict --show-properties
+slang frontend: recursive or forward named assertion not supported
+^EXIT=2$
+^SIGNAL=0$

@@ -1,0 +1,7 @@
+CORE
+limit.sv
+--frontend slang --bound 1
+MaxGenerateStepsExceeded.*using --frontend ebmc for this design
+\[main.p\].*PROVED
+^EXIT=0$
+^SIGNAL=0$

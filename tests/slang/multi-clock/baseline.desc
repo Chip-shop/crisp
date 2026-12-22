@@ -1,0 +1,7 @@
+CORE
+edges.sv
+--frontend slang-strict --slang-multi-clock --top high --bound 0 --property high.1.mutant
+^\[high\.held\] .*: ASSUMED$
+^\[high\.1\.mutant\] .*: PROVED up to bound 0$
+^EXIT=0$
+^SIGNAL=0$

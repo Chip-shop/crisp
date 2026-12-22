@@ -1,0 +1,7 @@
+CORE
+main.sv
+--frontend slang-strict --top main --reset main.left.rst --bound 3
+^\[main\.left\.assert\.1\].*: PROVED up to bound 3$
+^\[main\.right\.assert\.1\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,10 @@
+CORE
+reject.sv
+--frontend slang-strict --slang-multi-clock --bound 2 -D ZERO
+deferred assertion
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+Generating Decision Problem
+Results:

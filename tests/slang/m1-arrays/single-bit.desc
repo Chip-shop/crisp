@@ -1,0 +1,9 @@
+CORE
+single-bit.sv
+--frontend slang-strict --bound 5
+^\[main\.reverse\].*: PROVED up to bound 5$
+^\[main\.neq\].*: PROVED up to bound 5$
+^\[main\.distinct\].*: REFUTED$
+^\[main\.same\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

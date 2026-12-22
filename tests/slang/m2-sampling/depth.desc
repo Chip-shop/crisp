@@ -1,0 +1,10 @@
+CORE
+depth.sv
+--frontend slang-strict --bound 6
+^\[main\.cold\] .*: PROVED up to bound 6$
+^\[main\.first\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

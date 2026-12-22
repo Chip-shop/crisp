@@ -1,0 +1,8 @@
+CORE
+parameters.sv
+--frontend slang-strict --slang-multi-clock --bound 2
+^\[main\.check_slices\] .*: PROVED up to bound 2$
+^\[main\.0\.high\] .*: PROVED up to bound 2$
+^\[main\.1\.reset\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

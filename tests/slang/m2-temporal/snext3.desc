@@ -1,0 +1,10 @@
+CORE
+temporal.sv
+--frontend slang-strict --bound 6 -D TEMP_SNEXT3
+^\[main\.keep\] .*: PROVED up to bound 6$
+^\[main\.good\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,13 @@
+CORE
+disabled-follow.sv
+--frontend slang-strict --bound 4
+^\[main\.phase\] .*: ASSUMED$
+^\[main\.same\] .*: PROVED up to bound 4$
+^\[main\.advance\] .*: PROVED up to bound 4$
+^\[main\.early\] .*: REFUTED$
+^\[main\.instant\] .*: REFUTED$
+^\[main\.later\] .*: PROVED up to bound 4$
+^\[main\.mid\] .*: PROVED up to bound 4$
+^\[main\.lost\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

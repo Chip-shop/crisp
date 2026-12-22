@@ -1,0 +1,10 @@
+CORE
+driven.sv
+--frontend slang-strict --bound 8 -DNEXT
+^\[main\.keep\] .*: PROVED up to bound 8$
+^\[main\.p\] .*: REFUTED$
+^\[main\.ok\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,7 @@
+CORE
+unit-checker.sv
+--frontend slang --bound 3
+^file .*unit-checker\.sv line 3 column \d+: slang frontend: unused compilation-unit checker at .* not supported; using --frontend ebmc for this design$
+^\[main\.p\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

@@ -1,0 +1,8 @@
+CORE
+hier-deep.sv
+--frontend ebmc --top main --bound 5
+^\[main\.m\.l\.p\] always \(main\.m\.l\.a \|=> main\.m\.l\.b\): PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

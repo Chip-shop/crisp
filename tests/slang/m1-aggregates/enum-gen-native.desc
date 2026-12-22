@@ -1,0 +1,11 @@
+CORE
+enum-param.sv
+--frontend ebmc --top main -D GEN --bound 3
+^\[main\.g\[0\]\.pa\] .*: PROVED up to bound 3$
+^\[main\.g\[0\]\.pb\] .*: PROVED up to bound 3$
+^\[main\.g\[0\]\.wrong\] .*: REFUTED$
+^\[main\.g\[1\]\.pa\] .*: PROVED up to bound 3$
+^\[main\.g\[1\]\.pb\] .*: PROVED up to bound 3$
+^\[main\.g\[1\]\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

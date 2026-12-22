@@ -1,0 +1,8 @@
+CORE
+fixed-delay-iff.sv
+--frontend ebmc --bound 4
+^\[main\.good\] .*: PROVED up to bound 4$
+^\[main\.bad\] .*: REFUTED$
+^\[main\.chain_good\] .*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$

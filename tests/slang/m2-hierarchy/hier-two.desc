@@ -1,0 +1,9 @@
+CORE
+hier-two.sv
+--frontend slang-strict --top main --bound 5
+^\[main\.steady\.p\] always main\.steady\.hold: PROVED up to bound 5$
+^\[main\.free\.p\] always main\.free\.hold: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

@@ -1,0 +1,6 @@
+CORE
+legacy-visible.sv
+--frontend slang-strict --bound 3 -D READ
+async-reset always_ff body not canonical
+^EXIT=2$
+^SIGNAL=0$

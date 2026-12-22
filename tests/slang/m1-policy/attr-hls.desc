@@ -1,0 +1,9 @@
+CORE
+attr-hls.sv
+--frontend slang-strict --bound 3
+^\[main\.rom\] .*: PROVED up to bound 3$
+^\[main\.idle\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

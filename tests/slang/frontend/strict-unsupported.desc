@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict -D ATTRIBUTE --bound 3
+slang frontend: unused compilation-unit checker not supported
+^EXIT=2$
+^SIGNAL=0$
