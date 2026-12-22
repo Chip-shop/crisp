@@ -5,6 +5,7 @@
 // operand widths and grouping of the typed IR when emitting executable source.
 #include "ExpressionPrinter.h"
 
+#include <map>
 #include <set>
 #include <util/arith_tools.h>
 #include <util/bitvector_types.h>
@@ -21,6 +22,20 @@ bool selectTarget(const exprt& e) {
     if (e.id() == ID_member) return selectTarget(to_member_expr(e).compound());
     return e.id() == ID_symbol || e.id() == ID_verilog_identifier ||
            e.id() == ID_hierarchical_identifier;
+}
+
+// Whether `e' is a cycle count of the sequence or property `outer', as the 1
+// and 2 in ##[1:2]. Slang accepts only a plain number there.
+bool isCycleCount(const exprt& outer, const exprt& e) {
+    static const std::map<irep_idt, std::size_t> firstCount{
+        {ID_sva_cycle_delay, 1}, {ID_sva_sequence_repetition_star, 1}, {ID_sva_sequence_repetition_plus, 1},
+        {ID_sva_sequence_goto_repetition, 1}, {ID_sva_sequence_non_consecutive_repetition, 1},
+        {ID_sva_ranged_always, 0}, {ID_sva_s_always, 0}, {ID_sva_eventually, 0}, {ID_sva_ranged_s_eventually, 0},
+        {ID_sva_indexed_nexttime, 0}, {ID_sva_indexed_s_nexttime, 0}};
+    const auto first = firstCount.find(outer.id());
+    if (first == firstCount.end()) return false;
+    const auto& operands = outer.operands();
+    return &e == &operands[first->second] || (first->second + 1 < operands.size() && &e == &operands[first->second + 1]);
 }
 
 std::optional<mp_integer> constantIndex(const exprt& e) {
@@ -169,6 +184,8 @@ private:
 
     Result convert_rec(const exprt& e) override {
         const auto* outer = parent;
+        if (outer && e.is_constant() && isCycleCount(*outer, e))
+            if (const auto count = numeric_cast<mp_integer>(e)) return {Precedence::MAX, integer2string(*count)};
         parent = &e;
         auto text = render(e);
         parent = outer;

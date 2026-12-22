@@ -165,8 +165,11 @@ std::optional<std::string> propertyText(const exprt& expr, const namespacet& ns)
     if (id == ID_sva_ranged_always && expr.operands().size() == 3) {
         auto piece = sub(expr.operands()[2]);
         if (!piece) return std::nullopt;
-        return "always [" + frontend::productExpression(expr.operands()[0], ns) + ":" +
-               frontend::productExpression(expr.operands()[1], ns) + "] (" + *piece + ")";
+        const auto count = [&](const exprt& bound) { // a number, or $
+            const auto value = numeric_cast<mp_integer>(bound);
+            return value ? integer2string(*value) : frontend::productExpression(bound, ns);
+        };
+        return "always [" + count(expr.operands()[0]) + ":" + count(expr.operands()[1]) + "] (" + *piece + ")";
     }
     if (id == ID_sva_overlapped_implication ||
         id == ID_sva_non_overlapped_implication) {
