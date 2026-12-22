@@ -67,14 +67,23 @@ with open("progress-interrupt.out", "w+") as output:
         finals = [row[1] for row in records(other) if row[0] == "final"]
         assert finals == [first, "two_top.u_child.p_two"], finals
     finally:
-        # Crisp gives its local worker a separate group. Kill just the two
-        # groups created by this test, parent first so it cannot synthesize a result.
+        # Crisp gives its local worker a separate group. On Linux the worker
+        # and its solver end when crisp is killed; elsewhere end them here.
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=5)
-        if worker_group is not None and worker_group != proc.pid:
-            os.killpg(worker_group, signal.SIGKILL)
+        ended = worker_group is None
+        deadline = time.monotonic() + (5 if sys.platform == "linux" else 0)
+        while not ended:
+            try:
+                os.killpg(worker_group, 0 if time.monotonic() < deadline else signal.SIGKILL)
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(.01)
+            except ProcessLookupError:
+                ended = True
     assert proc.returncode == -signal.SIGKILL and journal.read_bytes() == before
+    assert ended or sys.platform != "linux", "the worker outlived crisp"
 
 
 # The child counterexample is real locally and has a published waveform.

@@ -17,7 +17,7 @@ EBMC_MAKE = $(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check
 VERSION ?= dev
 CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
 FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
-APP_OBJECTS := build/main.o build/check/run.o $(FRONT_OBJECTS)
+APP_OBJECTS := build/main.o build/check/run.o build/check/process.o $(FRONT_OBJECTS)
 
 .PHONY: crisp clean ebmc slang-ebmc test test-front test-witness test-slang test-slang-unit test-veval test-smart deps smart smart-deps slang dist FORCE
 # The default target: Crisp, EBMC with the Slang front end, and the slang program that rtl-mode strict runs.

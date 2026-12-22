@@ -1,4 +1,5 @@
 #pragma once
+// The members of a macOS session, for process.cpp.
 
 #include <cerrno>
 #include <csignal>
@@ -13,14 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace veval::util {
-namespace process_session_detail {
-inline void appendError(std::string& all, const std::string& one) {
-    if (one.empty()) return;
-    if (!all.empty()) all += "; ";
-    all += one;
-}
-}
+namespace crisp::check {
 namespace mac_session_detail {
 inline std::string problem(const char* action, pid_t pid, int code) {
     return std::string(action) + " pid " + std::to_string(pid) + ": " + std::strerror(code);
@@ -83,31 +77,29 @@ inline bool token(pid_t pid, audit_token_t& audit, std::string& error) {
 
 // The child is held at its pre-exec barrier with SIGCONT at the default
 // disposition. Sending it verifies both identity acquisition and signalling.
-inline bool probePidfd(pid_t pid, pid_t expectedSid, std::string& error) {
+inline bool probe_session(pid_t sid, std::string& error) {
     using namespace mac_session_detail;
     error.clear();
-    if (pid != expectedSid) { error = "session leader PID/SID mismatch"; return false; }
-    if (!owner(expectedSid, error)) return false;
+    if (!owner(sid, error)) return false;
     std::vector<pid_t> members;
-    if (!inventory(expectedSid, members, error)) return false;
+    if (!inventory(sid, members, error)) return false;
     bool present = false;
-    for (const auto member : members) if (member == pid) present = true;
+    for (const auto member : members) if (member == sid) present = true;
     if (!present) { error = "session leader absent from preflight inventory"; return false; }
     audit_token_t audit{};
-    if (!token(pid, audit, error)) return false;
-    if (::getsid(pid) != expectedSid) { error = "session leader changed during preflight"; return false; }
+    if (!token(sid, audit, error)) return false;
+    if (::getsid(sid) != sid) { error = "session leader changed during preflight"; return false; }
     const int rc = ::proc_signal_with_audittoken(&audit, SIGCONT);
-    if (rc != 0) { error = problem("audit-token signal preflight", pid, rc); return false; }
+    if (rc != 0) { error = problem("audit-token signal preflight", sid, rc); return false; }
     return true;
 }
-inline bool signalSessionExcept(pid_t sid, pid_t excluded, int signal, std::string& error) {
+inline bool signal_session(pid_t sid, int signal, std::string& error) {
     using namespace mac_session_detail;
     error.clear();
     if (signal <= 0 || signal >= NSIG) { error = "invalid session signal"; return false; }
     std::vector<pid_t> members;
     if (!inventory(sid, members, error)) return false;
     for (const auto pid : members) {
-        if (pid == excluded) continue;
         audit_token_t audit{}; std::string failure;
         if (!token(pid, audit, failure)) {
             if (::getsid(pid) < 0 && errno == ESRCH) continue;
@@ -126,34 +118,10 @@ inline bool signalSessionExcept(pid_t sid, pid_t excluded, int signal, std::stri
     }
     return owner(sid, error);
 }
-inline bool signalSession(pid_t sid, int signal, std::string& error) {
-    return signalSessionExcept(sid, -1, signal, error);
-}
-inline bool inspectSessionExcept(pid_t sid, pid_t excluded, std::size_t& active, std::string& error) {
-    std::vector<pid_t> members;
-    const bool complete = mac_session_detail::inventory(sid, members, error);
-    active = 0;
-    for (const auto pid : members) if (pid != excluded) ++active;
-    return complete;
-}
-inline bool probeSessionMember(pid_t pid, pid_t sid, std::string& error) {
-    using namespace mac_session_detail;
-    std::vector<pid_t> members;
-    if (!inventory(sid, members, error)) return false;
-    bool found = false;
-    for (const auto member : members) if (member == pid) found = true;
-    if (!found) { error = "child absent from session preflight inventory"; return false; }
-    audit_token_t audit{};
-    if (!token(pid, audit, error)) return false;
-    if (::getsid(pid) != sid) { error = "child changed session during preflight"; return false; }
-    const int rc = ::proc_signal_with_audittoken(&audit, SIGCONT);
-    if (rc != 0) { error = problem("audit-token signal preflight", pid, rc); return false; }
-    return true;
-}
-inline bool inspectSession(pid_t sid, std::size_t& active, std::string& error) {
+inline bool inspect_session(pid_t sid, std::size_t& active, std::string& error) {
     std::vector<pid_t> members;
     const bool complete = mac_session_detail::inventory(sid, members, error);
     active = members.size();
     return complete;
 }
-} // namespace veval::util
+} // namespace crisp::check
