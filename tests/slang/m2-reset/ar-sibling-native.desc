@@ -1,0 +1,6 @@
+CORE
+ar-top.sv
+--frontend ebmc --top main -D SIBLING --bound 5
+^\[main\.s\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

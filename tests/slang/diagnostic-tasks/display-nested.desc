@@ -1,0 +1,6 @@
+CORE
+display.sv
+--frontend slang-strict --top nested
+slang frontend: nested effect in diagnostic argument not supported
+^EXIT=2$
+^SIGNAL=0$

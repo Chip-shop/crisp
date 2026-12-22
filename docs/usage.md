@@ -9,7 +9,8 @@ Install GNU Make, a C and C++ toolchain with C++20 support, Flex, Bison, CMake 3
 or later, Python 3, Git, curl, tar, unzip, and patch. The build fetches pinned sources
 and dependencies.
 
-`make` builds Crisp and slang, which `rtl-mode strict` uses. Set `JOBS` to change the
+`make` builds Crisp, slang, which `rtl-mode strict` uses, and `build/ebmc-slang`, the EBMC
+command line with the [Slang frontend](../src/slang-to-ebmc/README.md). Set `JOBS` to change the
 number of parallel build jobs (default 4), for example `make JOBS=2`.
 
 ## Running a task file
@@ -102,11 +103,13 @@ Word-level SMT tasks (`level word`) use Yices.
 
 ### Slang frontend and clock gates
 
-Set `frontend slang` in `[options]` to use EBMC's built-in slang frontend.
+Set `frontend slang` in `[options]` to use Crisp's
+[Slang frontend](../src/slang-to-ebmc/README.md) for EBMC.
 Crisp passes the source files in order, along with the top, include directories
 and defines. `rtl-mode strict` selects strict diagnostics. The default
 `rtl-mode relaxed` permits selected compatibility extensions. The normal
-build applies EBMC's PLENA patch to a separate slang checkout.
+build applies the PLENA patch to a separate slang checkout. Run `make test-slang`
+for the regression suite of the frontend and `make test-slang-unit` for its unit tests.
 
 For a Coral v1 clock gate contract, set `clock-gate-contract FILE` in
 `[options]`. Crisp resolves the file relative to the SALT file. EBMC checks

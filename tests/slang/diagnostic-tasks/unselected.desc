@@ -1,0 +1,6 @@
+CORE
+tasks.sv
+--frontend slang --top selected --ignore-diagnostic-tasks
+unselected procedural \$error
+^EXIT=2$
+^SIGNAL=0$

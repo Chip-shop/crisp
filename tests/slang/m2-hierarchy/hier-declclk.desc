@@ -1,0 +1,8 @@
+CORE
+hier-declclk.sv
+--frontend slang-strict --top main --bound 5 --slang-clock-mode single
+slang frontend: unverified named assertion clock not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+^\[

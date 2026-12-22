@@ -1,0 +1,15 @@
+CORE
+history.sv
+--frontend slang-strict --slang-multi-clock --bound 8
+^\[main\.first\] .*: PROVED up to bound 8$
+^\[main\.second\] .*: PROVED up to bound 8$
+^\[main\.cold\] .*: PROVED$
+^\[main\.warm\] .*: PROVED$
+^\[main\.mutant\] .*: REFUTED$
+^\[main\.independent\] .*: PROVED$
+^\[main\.explicit_other\] .*: PROVED$
+^\[main\.functions\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

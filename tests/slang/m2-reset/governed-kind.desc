@@ -1,0 +1,9 @@
+CORE
+governed.sv
+--frontend slang-strict --k-induction
+^\[main\.same\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+event-slot mode
+using --frontend ebmc

@@ -1,0 +1,9 @@
+CORE
+hier-assume.sv
+--frontend slang-strict --top main --bound 5
+^\[main\.c\.env\] always \(main\.c\.a \|=> !main\.c\.a\): ASSUMED$
+^\[main\.c\.p\] always \(main\.c\.q \|-> !main\.c\.a\): PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

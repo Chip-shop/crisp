@@ -1,0 +1,11 @@
+CORE
+checker-free.sv
+--frontend slang-strict --bound 4
+^\[main\.c\.match\] .*: ASSUMED$
+^\[main\.c\.same\] .*: PROVED up to bound 4$
+^\[main\.c\.seen\] .*: PROVED$
+^\[main\.c\.changes\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,12 @@
+CORE
+ar-timing.sv
+--frontend slang -D PULSE --bound 5
+^\[main\.env\] .*: ASSUMED$
+^\[main\.one\] .*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported
+using --frontend ebmc
+--
+The reset is low at every modeled sample; a pulse that begins and ends between two transitions is in neither route's model.

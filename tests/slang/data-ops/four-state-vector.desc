@@ -1,0 +1,15 @@
+CORE
+four-state-vector.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.unknown\] .*: PROVED up to bound 2$
+^\[main\.0\.indexed\] .*: PROVED up to bound 2$
+^\[main\.0\.sign\] .*: PROVED up to bound 2$
+^\[main\.0\.shift\] .*: PROVED up to bound 2$
+^\[main\.0\.1\.badshift\] .*: PROVED up to bound 2$
+^\[main\.0\.1\.product\] .*: PROVED up to bound 2$
+^\[main\.0\.reductions\] .*: PROVED up to bound 2$
+^\[main\.0\.mismatch\] .*: PROVED up to bound 2$
+^\[main\.0\.merge\] .*: PROVED up to bound 2$
+^\[main\.0\.sys\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

@@ -1,0 +1,8 @@
+CORE
+explicit.sv
+--frontend slang-strict --bound 6
+^\[main\.omitted\].*: PROVED up to bound 6$
+^\[main\.gated\].*: PROVED up to bound 6$
+^\[main\.edges\].*: PROVED up to bound 6$
+^EXIT=0$
+^SIGNAL=0$

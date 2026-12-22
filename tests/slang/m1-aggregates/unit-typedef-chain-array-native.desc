@@ -1,0 +1,7 @@
+CORE
+unit-typedef-chain-array.sv
+--frontend ebmc --bound 3
+^\[main\.lsb\] .*: PROVED up to bound 3$
+^\[main\.zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

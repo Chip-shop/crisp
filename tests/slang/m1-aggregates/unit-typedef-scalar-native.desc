@@ -1,0 +1,6 @@
+CORE
+unit-typedef-scalar.sv
+--frontend ebmc --bound 3
+^\[main\.zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

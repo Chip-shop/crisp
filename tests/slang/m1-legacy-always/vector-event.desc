@@ -1,0 +1,10 @@
+CORE
+vector-event.sv
+--frontend slang --top vector_event --initial-zero --bound 3 --slang-clock-mode single
+will only trigger on changes to the first bit
+^file vector-event\.sv line 3 column 12: error: slang frontend: derived clock expression requires .*$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

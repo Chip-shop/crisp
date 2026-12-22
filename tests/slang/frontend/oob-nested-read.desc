@@ -1,0 +1,7 @@
+CORE
+oob-nested-read.sv
+--frontend slang --allow-constant-oob-read --top main --bound 3
+slang frontend: constant out-of-range select \(IndexOOB/RangeOOB\); using --frontend ebmc for this design$
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

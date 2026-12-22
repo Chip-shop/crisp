@@ -1,0 +1,12 @@
+CORE
+walk.sv
+--frontend slang-strict --bound 6
+^\[main\.rise\] .*: PROVED up to bound 6$
+^\[main\.fall\] .*: PROVED up to bound 6$
+^\[main\.same\] .*: PROVED up to bound 6$
+^\[main\.diff\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

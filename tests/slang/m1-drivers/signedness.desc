@@ -1,0 +1,18 @@
+CORE
+signedness.sv
+--frontend slang-strict --bound 3
+^\[main\.p_zext_mul\] .*: PROVED up to bound 3$
+^\[main\.p_signed_mul\] .*: PROVED up to bound 3$
+^\[main\.p_unsigned_mul\] .*: PROVED up to bound 3$
+^\[main\.p_bit_signed\] .*: PROVED up to bound 3$
+^\[main\.p_bit_unsigned\] .*: PROVED up to bound 3$
+^\[main\.p_bit_mul\] .*: PROVED up to bound 3$
+^\[main\.p_bit_mul_cat\] .*: PROVED up to bound 3$
+^\[main\.p_lt\] .*: PROVED up to bound 3$
+^\[main\.p_ult\] .*: PROVED up to bound 3$
+^\[main\.p_gt\] .*: PROVED up to bound 3$
+^\[main\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

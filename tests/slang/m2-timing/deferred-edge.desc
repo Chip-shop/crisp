@@ -1,0 +1,15 @@
+CORE
+deferred.sv
+--frontend slang-strict --slang-multi-clock --bound 1 --property main.0.old --numbered-trace
+^\[main\.0\.old\] final .*: REFUTED$
+^Counterexample with 2 states:$
+^Slot 1 \(decision\)$
+^  S\.main\.q@1 = 0$
+^  O\.main\.q@1 = 1$
+^  O\.main\.done@1 = 1$
+^EXIT=10$
+^SIGNAL=0$
+--
+^Slot 2
+::previous
+\$startup

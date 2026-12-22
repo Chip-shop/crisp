@@ -1,0 +1,12 @@
+CORE
+default-clock-gap.sv
+--frontend slang --slang-default-clock clk --bound 5
+^file .*default-clock-gap.sv line 11 column \d+: slang frontend: property without a clocking event \(AssertionNoClock\); using --frontend ebmc for this design$
+^\[main\.p\] .*: PROVED up to bound 5$
+^EXIT=(0|10)$
+^SIGNAL=0$
+--
+slang frontend: unclocked properties use default clocking
+--
+The injected run is silent: its property gap (main.inexact) only shows as the
+whole-design fallback; the output equals the run without the option.

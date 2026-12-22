@@ -1,0 +1,8 @@
+CORE
+enum-narrow-fit.sv
+--frontend slang-strict --top main --bound 3
+expression width of 5 does not exactly match declared enum type width of 6
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

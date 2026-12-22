@@ -1,0 +1,8 @@
+CORE
+four-state-enum-trace.sv
+--frontend slang-strict --slang-multi-clock --four-state --bound 2 --trace --property main.unknown
+^\[main\.unknown\] .*: REFUTED$
+^  S\.main\.q = main\.RUN$
+^  O\.main\.uninitialized = 2'bxx$
+^EXIT=10$
+^SIGNAL=0$

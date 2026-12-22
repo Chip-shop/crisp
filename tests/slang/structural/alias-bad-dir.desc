@@ -1,0 +1,6 @@
+CORE
+alias-slice.sv
+--frontend slang-strict -D BAD_DIR --show-trans
+range of selection .* is reversed
+^EXIT=2$
+^SIGNAL=0$

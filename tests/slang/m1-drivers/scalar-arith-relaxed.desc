@@ -1,0 +1,63 @@
+CORE
+scalar-arith.sv
+--frontend slang --bound 3
+^\[main\.p_cat_add\] .*: PROVED up to bound 3$
+^\[main\.p_cat_sub\] .*: PROVED up to bound 3$
+^\[main\.p_cat_mul\] .*: PROVED up to bound 3$
+^\[main\.p_cat_div\] .*: PROVED up to bound 3$
+^\[main\.p_cat_mod\] .*: PROVED up to bound 3$
+^\[main\.p_cat_neg\] .*: PROVED up to bound 3$
+^\[main\.p_cat_shl\] .*: PROVED up to bound 3$
+^\[main\.p_cat_ashl\] .*: PROVED up to bound 3$
+^\[main\.p_cat_lshr\] .*: PROVED up to bound 3$
+^\[main\.p_cat_ashr\] .*: PROVED up to bound 3$
+^\[main\.p_cat_xnor\] .*: PROVED up to bound 3$
+^\[main\.p_cast_add\] .*: PROVED up to bound 3$
+^\[main\.p_cast_sub\] .*: PROVED up to bound 3$
+^\[main\.p_cast_mul\] .*: PROVED up to bound 3$
+^\[main\.p_cast_div\] .*: PROVED up to bound 3$
+^\[main\.p_cast_mod\] .*: PROVED up to bound 3$
+^\[main\.p_cast_neg\] .*: PROVED up to bound 3$
+^\[main\.p_cast_shl\] .*: PROVED up to bound 3$
+^\[main\.p_cast_ashl\] .*: PROVED up to bound 3$
+^\[main\.p_cast_lshr\] .*: PROVED up to bound 3$
+^\[main\.p_cast_ashr\] .*: PROVED up to bound 3$
+^\[main\.p_cast_xnor\] .*: PROVED up to bound 3$
+^\[main\.p_cond_add\] .*: PROVED up to bound 3$
+^\[main\.p_cond_sub\] .*: PROVED up to bound 3$
+^\[main\.p_cond_mul\] .*: PROVED up to bound 3$
+^\[main\.p_cond_div\] .*: PROVED up to bound 3$
+^\[main\.p_cond_mod\] .*: PROVED up to bound 3$
+^\[main\.p_cond_neg\] .*: PROVED up to bound 3$
+^\[main\.p_cond_shl\] .*: PROVED up to bound 3$
+^\[main\.p_cond_ashl\] .*: PROVED up to bound 3$
+^\[main\.p_cond_lshr\] .*: PROVED up to bound 3$
+^\[main\.p_cond_ashr\] .*: PROVED up to bound 3$
+^\[main\.p_cond_xnor\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_add\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_sub\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_mul\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_div\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_mod\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_neg\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_shl\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_ashl\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_lshr\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_ashr\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_xnor\] .*: PROVED up to bound 3$
+^\[main\.p_cat_shl2\] .*: PROVED up to bound 3$
+^\[main\.p_cat_lshr2\] .*: PROVED up to bound 3$
+^\[main\.p_cast_shl2\] .*: PROVED up to bound 3$
+^\[main\.p_cast_lshr2\] .*: PROVED up to bound 3$
+^\[main\.p_cond_shl2\] .*: PROVED up to bound 3$
+^\[main\.p_cond_lshr2\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_shl2\] .*: PROVED up to bound 3$
+^\[main\.p_rcond_lshr2\] .*: PROVED up to bound 3$
+^\[main\.p_wrong_add\] .*: REFUTED$
+^\[main\.p_wrong_mul\] .*: REFUTED$
+^\[main\.p_wrong_shl\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported
+using --frontend ebmc

@@ -1,0 +1,11 @@
+CORE
+slices-sized.sv
+--frontend slang-strict --bound 6
+^\[main\.p_saved\] .*: PROVED up to bound 6$
+^\[main\.p_live\] .*: REFUTED$
+^\[main\.p_overlap\] .*: PROVED up to bound 6$
+^\[main\.p_partial\] .*: PROVED up to bound 6$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

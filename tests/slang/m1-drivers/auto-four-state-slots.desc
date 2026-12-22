@@ -1,0 +1,17 @@
+CORE
+four-state-slots.sv
+--frontend slang-strict --four-state --bound 5
+^slang frontend: multiple clock edges .*using event-slot mode$
+^\[main\.conflict\] .*: PROVED up to bound 5$
+^\[main\.transfer\] .*: PROVED up to bound 5$
+^\[main\.history\] .*: PROVED up to bound 5$
+^\[main\.idle_abort\] .*: PROVED up to bound 5$
+^\[main\.reached\] .*: PROVED$
+^\[main\.mutant\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+::read_x
+#zero_x_value
+^warning:

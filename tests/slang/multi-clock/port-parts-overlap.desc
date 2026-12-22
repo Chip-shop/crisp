@@ -1,0 +1,6 @@
+CORE
+port-parts.sv
+--frontend slang-strict --top main --bound 1 -D OVERLAP
+unresolved event or sample source .*twice$
+^EXIT=2$
+^SIGNAL=0$

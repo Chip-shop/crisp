@@ -1,0 +1,9 @@
+CORE
+four-state-bank.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.lanes\] .*: PROVED up to bound 2$
+^\[main\.swapped\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

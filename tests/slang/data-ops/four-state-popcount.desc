@@ -1,0 +1,6 @@
+CORE
+four-state-popcount.sv
+--frontend slang-strict --four-state --bound 1
+^\[main\.exact\] .*: PROVED up to bound 1$
+^EXIT=0$
+^SIGNAL=0$

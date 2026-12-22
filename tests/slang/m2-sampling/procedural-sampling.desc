@@ -1,0 +1,9 @@
+CORE
+procedural-sampling.sv
+--frontend slang-strict --bound 3
+^\[main\.0\.sampled\].*: REFUTED$
+^\[main\.0\.current\].*: PROVED up to bound 3$
+^\[main\.0\.1\.guarded\].*: REFUTED$
+^\[main\.0\.later\].*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$

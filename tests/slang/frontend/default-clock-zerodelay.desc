@@ -1,0 +1,11 @@
+CORE
+default-clock-zerodelay.sv
+--frontend slang --slang-default-clock clk --bound 5
+^file .*default-clock-zerodelay.sv line 10 column \d+: slang frontend: property without a clocking event \(AssertionNoClock\); using --frontend ebmc for this design$
+^\[main\.p\] .*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+slang frontend: unclocked properties use default clocking
+--
+The #0 initial assignment is a timing control the injection scan refuses: today's fallback, native's verdict.

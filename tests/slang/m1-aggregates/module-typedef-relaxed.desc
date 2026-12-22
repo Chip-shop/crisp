@@ -1,0 +1,13 @@
+CORE
+module-typedef.sv
+--frontend slang --bound 3
+^\[main\.p_width\] .*: PROVED up to bound 3$
+^\[main\.p_mem\] .*: PROVED up to bound 3$
+^\[main\.p_child\] .*: PROVED up to bound 3$
+^\[main\.p_signed\] .*: PROVED up to bound 3$
+^\[main\.p_bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend
+using --frontend ebmc

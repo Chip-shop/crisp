@@ -1,0 +1,21 @@
+CORE
+scalar-arm.sv
+--frontend ebmc --bound 3
+^\[main\.p_arm\] .*: PROVED up to bound 3$
+^\[main\.p_arm_mirror\] .*: PROVED up to bound 3$
+^\[main\.p_arm_nested\] .*: PROVED up to bound 3$
+^\[main\.p_arm_nested_mirror\] .*: PROVED up to bound 3$
+^\[main\.p_res_mul\] .*: PROVED up to bound 3$
+^\[main\.p_res_add\] .*: PROVED up to bound 3$
+^\[main\.p_res_neg\] .*: PROVED up to bound 3$
+^\[main\.p_res_shl\] .*: PROVED up to bound 3$
+^\[main\.p_res_not\] .*: PROVED up to bound 3$
+^\[main\.p_mix_xor\] .*: PROVED up to bound 3$
+^\[main\.p_mix_and\] .*: PROVED up to bound 3$
+^\[main\.p_mix_or\] .*: PROVED up to bound 3$
+^\[main\.p_mix_xnor\] .*: PROVED up to bound 3$
+^\[main\.p_arm_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

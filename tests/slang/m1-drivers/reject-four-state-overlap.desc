@@ -1,0 +1,8 @@
+CORE
+four-state-tree.sv
+--frontend slang-strict --four-state -D OVERLAP --bound 2
+cannot have multiple continuous assignments
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

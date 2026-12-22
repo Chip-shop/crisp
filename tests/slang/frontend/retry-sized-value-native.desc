@@ -1,0 +1,11 @@
+CORE
+retry-sized-value.sv
+--frontend ebmc --bound 5
+^\[main\.delay_two\] .*: PROVED up to bound 5$
+^\[main\.delay_three\] .*: REFUTED$
+^\[main\.repeat_three\] .*: PROVED up to bound 5$
+^\[main\.repeat_two\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported$

@@ -1,0 +1,16 @@
+CORE
+past-4state-cold.sv
+--frontend ebmc --bound 8
+^\[main\.zero\] .*: PROVED up to bound 8$
+^\[main\.short\] .*: PROVED up to bound 8$
+^\[main\.overlap\] .*: PROVED up to bound 8$
+^\[main\.ante\] .*: PROVED up to bound 8$
+^\[main\.fusion\] .*: PROVED up to bound 8$
+^\[main\.abort_cond\] .*: PROVED up to bound 8$
+^\[main\.empty_next\] .*: PROVED up to bound 8$
+^\[main\.empty_d2\] .*: PROVED up to bound 8$
+^\[main\.edge_fn\] .*: PROVED up to bound 8$
+^\[main\.control\] .*: PROVED up to bound 8$
+^EXIT=0$
+^SIGNAL=0$
+--

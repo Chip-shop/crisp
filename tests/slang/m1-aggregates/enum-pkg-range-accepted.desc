@@ -1,0 +1,9 @@
+CORE
+enum-pkg-range-accepted.sv
+--frontend slang-strict --top main --bound 3
+^\[main\.p_ok\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported
+using --frontend ebmc

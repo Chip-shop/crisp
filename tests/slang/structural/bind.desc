@@ -1,0 +1,10 @@
+CORE
+bind.sv
+--frontend slang-strict --bound 3
+^\[main\.first\.m\.samples\] .*: PROVED up to bound 3$
+^\[main\.second\.m\.samples\] .*: PROVED up to bound 3$
+^\[main\.second\.p\.zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.first\.p\.

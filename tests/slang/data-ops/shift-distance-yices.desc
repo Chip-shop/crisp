@@ -1,0 +1,16 @@
+CORE
+shift-distance.sv
+--frontend slang --bound 1 --yices
+^\[main\.left\] .*: PROVED up to bound 1$
+^\[main\.port\] .*: PROVED up to bound 1$
+^\[main\.param\] .*: PROVED up to bound 1$
+^\[main\.arith\] .*: PROVED up to bound 1$
+^\[main\.folded\] .*: PROVED up to bound 1$
+^\[main\.keep_left\] .*: REFUTED$
+^\[main\.keep_port\] .*: REFUTED$
+^\[main\.keep_param\] .*: REFUTED$
+^\[main\.keep_arith\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

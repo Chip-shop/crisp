@@ -1,0 +1,13 @@
+CORE
+four-state-tree.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.tree\] .*: PROVED up to bound 2$
+^\[main\.holes\] .*: PROVED up to bound 2$
+^\[main\.order\] .*: PROVED up to bound 2$
+^\[main\.fields\] .*: PROVED up to bound 2$
+^\[main\.conflict\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

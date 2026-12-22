@@ -1,0 +1,10 @@
+CORE
+retry-cost-local.sv
+--frontend slang --bound 3
+^\[main\.p\] .*: UNSUPPORTED: temporal expansion exceeds 4096 terms$
+^\[main\.keep\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+native decides

@@ -1,0 +1,10 @@
+CORE
+numeric-constants.sv
+--frontend slang-strict --bound 2
+^\[main\.param_ok\] .*: PROVED up to bound 2$
+^\[main\.typ_ok\] .*: PROVED up to bound 2$
+^\[main\.cast_ok\] .*: PROVED up to bound 2$
+^\[main\.time_ok\] .*: PROVED up to bound 2$
+^\[main\.trunc_ok\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

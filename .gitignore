@@ -13,5 +13,7 @@
 smart-work-*/
 *_assertion.sv
 __pycache__/
+/tests/slang/*.log
+/tests/slang/*/*.out
 /bench/*
 !/bench/hwmcc25/

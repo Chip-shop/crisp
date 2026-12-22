@@ -1,0 +1,13 @@
+CORE
+enum-cast.sv
+--frontend slang-strict --bound 20
+^\[main\.plain\].*: PROVED up to bound 20$
+^\[main\.sized\].*: PROVED up to bound 20$
+^\[main\.first\].*: PROVED up to bound 20$
+^\[main\.second\].*: PROVED up to bound 20$
+^\[main\.distinct\].*: PROVED up to bound 20$
+^\[main\.wrong\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

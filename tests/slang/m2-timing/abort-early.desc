@@ -1,0 +1,9 @@
+CORE
+abort-early.sv
+--frontend slang --bound 8
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.early\] .*: UNSUPPORTED: variable completion under assertion abort$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

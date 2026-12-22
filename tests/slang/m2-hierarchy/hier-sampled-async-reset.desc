@@ -1,0 +1,6 @@
+CORE
+hier-sampled-async-reset.sv
+--frontend slang-strict --top main --bound 3
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

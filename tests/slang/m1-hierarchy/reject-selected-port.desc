@@ -1,0 +1,6 @@
+CORE
+guard.sv
+--frontend slang-strict --top selected_port --show-symbol-table
+slang frontend: non-ANSI port expression not supported
+^EXIT=2$
+^SIGNAL=0$

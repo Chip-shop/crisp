@@ -1,0 +1,10 @@
+CORE
+siblings.sv
+--frontend slang-strict --bound 6
+^\[main\.left\.check\] .*: PROVED up to bound 6$
+^\[main\.right\.check\] .*: REFUTED$
+^\[main\.keep\] .*: PROVED up to bound 6$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

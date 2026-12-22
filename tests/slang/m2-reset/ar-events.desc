@@ -1,0 +1,11 @@
+CORE
+ar-events.sv
+--frontend slang-strict --slang-multi-clock --top main --bound 3
+^\[main\.polarity\] .*: ASSUMED$
+^\[main\.baseline\] .*: ASSUMED$
+^\[main\.agree\] .*: PROVED up to bound 3$
+^\[main\.0\.priority_check\] .*: PROVED up to bound 3$
+^\[main\.1\.2\.after_pulse\] .*: PROVED$
+^\[main\.1\.2\.one\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

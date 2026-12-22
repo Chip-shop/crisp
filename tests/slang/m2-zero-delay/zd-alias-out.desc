@@ -1,0 +1,8 @@
+CORE
+zd-alias.sv
+--frontend slang-strict -D OUT --top main --bound 3
+^\[main\.init\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+not supported

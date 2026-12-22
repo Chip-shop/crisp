@@ -1,0 +1,7 @@
+CORE
+enum-vector-bit.sv
+--frontend slang-strict --show-symbol-table
+activate-multi-line-match
+^  Verilog::\$root\.main\.q\n    type:  unsignedbv\n      \* width: 1\n      \* #identifier: Verilog::\$root\.main\.enum-0\n      \* #offset: 0\n      \* #increasing: 0\n      \* #verilog_type: verilog_enum\n      \* #verilog_vector_type: verilog_logic$
+^EXIT=0$
+^SIGNAL=0$

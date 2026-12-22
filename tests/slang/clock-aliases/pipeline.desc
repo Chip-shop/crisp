@@ -1,0 +1,9 @@
+CORE
+rtl.sv
+--frontend slang-strict --clock-aliases --top pipeline --bound 4
+^\[pipeline\.p_control\].*: PROVED up to bound 4$
+^\[pipeline\.p_data\].*: PROVED up to bound 4$
+^\[pipeline\.p_sample\].*: PROVED up to bound 4$
+^\[pipeline\.p_bad\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

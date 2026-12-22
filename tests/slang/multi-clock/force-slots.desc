@@ -1,0 +1,8 @@
+CORE
+counter.sv
+--frontend slang-strict --bound 2 --slang-clock-mode multi
+^\[main\.cycle_two\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$
+--
+using event-slot mode

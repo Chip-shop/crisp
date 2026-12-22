@@ -1,0 +1,17 @@
+CORE
+four-state-edges.sv
+--frontend slang-strict --four-state --slang-multi-clock --bound 2
+^\[main\.stopped\] .*: ASSUMED$
+^\[main\.1\.rise\] .*: PROVED up to bound 2$
+^\[main\.1\.fall\] .*: PROVED up to bound 2$
+^\[main\.1\.quiet\] .*: PROVED up to bound 2$
+^\[main\.1\.reset_x\] .*: PROVED up to bound 2$
+^\[main\.1\.reset_one\] .*: PROVED up to bound 2$
+^\[main\.1\.untouched\] .*: PROVED up to bound 2$
+^\[main\.1\.hit\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+::read_x
+#zero_x_value
+^warning:

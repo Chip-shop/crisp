@@ -1,0 +1,6 @@
+CORE
+gated.sv
+--frontend slang --top gated --clock-gate-contract gated.contract --property gated.p_initial_two --bound 4
+^\[gated\.p_initial_two\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

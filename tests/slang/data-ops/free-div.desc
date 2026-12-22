@@ -1,0 +1,11 @@
+CORE
+free-div.sv
+--frontend slang-strict --bound 2
+^\[main\.exact\].*: PROVED up to bound 2$
+^\[main\.scalar\].*: PROVED up to bound 2$
+^\[main\.quotient\].*: REFUTED$
+^\[main\.remainder\].*: REFUTED$
+^\[main\.separate\].*: REFUTED$
+^\[main\.single\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

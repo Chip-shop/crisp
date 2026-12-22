@@ -1,0 +1,6 @@
+CORE
+ticks.sv
+--frontend slang-strict --top main --bound 6 -D LOOP
+slang frontend: statement Timed
+^EXIT=2$
+^SIGNAL=0$

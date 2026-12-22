@@ -1,0 +1,10 @@
+CORE
+instance-array.sv
+--frontend slang-strict --bound 2
+^\[main\.u\[2\]\.connected\] .*: PROVED up to bound 2$
+^\[main\.v\[3\]\.connected\] .*: PROVED up to bound 2$
+^\[main\.all_lanes\] .*: PROVED up to bound 2$
+^\[main\.order_ok\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

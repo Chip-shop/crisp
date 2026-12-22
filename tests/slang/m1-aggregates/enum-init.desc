@@ -1,0 +1,10 @@
+CORE
+enum-init.sv
+--frontend slang-strict --bound 3
+^\[main\.encoding\] .*: PROVED up to bound 3$
+^\[main\.sign\] .*: PROVED up to bound 3$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

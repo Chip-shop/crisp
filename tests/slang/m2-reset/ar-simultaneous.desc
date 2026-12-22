@@ -1,0 +1,9 @@
+CORE
+ar-events.sv
+--frontend slang-strict --slang-multi-clock --top simultaneous --bound 3
+^\[simultaneous\.linked\] .*: ASSUMED$
+^\[simultaneous\.3\.triggered\] .*: PROVED$
+^\[simultaneous\.priority_check\] .*: PROVED up to bound 3$
+^\[simultaneous\.release_check\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$

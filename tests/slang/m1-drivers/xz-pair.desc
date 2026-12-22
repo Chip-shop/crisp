@@ -1,0 +1,13 @@
+CORE
+xz-pair.sv
+--frontend slang-strict --bound 5
+^\[main\.known\].*: PROVED up to bound 5$
+^\[main\.share\].*: PROVED up to bound 5$
+^\[main\.xlow\].*: REFUTED$
+^\[main\.xhigh\].*: REFUTED$
+^\[main\.zlow\].*: REFUTED$
+^\[main\.zhigh\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

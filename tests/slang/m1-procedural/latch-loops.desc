@@ -1,0 +1,10 @@
+CORE
+latch-loops.sv
+--frontend slang-strict --top latch_loops --bound 4
+^\[latch_loops\.open_lo\] .*: PROVED up to bound 4$
+^\[latch_loops\.open_hi\] .*: PROVED up to bound 4$
+^\[latch_loops\.hold_lo\] .*: PROVED up to bound 4$
+^\[latch_loops\.hold_hi\] .*: PROVED up to bound 4$
+^\[latch_loops\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

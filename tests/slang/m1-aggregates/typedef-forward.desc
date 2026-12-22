@@ -1,0 +1,8 @@
+CORE
+typedef-forward.sv
+--frontend slang-strict --bound 4
+^\[main\.p\] .*: PROVED up to bound 4$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

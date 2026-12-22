@@ -1,0 +1,9 @@
+CORE
+reject-enum-pkg-wide.sv
+--frontend slang-strict --top main --bound 3
+expression width of 7 does not exactly match declared enum type width of 6
+enum value 7'b1111111 is out of range for base type 'logic\[5:0\]'
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

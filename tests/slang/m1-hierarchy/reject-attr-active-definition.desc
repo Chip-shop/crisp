@@ -1,0 +1,6 @@
+CORE
+guard.sv
+--frontend slang-strict -D ACTIVE_DEFINITION --top attr_active_definition --show-symbol-table
+slang frontend: attributes on marked_active not supported
+^EXIT=2$
+^SIGNAL=0$

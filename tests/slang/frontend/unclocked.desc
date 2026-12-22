@@ -1,0 +1,9 @@
+CORE
+unclocked.sv
+--frontend slang --bound 5
+^file .*unclocked.sv line 14 column \d+: slang frontend: property without a clocking event \(AssertionNoClock\); using --frontend ebmc for this design$
+^\[main\.p\] always main\.follows: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+cannot be inferred from context

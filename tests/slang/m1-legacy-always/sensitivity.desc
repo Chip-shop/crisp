@@ -1,0 +1,9 @@
+CORE
+main.sv
+--frontend slang-strict --top sensitivity --bound 3
+^\[sensitivity\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+incomplete sensitivity list
+legacy always treated as combinational

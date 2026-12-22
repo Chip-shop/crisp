@@ -1,0 +1,8 @@
+CORE
+dynamic-write.sv
+--frontend slang-strict --top main --bound 2
+^\[main\.update\] .*: PROVED up to bound 2$
+^\[main\.hold\] .*: PROVED up to bound 2$
+^\[main\.decode\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

@@ -1,0 +1,9 @@
+CORE
+generated.sv
+--frontend slang-strict --bound 6
+^\[main\.g\[0\]\.check\] .*: REFUTED$
+^\[main\.g\[1\]\.check\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,8 @@
+CORE
+retry-sized-count.sv
+--frontend ebmc --bound 5
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported$

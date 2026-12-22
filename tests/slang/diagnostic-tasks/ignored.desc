@@ -1,0 +1,6 @@
+CORE
+tasks.sv
+--frontend slang-strict --top ignored --ignore-diagnostic-tasks --bound 4
+^\[ignored\.p\].*: PROVED up to bound 4$
+^EXIT=0$
+^SIGNAL=0$

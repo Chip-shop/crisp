@@ -1,0 +1,10 @@
+CORE
+negated-goto.sv
+--frontend slang-strict --bound 4
+^\[main\.implicit_neg\].*: PROVED up to bound 4$
+^\[main\.weak_neg\].*: PROVED up to bound 4$
+^\[main\.strong_neg\].*: PROVED up to bound 4$
+^EXIT=0$
+^SIGNAL=0$
+--
+A pending match alone cannot refute the negation on a finite prefix.

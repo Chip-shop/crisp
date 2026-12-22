@@ -1,0 +1,6 @@
+CORE
+rtl.sv
+--frontend slang --clock-aliases -D EXTRA_DRIVER --top pipeline --bound 4
+property Assert not supported
+^EXIT=2$
+^SIGNAL=0$

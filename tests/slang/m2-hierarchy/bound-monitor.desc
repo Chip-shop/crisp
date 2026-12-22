@@ -1,0 +1,8 @@
+CORE
+bound-monitor.sv
+--frontend slang-strict --top main --bound 4
+^\[main\.c\.gen\.nested\] .*: PROVED up to bound 4$
+^\[main\.c\.gen\.repeated\] .*: PROVED up to bound 4$
+^\[main\.c\.gen\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

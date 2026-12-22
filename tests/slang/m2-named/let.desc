@@ -1,0 +1,8 @@
+CORE
+let.sv
+--frontend slang-strict --bound 2
+^\[main\.g\.ok\] .*: PROVED up to bound 2$
+^\[main\.named\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

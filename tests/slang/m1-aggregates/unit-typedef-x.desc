@@ -1,0 +1,8 @@
+CORE
+unit-typedef-x.sv
+--frontend slang-strict --bound 3
+^\[main\.zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

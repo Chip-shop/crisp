@@ -1,0 +1,21 @@
+CORE
+four-state-oob.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.0\.1\.invalid\] .*: PROVED up to bound 2$
+^\[main\.0\.1\.words\] .*: PROVED up to bound 2$
+^\[main\.0\.1\.store\] .*: PROVED up to bound 2$
+^\[main\.0\.unknown\] .*: PROVED up to bound 2$
+^\[main\.0\.2\.upper\] .*: PROVED up to bound 2$
+^\[main\.0\.2\.valid\] .*: PROVED up to bound 2$
+^\[main\.0\.lower\] .*: PROVED up to bound 2$
+^\[main\.0\.negative\] .*: PROVED up to bound 2$
+^\[main\.0\.3\.huge\] .*: PROVED up to bound 2$
+^\[main\.history\] .*: PROVED up to bound 2$
+^\[main\.masked\] .*: PROVED$
+^\[main\.hit\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+::read_x
+#zero_x_value
+^warning:

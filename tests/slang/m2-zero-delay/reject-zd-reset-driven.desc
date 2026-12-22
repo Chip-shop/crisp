@@ -1,0 +1,9 @@
+CORE
+zd-reset.sv
+--frontend slang -D DRIVEN --top main --bound 3 --slang-clock-mode single
+^file zd-reset\.sv line 11 column 3: error: slang frontend: non-single-clock posedge not supported$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

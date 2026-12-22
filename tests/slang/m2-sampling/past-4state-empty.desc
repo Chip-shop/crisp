@@ -1,0 +1,9 @@
+CORE
+past-4state-empty.sv
+--frontend slang-strict --bound 8
+slang frontend: non-two-state sample not supported$
+^EXIT=2$
+^SIGNAL=0$
+--
+REFUTED
+PROVED

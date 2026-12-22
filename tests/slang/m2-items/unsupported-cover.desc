@@ -1,0 +1,12 @@
+CORE
+unsupported-cover.sv
+--frontend slang --bound 3
+^\[main\.keep\].*: PROVED up to bound 3$
+^\[main\.samples\.instant\].*: UNSUPPORTED: immediate cover$
+^\[main\.samples\.check_both\].*: UNSUPPORTED: property CoverProperty$
+^\[main\.seq\].*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+Writing VCD file

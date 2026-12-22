@@ -1,0 +1,6 @@
+CORE
+zd.sv
+--frontend slang-strict -D COMBREAD --top main --bound 3
+slang frontend: statement Timed not supported
+^EXIT=2$
+^SIGNAL=0$

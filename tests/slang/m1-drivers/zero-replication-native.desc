@@ -1,0 +1,11 @@
+CORE
+zero-replication.sv
+--frontend ebmc --bound 3
+^\[main\.p_diff\] .*: PROVED up to bound 3$
+^\[main\.p_cat\] .*: PROVED up to bound 3$
+^\[main\.p_twice\] .*: PROVED up to bound 3$
+^\[main\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

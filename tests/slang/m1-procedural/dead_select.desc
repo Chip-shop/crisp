@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top dead_select --bound 3
+^\[dead_select\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

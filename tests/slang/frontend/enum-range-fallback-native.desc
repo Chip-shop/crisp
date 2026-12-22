@@ -1,0 +1,12 @@
+CORE
+enum-range-fallback.sv
+--frontend ebmc --top main --bound 3
+^\[main\.p_wide\] .*: PROVED up to bound 3$
+^\[main\.p_range\] .*: PROVED up to bound 3$
+^\[main\.p_ovf\] .*: PROVED up to bound 3$
+^\[main\.p_narrow\] .*: PROVED up to bound 3$
+^\[main\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

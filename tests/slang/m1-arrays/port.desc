@@ -1,0 +1,6 @@
+CORE
+port.sv
+--frontend slang-strict --top main --bound 5
+^\[main\.p\].*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$

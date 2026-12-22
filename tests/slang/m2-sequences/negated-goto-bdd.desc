@@ -1,0 +1,11 @@
+CORE
+negated-goto.sv
+--frontend slang-strict --buechi --bdd
+^\[main\.implicit_neg\].*: REFUTED$
+^\[main\.implicit_pos\].*: PROVED$
+^\[main\.weak_neg\].*: REFUTED$
+^\[main\.strong_neg\].*: PROVED$
+^\[main\.explicit_weak\].*: PROVED$
+^\[main\.explicit_strong\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

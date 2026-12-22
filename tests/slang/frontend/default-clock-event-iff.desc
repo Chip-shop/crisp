@@ -1,0 +1,9 @@
+CORE
+default-clock-event.sv
+--frontend slang --slang-default-clock clk -D IFF --bound 5 --slang-clock-mode single
+^file default-clock-event\.sv line \d+ column \d+: error: slang frontend: qualified or dual-edge clock requires .*$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

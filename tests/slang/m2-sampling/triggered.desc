@@ -1,0 +1,14 @@
+CORE
+triggered.sv
+--frontend slang-strict --bound 4
+^\[main\.sampled\] .*: PROVED up to bound 4$
+^\[main\.nested\] .*: PROVED up to bound 4$
+^\[main\.disabled\] .*: PROVED up to bound 4$
+^\[main\.range_ok\] .*: PROVED up to bound 4$
+^\[main\.startup\] .*: PROVED up to bound 4$
+^\[main\.repeat_ok\] .*: PROVED up to bound 4$
+^\[main\.reached\] .*: PROVED$
+^\[main\.wrong_start\] .*: REFUTED$
+^\[main\.wrong_sample\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,10 @@
+CORE
+main.sv
+--frontend slang-strict --initial-zero --bound 3 --property main.verdict
+^\[main\.guard\].*: ASSUMED$
+^\[main\.verdict\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+Writing VCD file

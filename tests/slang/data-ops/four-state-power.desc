@@ -1,0 +1,9 @@
+CORE
+four-state-power.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.dynamic\] .*: PROVED up to bound 2$
+^\[main\.fixed\] .*: PROVED up to bound 2$
+^\[main\.negative\] .*: PROVED up to bound 2$
+^\[main\.special\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

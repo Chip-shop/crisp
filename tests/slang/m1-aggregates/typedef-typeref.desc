@@ -1,0 +1,12 @@
+CORE
+typedef-typeref.sv
+--frontend slang-strict --bound 4
+^\[main\.eq\] .*: PROVED up to bound 4$
+^\[main\.diff\] .*: PROVED up to bound 4$
+^\[main\.bad\] .*: REFUTED$
+^\[main\.g\[0\]\.p\] .*: PROVED up to bound 4$
+^\[main\.g\[1\]\.p\] .*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

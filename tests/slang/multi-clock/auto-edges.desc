@@ -1,0 +1,11 @@
+CORE
+edges.sv
+--frontend slang-strict --top main --bound 3
+^slang frontend: multiple clock edges .*using event-slot mode$
+^\[main\.0\.aliases\] .*: PROVED up to bound 3$
+^\[main\.0\.separate\] .*: PROVED$
+^\[main\.0\.swap\] .*: PROVED$
+^\[main\.0\.opposite\] .*: PROVED$
+^\[main\.0\.mutant\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

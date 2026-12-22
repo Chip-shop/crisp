@@ -1,0 +1,9 @@
+CORE
+four-state-reject.sv
+--frontend slang-strict --four-state --bound 1 --top main -D WRITERS
+\[1:0\] overlaps \[2:1\] driven at
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\*\* Results

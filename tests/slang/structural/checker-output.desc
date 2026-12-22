@@ -1,0 +1,12 @@
+CORE
+checker-output.sv
+--frontend slang-strict --bound 4
+^\[main\.c\.rise\] .*: PROVED$
+^\[main\.c\.seen\] .*: PROVED$
+^\[main\.c\.miss\] .*: REFUTED up to bound 4$
+^\[main\.inv\.rise\] .*: PROVED$
+^\[main\.inv\.seen\] .*: PROVED$
+^\[main\.inv\.miss\] .*: REFUTED up to bound 4$
+^\[main\.value\] .*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,17 @@
+CORE
+qualified-calls.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.result\] .*: PROVED up to bound 2$
+^\[checks::choose\.unique_case_no_overlap_3_5\] .*: PROVED up to bound 2$
+^\[checks::choose\.unique_case_match_3_5::2\] .*: PROVED up to bound 2$
+^\[checks::choose\.unique_case_match_3_5::3\] .*: PROVED up to bound 2$
+^\[checks::choose\.unique_case_match_3_5::4\] .*: PROVED up to bound 2$
+^\[main\.0\.2\.1\.unique0_if_no_overlap_19_7::2\] .*: PROVED up to bound 2$
+^\[main\.0\.2\.1\.priority_if_match_21_7::2\] .*: PROVED up to bound 2$
+^\[checks::choose\.unique_case_match_3_5\] .*: REFUTED$
+^\[main\.0\.2\.1\.unique0_if_no_overlap_19_7\] .*: REFUTED$
+^\[main\.0\.2\.1\.priority_if_match_21_7\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

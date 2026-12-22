@@ -1,0 +1,19 @@
+CORE
+dynamic-part-select.sv
+--frontend slang-strict --bound 2
+^\[main\.nba\] .*: PROVED up to bound 2$
+^\[main\.read_d\] .*: PROVED up to bound 2$
+^\[main\.read_a\] .*: PROVED up to bound 2$
+^\[main\.read_b\] .*: PROVED up to bound 2$
+^\[main\.write_du\] .*: PROVED up to bound 2$
+^\[main\.write_ad\] .*: PROVED up to bound 2$
+^\[main\.write_dd\] .*: PROVED up to bound 2$
+^\[main\.write_au\] .*: PROVED up to bound 2$
+^\[main\.outside\] .*: PROVED up to bound 2$
+^\[main\.bad_read\] .*: REFUTED$
+^\[main\.bad_write\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

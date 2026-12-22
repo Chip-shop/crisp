@@ -1,0 +1,10 @@
+CORE
+constant-array.sv
+--frontend slang-strict --top main --bound 1 --initial-zero --yices
+^\[main\.pattern\] .*: PROVED up to bound 1$
+^\[main\.one_write\] .*: PROVED up to bound 1$
+^\[main\.two_writes\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+quantifiers

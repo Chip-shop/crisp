@@ -1,0 +1,16 @@
+CORE
+predicates.sv
+--frontend slang-strict --slang-multi-clock --bound 3 --top main
+^\[main\.env\] .*: ASSUMED$
+^\[main\.cold\] .*: PROVED up to bound 3$
+^\[main\.checked\] .*: PROVED up to bound 3$
+^\[main\.hit_a\] .*: PROVED$
+^\[main\.checked_b\] .*: PROVED up to bound 3$
+^\[main\.hit_b\] .*: PROVED$
+^\[main\.mutant\] .*: REFUTED$
+^\[main\.0\.1\.sampled\] .*: PROVED up to bound 3$
+^\[main\.0\.1\.reached\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

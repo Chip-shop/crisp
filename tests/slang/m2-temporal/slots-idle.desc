@@ -1,0 +1,12 @@
+CORE
+slot-abort.sv
+--frontend slang-strict --slang-multi-clock --top pulse --bound 3
+^\[pulse\.reached\] .*: REFUTED up to bound 3$
+^\[pulse\.fail\] .*: REFUTED$
+^\[pulse\.sync_miss\] .*: PROVED up to bound 3$
+^\[pulse\.early_hit\] .*: PROVED$
+^\[pulse\.late\] .*: REFUTED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

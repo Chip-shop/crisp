@@ -1,0 +1,7 @@
+CORE
+tasks.sv
+--frontend slang --top selected --assert-diagnostic-tasks warning,error --bound 4
+selected\.\d+\.\$warning_\d+_\d+: finite bad frame 1
+selected\.\d+\.\$error_\d+_\d+: finite bad frame 2
+^EXIT=10$
+^SIGNAL=0$

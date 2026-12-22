@@ -1,0 +1,14 @@
+CORE
+latch.sv
+--frontend slang-strict --bound 4
+^\[main\.transparent\] .*: PROVED up to bound 4$
+^\[main\.retained\] .*: PROVED up to bound 4$
+^\[main\.first\] .*: PROVED up to bound 4$
+^\[main\.second\] .*: PROVED up to bound 4$
+^\[main\.closed\] .*: PROVED up to bound 4$
+^\[main\.startup\] .*: PROVED up to bound 4$
+^\[main\.tracks\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

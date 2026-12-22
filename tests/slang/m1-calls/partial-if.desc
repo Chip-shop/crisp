@@ -1,0 +1,8 @@
+CORE
+partial-if.sv
+--frontend slang-strict --bound 2
+slang frontend: read before local assignment not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

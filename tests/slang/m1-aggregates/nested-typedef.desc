@@ -1,0 +1,8 @@
+CORE
+nested-typedef.sv
+--frontend slang-strict --show-symbol-table
+\* scope: main\.t_s$
+^EXIT=0$
+^SIGNAL=0$
+--
+\* scope: main\.g\.t_s$

@@ -1,0 +1,18 @@
+CORE
+membership.sv
+--frontend slang-strict --bound 2
+^\[main\.set_match\] .*: PROVED up to bound 2$
+^\[main\.pattern\] .*: PROVED up to bound 2$
+^\[main\.negate\] .*: PROVED up to bound 2$
+^\[main\.interval\] .*: PROVED up to bound 2$
+^\[main\.signed_range\] .*: PROVED up to bound 2$
+^\[main\.all_bits\] .*: PROVED up to bound 2$
+^\[main\.high_bit\] .*: PROVED up to bound 2$
+^\[main\.dynamic\] .*: PROVED up to bound 2$
+^\[main\.bad_set\] .*: REFUTED$
+^\[main\.bad_mask\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported

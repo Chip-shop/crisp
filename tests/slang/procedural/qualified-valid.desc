@@ -1,0 +1,15 @@
+CORE
+qualified-valid.sv
+--frontend slang-strict --slang-check-qualifiers --bound 2
+^\[main\.0\.unique_if_no_overlap_.*: PROVED up to bound 2$
+^\[main\.0\.unique_if_match_.*: PROVED up to bound 2$
+^\[main\.0\.unique0_if_no_overlap_.*: PROVED up to bound 2$
+^\[main\.0\.priority_if_match_.*: PROVED up to bound 2$
+^\[main\.0\.unique_case_no_overlap_.*: PROVED up to bound 2$
+^\[main\.0\.unique_case_match_.*: PROVED up to bound 2$
+^\[main\.0\.unique0_case_no_overlap_.*: PROVED up to bound 2$
+^\[main\.0\.priority_case_match_.*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$
+--
+violation checks omitted

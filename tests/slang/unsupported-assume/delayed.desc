@@ -1,0 +1,9 @@
+CORE
+main.sv
+--frontend slang-strict --bound 8 --initial-zero -D TEMPORAL_GUARD -D UNSUPPORTED_ONLY
+^\[main\.guard\] .*: ASSUMED$
+^\[main\.verdict\] .*: PROVED up to bound 8$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

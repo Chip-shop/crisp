@@ -1,0 +1,15 @@
+CORE
+four-state-record.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.2\.3\.init_e\] .*: PROVED up to bound 2$
+^\[main\.2\.3\.init_s\] .*: PROVED up to bound 2$
+^\[main\.2\.overlay\] .*: PROVED up to bound 2$
+^\[main\.2\.layout\] .*: PROVED up to bound 2$
+^\[main\.2\.enum_val\] .*: PROVED up to bound 2$
+^\[main\.2\.matched\] .*: PROVED up to bound 2$
+^\[main\.2\.merge\] .*: PROVED up to bound 2$
+^\[main\.2\.mixed\] .*: PROVED up to bound 2$
+^\[main\.2\.unpacked_val\] .*: PROVED up to bound 2$
+^\[main\.2\.oob\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

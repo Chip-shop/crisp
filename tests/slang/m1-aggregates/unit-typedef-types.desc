@@ -1,0 +1,12 @@
+CORE
+unit-typedef-types.sv
+--frontend slang-strict --bound 3
+^\[main\.width\] .*: PROVED up to bound 3$
+^\[main\.sign\] .*: PROVED up to bound 3$
+^\[main\.encoding\] .*: PROVED up to bound 3$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.layout\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

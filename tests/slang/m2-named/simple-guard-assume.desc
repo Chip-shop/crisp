@@ -1,0 +1,10 @@
+CORE
+simple-guard.sv
+--frontend slang-strict --bound 6
+^\[main\.guard\] .*: ASSUMED$
+^\[main\.keep\] .*: PROVED up to bound 6$
+^\[main\.verdict\] .*: PROVED up to bound 6$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

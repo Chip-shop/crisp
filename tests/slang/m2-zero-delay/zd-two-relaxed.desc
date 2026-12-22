@@ -1,0 +1,12 @@
+CORE
+zd.sv
+--frontend slang -D TWO --top main --bound 3
+slang frontend: statement Timed at .* not supported; using --frontend ebmc for this design$
+^\[main\.one\] .*: PROVED up to bound 3$
+^\[main\.zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+UNSUPPORTED
+--
+A second time-0 writer (another initial block): the #0 write runs last at time 0, so a == 1 (native agrees).

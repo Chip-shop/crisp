@@ -1,0 +1,10 @@
+CORE
+clocking.sv
+--frontend slang-strict --bound 3
+^\[main\.b\.captured\] .*: PROVED up to bound 3$
+^\[main\.u\.local_p\] .*: PROVED up to bound 3$
+^\[main\.u\.via_port\] .*: PROVED up to bound 3$
+^\[main\.u\.wrong\] .*: REFUTED$
+^\[main\.inherited\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,6 @@
+CORE
+ref-alias.sv
+--frontend slang-strict
+slang frontend: aliased writable reference not supported
+^EXIT=2$
+^SIGNAL=0$

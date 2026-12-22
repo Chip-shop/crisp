@@ -1,0 +1,13 @@
+CORE
+history.sv
+--frontend slang-strict --slang-multi-clock --show-trans
+\$gated_past@1 == 4'b0101$
+next\(.*\$gated_past@1\) == .* \? .*\$gated_past@0 : .*\$gated_past@1\)
+next\(.*\$gated_past@3\)
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+\$gated_past@4
+verilog_sample_history
+verilog_clocked

@@ -1,0 +1,21 @@
+CORE
+slot-abort.sv
+--frontend slang-strict --slang-multi-clock --top pulse --bound 4
+^\[pulse\.reached\] .*: PROVED$
+^\[pulse\.rescue\] .*: PROVED up to bound 4$
+^\[pulse\.fail\] .*: REFUTED$
+^\[pulse\.sync_miss\] .*: REFUTED$
+^\[pulse\.sync_ok\] .*: PROVED up to bound 4$
+^\[pulse\.sync_rescue\] .*: PROVED up to bound 4$
+^\[pulse\.sync_fail\] .*: REFUTED$
+^\[pulse\.early_hit\] .*: PROVED$
+^\[pulse\.after\] .*: REFUTED$
+^\[pulse\.too_late\] .*: REFUTED$
+^\[pulse\.late\] .*: REFUTED up to bound 4$
+^\[pulse\.inner\] .*: REFUTED$
+^\[pulse\.canceled\] .*: PROVED up to bound 4$
+^\[pulse\.no_hit\] .*: REFUTED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

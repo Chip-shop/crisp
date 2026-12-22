@@ -1,0 +1,12 @@
+CORE
+gates.sv
+--frontend slang-strict --bound 4
+^\[main\.prod\] .*: PROVED up to bound 4$
+^\[main\.sum\] .*: PROVED up to bound 4$
+^\[main\.parity\] .*: PROVED up to bound 4$
+^\[main\.fanout\] .*: PROVED up to bound 4$
+^\[main\.distinct\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

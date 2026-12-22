@@ -1,0 +1,8 @@
+CORE
+oob-read.sv
+--frontend slang --allow-constant-oob-read --bound 3
+^file .*oob-read.sv line \d+ column \d+: slang frontend: constant out-of-range select \(IndexOOB/RangeOOB\); using --frontend ebmc for this design$
+^\[main\.part\] .*: REFUTED$
+^\[main\.bit_select\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

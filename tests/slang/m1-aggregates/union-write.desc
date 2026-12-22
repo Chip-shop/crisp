@@ -1,0 +1,7 @@
+CORE
+union-write.sv
+--frontend slang-strict --bound 5
+^\[main\.written\].*: PROVED up to bound 5$
+^\[main\.hold\].*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$

@@ -1,0 +1,15 @@
+CORE
+four-state-stream.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.reverse_bits\] .*: PROVED up to bound 2$
+^\[main\.groups\] .*: PROVED up to bound 2$
+^\[main\.split\] .*: PROVED up to bound 2$
+^\[main\.partial\] .*: PROVED up to bound 2$
+^\[main\.sizes\] .*: PROVED up to bound 2$
+^\[main\.inverse\] .*: PROVED up to bound 2$
+^\[main\.nested\] .*: PROVED up to bound 2$
+^\[main\.lost_z\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

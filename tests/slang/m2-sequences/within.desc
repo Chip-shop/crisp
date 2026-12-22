@@ -1,0 +1,11 @@
+CORE
+sequence.sv
+--frontend slang-strict --bound 8 -DWITHIN
+^\[main\.left_ok\] .*: PROVED up to bound 8$
+^\[main\.right_ok\] .*: PROVED up to bound 8$
+^\[main\.late\] .*: REFUTED$
+^\[main\.early\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

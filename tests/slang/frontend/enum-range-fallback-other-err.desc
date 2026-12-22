@@ -1,0 +1,8 @@
+CORE
+enum-range-fallback-other-err.sv
+--frontend slang --top main --bound 3
+redefinition of enum value
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

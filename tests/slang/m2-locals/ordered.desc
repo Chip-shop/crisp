@@ -1,0 +1,9 @@
+CORE
+ordered.sv
+--frontend slang-strict --bound 6
+^\[main\.ordered\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,10 @@
+CORE
+edges.sv
+--frontend slang-strict --slang-multi-clock --top main --show-trans
+main\.a::previous == main\.a$
+next\(main\.a::previous\) == main\.a$
+next\(main\.pair\) == \{ \(main\.a::previous && !main\.a \? 1 : main\.pair\[1\]\), \(!main\.a::previous && main\.a \? 1 : main\.pair\[0\]\) \}
+next\(main\.u\.q\) == \(!main\.a::previous && main\.a
+next\(main\.v\.q\) == \(!main\.a::previous && main\.a
+^EXIT=0$
+^SIGNAL=0$

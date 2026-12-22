@@ -1,0 +1,10 @@
+CORE
+reduction-and-temporal.sv
+--frontend ebmc --bound 4
+^\[main\.a_reductions\] .*: PROVED up to bound 4$
+^\[main\.a_reduction_bad\] .*: REFUTED$
+^\[main\.a_paren_clock\] .*: PROVED up to bound 4$
+^\[main\.a_temporal_ops\] .*: PROVED up to bound 4$
+^\[main\.a_implies_bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

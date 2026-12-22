@@ -1,0 +1,17 @@
+CORE
+past-4state-cold.sv
+--frontend slang --bound 8
+^\[main\.zero\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.short\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.overlap\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.ante\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.fusion\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.abort_cond\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.empty_next\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.empty_d2\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.edge_fn\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.control\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

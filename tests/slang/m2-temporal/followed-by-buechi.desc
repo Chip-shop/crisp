@@ -1,0 +1,12 @@
+CORE
+followed-by.sv
+--frontend slang-strict --buechi --bdd
+^\[main\.either\] .*: PROVED$
+^\[main\.advance\] .*: PROVED$
+^\[main\.next_prop\] .*: PROVED$
+^\[main\.pending\] .*: PROVED$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.wrong_next\] .*: REFUTED$
+^\[main\.no_match\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,10 @@
+CORE
+slots-invalid.sv
+--frontend slang-strict --slang-multi-clock --bound 3 -D UNBOUNDED
+outside the deterministic fragment
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+Generating Decision Problem
+Results:

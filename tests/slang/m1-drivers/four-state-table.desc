@@ -1,0 +1,13 @@
+CORE
+four-state-table.sv
+--frontend slang-strict --four-state --bound 1
+^\[main\.0\.pairs\] .*: PROVED up to bound 1$
+^\[main\.0\.triples\] .*: PROVED up to bound 1$
+^\[main\.0\.order\] .*: PROVED up to bound 1$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+::read_x
+#zero_x_value
+^warning:

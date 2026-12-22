@@ -1,0 +1,10 @@
+CORE
+guard.sv
+--frontend slang-strict --top mixed --show-symbol-table
+activate-multi-line-match
+^  Verilog::\$root\.mixed\.extra$
+^  Verilog::\$root\.mixed\.q\n    type:  bool\n      \* #verilog_type: verilog_logic\n    value: nil$
+^      1: inst$
+^              \* scope: mixed\.q\n          1: declarator$
+^EXIT=0$
+^SIGNAL=0$

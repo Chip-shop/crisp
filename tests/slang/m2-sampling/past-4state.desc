@@ -1,0 +1,18 @@
+CORE
+past-4state.sv
+--frontend slang-strict --bound 8
+^\[main\.delay\] .*: PROVED up to bound 8$
+^\[main\.next_q\] .*: PROVED up to bound 8$
+^\[main\.next_bad\] .*: REFUTED$
+^\[main\.deep\] .*: PROVED up to bound 8$
+^\[main\.deep_bad\] .*: REFUTED$
+^\[main\.seq\] .*: PROVED up to bound 8$
+^\[main\.nt\] .*: PROVED up to bound 8$
+^\[main\.one_next\] .*: PROVED up to bound 8$
+^\[main\.empty_d3\] .*: PROVED up to bound 8$
+^\[main\.win\] .*: PROVED up to bound 8$
+^\[main\.win_bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

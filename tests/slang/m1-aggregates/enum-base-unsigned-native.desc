@@ -1,0 +1,10 @@
+KNOWNBUG
+enum-base.sv
+--frontend ebmc --bound 3
+^\[main\.pos\] .*: PROVED up to bound 3$
+^\[main\.neg\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+--
+The native parser drops the signing of an int unsigned enumeration base (reads it as int), so today it reports pos REFUTED and neg PROVED up to bound 3.

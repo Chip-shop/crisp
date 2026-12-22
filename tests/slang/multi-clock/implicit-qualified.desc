@@ -1,0 +1,9 @@
+CORE
+qualified.sv
+--frontend slang-strict --slang-multi-clock --show-properties
+unique_case_no_overlap_6_5:
+unique_case_match_11_5:
+^EXIT=0$
+^SIGNAL=0$
+--
+unique_case_match_6_5

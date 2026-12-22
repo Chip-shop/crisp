@@ -1,0 +1,7 @@
+CORE
+bit-tree.sv
+--frontend slang-strict --slang-multi-clock --top main --bound 4
+^\[main\.root\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

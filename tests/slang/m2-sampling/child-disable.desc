@@ -1,0 +1,8 @@
+CORE
+child-disable.sv
+--frontend slang-strict --clock-aliases --bound 2
+^\[main\.u\.check_err\] .*: PROVED up to bound 2$
+^\[main\.u\.enabled\] .*: PROVED up to bound 2$
+^\[main\.u\.mutant\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

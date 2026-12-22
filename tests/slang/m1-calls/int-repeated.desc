@@ -1,0 +1,8 @@
+CORE
+int-repeated.sv
+--frontend slang-strict --bound 5
+^\[main\.identity\].*: PROVED up to bound 5$
+^\[main\.independent\].*: PROVED up to bound 5$
+^\[main\.distinct\].*: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$

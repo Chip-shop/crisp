@@ -1,0 +1,6 @@
+CORE
+runtime-real.sv
+--frontend slang-strict --bound 2
+slang frontend: type real not supported
+^EXIT=2$
+^SIGNAL=0$

@@ -1,0 +1,10 @@
+CORE
+edges.sv
+--frontend slang-strict --slang-multi-clock --top high --bound 1
+^\[high\.held\] .*: ASSUMED$
+^\[high\.phantom\] .*: PROVED up to bound 1$
+^\[high\.1\.active\] .*: PROVED up to bound 1$
+^\[high\.1\.enabled\] .*: PROVED$
+^\[high\.1\.mutant\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

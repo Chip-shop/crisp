@@ -1,0 +1,11 @@
+CORE
+four-state-onehot.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.single\] .*: PROVED up to bound 2$
+^\[main\.optional\] .*: PROVED up to bound 2$
+^\[main\.bounds\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

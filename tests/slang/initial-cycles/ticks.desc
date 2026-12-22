@@ -1,0 +1,14 @@
+CORE
+ticks.sv
+--frontend slang-strict --top main --bound 6
+^\[main\.check_tick\] .*: PROVED up to bound 6$
+^\[main\.check_wrong\] .*: REFUTED$
+^\[main\.pulse\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.delayed\] .*: PROVED up to bound 6$
+^\[main\.captured\] .*: PROVED up to bound 6$
+^\[main\.twice\] .*: PROVED up to bound 6$
+main.check_wrong: finite bad frame 1
+main.wrong: finite bad frame 3
+^EXIT=10$
+^SIGNAL=0$

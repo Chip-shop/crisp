@@ -1,0 +1,9 @@
+CORE
+twoproc.sv
+--frontend slang-strict --bound 5 --slang-clock-mode single
+slang frontend: conflicting sampling event not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+--
+Strict only: native proves this although the second clock may stall (no native twin).

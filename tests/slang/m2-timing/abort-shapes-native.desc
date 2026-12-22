@@ -1,0 +1,18 @@
+CORE
+abort-shapes.sv
+--frontend ebmc --bound 8
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.acc_at\] .*: PROVED up to bound 8$
+^\[main\.acc_after\] .*: REFUTED$
+^\[main\.sacc_at\] .*: PROVED up to bound 8$
+^\[main\.sacc_after\] .*: REFUTED$
+^\[main\.accr_at\] .*: PROVED up to bound 8$
+^\[main\.accr_after\] .*: REFUTED$
+^\[main\.rej_at\] .*: REFUTED$
+^\[main\.rej_after\] .*: PROVED up to bound 8$
+^\[main\.srej_at\] .*: REFUTED$
+^\[main\.srej_after\] .*: PROVED up to bound 8$
+^\[main\.dis_bare\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

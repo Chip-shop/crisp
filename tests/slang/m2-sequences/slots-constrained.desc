@@ -1,0 +1,13 @@
+CORE
+slots.sv
+--frontend slang-strict --slang-multi-clock --top constrained --bound 3
+^\[constrained\.env\] .*: ASSUMED$
+^\[constrained\.obey\] .*: PROVED up to bound 3$
+^\[constrained\.hit\] .*: PROVED$
+^\[constrained\.sync_ok\] .*: PROVED up to bound 3$
+^\[constrained\.async_fail\] .*: REFUTED$
+^\[constrained\.next_a\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

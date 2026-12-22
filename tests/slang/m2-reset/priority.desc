@@ -1,0 +1,10 @@
+CORE
+priority.sv
+--frontend slang-strict --top main --bound 6
+^\[main\.reset_now\] .*: PROVED up to bound 6$
+^\[main\.set_now\] .*: PROVED up to bound 6$
+^\[main\.released\] .*: PROVED up to bound 6$
+^\[main\.inverted\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

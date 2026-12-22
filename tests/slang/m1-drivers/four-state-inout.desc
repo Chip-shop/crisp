@@ -1,0 +1,13 @@
+CORE
+four-state-inout.sv
+--frontend slang-strict --four-state --bound 2 --slang-multi-clock
+^\[main\.sample\] .*: PROVED up to bound 2$
+^\[main\.external\] .*: PROVED$
+^\[main\.hit\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+::read_x
+#zero_x_value
+^warning:

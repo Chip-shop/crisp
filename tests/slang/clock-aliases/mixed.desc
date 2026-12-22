@@ -1,0 +1,6 @@
+CORE
+rtl.sv
+--frontend slang --top mixed --clock-aliases
+multiple clock domains
+^EXIT=2$
+^SIGNAL=0$

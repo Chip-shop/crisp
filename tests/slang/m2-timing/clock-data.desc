@@ -1,0 +1,10 @@
+CORE
+clock-data.sv
+--frontend slang-strict --bound 3
+^file clock-data\.sv line 5 column \d+: slang frontend: clock main\.clk read as data, using event-slot mode$
+^\[main\.low\] .*: PROVED up to bound 3$
+^\[main\.high\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

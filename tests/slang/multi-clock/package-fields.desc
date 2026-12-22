@@ -1,0 +1,8 @@
+CORE
+package-fields.sv
+--frontend slang-strict --slang-multi-clock --top main --bound 4
+^\[main\.layout\] .*: PROVED up to bound 4$
+^\[main\.opcode\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

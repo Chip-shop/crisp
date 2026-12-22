@@ -1,0 +1,15 @@
+CORE
+signed-records.sv
+--frontend slang-strict --bound 4
+^\[main\.signs\] .*: PROVED up to bound 4$
+^\[main\.slices\] .*: PROVED up to bound 4$
+^\[main\.fields\] .*: PROVED up to bound 4$
+^\[main\.order\] .*: PROVED up to bound 4$
+^\[main\.math\] .*: PROVED up to bound 4$
+^\[main\.div\] .*: PROVED up to bound 4$
+^\[main\.extend\] .*: PROVED up to bound 4$
+^\[main\.signed_value\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

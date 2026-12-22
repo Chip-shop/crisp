@@ -1,0 +1,6 @@
+CORE
+child-disable.sv
+--frontend slang-strict --show-properties -D CROSS --slang-clock-mode single
+disable iff across instance clocks not supported
+^EXIT=2$
+^SIGNAL=0$

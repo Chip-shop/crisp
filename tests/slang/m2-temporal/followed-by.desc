@@ -1,0 +1,12 @@
+CORE
+followed-by.sv
+--frontend slang-strict --bound 2
+^\[main\.either\] .*: PROVED up to bound 2$
+^\[main\.advance\] .*: PROVED up to bound 2$
+^\[main\.next_prop\] .*: PROVED up to bound 2$
+^\[main\.pending\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.wrong_next\] .*: REFUTED$
+^\[main\.no_match\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

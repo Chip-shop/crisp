@@ -1,0 +1,6 @@
+CORE
+edges.sv
+--frontend slang-strict --top main --bound 2 --k-induction
+--slang-multi-clock does not support --k-induction
+^EXIT=2$
+^SIGNAL=0$

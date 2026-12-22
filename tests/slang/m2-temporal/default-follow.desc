@@ -1,0 +1,11 @@
+CORE
+default-follow.sv
+--frontend slang-strict --top main --bound 6
+^\[main\.phase\] .*: ASSUMED$
+^\[main\.cancel\] .*: PROVED up to bound 6$
+^\[main\.next_cancel\] .*: PROVED up to bound 6$
+^\[main\.early\] .*: REFUTED$
+^\[main\.override\] .*: REFUTED$
+^\[main\.named\] .*: PROVED up to bound 6$
+^EXIT=10$
+^SIGNAL=0$

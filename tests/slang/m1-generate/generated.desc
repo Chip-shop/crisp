@@ -1,0 +1,8 @@
+CORE
+main.sv
+--frontend slang-strict --top generated --bound 1
+\[generated.g\[0\].bound\].*PROVED
+\[generated.g\[1\].bound\].*PROVED
+\[generated.different\].*PROVED
+^EXIT=0$
+^SIGNAL=0$

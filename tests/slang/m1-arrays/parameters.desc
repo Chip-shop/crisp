@@ -1,0 +1,9 @@
+CORE
+parameters.sv
+--frontend slang-strict --bound 2
+^\[main\.fixed\] .*: PROVED up to bound 2$
+^\[main\.ascending\] .*: PROVED up to bound 2$
+^\[main\.descending\] .*: PROVED up to bound 2$
+^\[main\.nested\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

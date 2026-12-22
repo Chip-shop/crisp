@@ -1,0 +1,7 @@
+CORE
+main.sv
+--frontend slang-strict --top legacy_partial --bound 3
+Making legacy_partial.q a wire
+^\[legacy_partial\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

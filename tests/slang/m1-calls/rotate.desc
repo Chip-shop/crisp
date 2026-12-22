@@ -1,0 +1,13 @@
+CORE
+rotate.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.zero\] .*: PROVED up to bound 2$
+^\[main\.unknown\] .*: PROVED up to bound 2$
+^\[main\.order\] .*: PROVED up to bound 2$
+^\[main\.again\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.known\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

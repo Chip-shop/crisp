@@ -1,0 +1,8 @@
+CORE
+default-clock-reset.sv
+--frontend slang --slang-default-clock clk --bound 5
+^file .*default-clock-reset.sv line 8 column \d+: slang frontend: property without a clocking event \(AssertionNoClock\); using --frontend ebmc for this design$
+^EXIT=0$
+^SIGNAL=0$
+--
+slang frontend: unclocked properties use default clocking

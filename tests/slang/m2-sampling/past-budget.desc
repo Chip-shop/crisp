@@ -1,0 +1,10 @@
+CORE
+past-budget.sv
+--frontend slang --bound 3
+^\[main\.limit\] .*: PROVED up to bound 3$
+^\[main\.over\] .*: UNSUPPORTED: \$past depth exceeds 4096 cycles$
+^\[main\.deep\] .*: UNSUPPORTED: \$past depth exceeds 4096 cycles$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

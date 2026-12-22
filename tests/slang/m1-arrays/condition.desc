@@ -1,0 +1,6 @@
+CORE
+invalid-operators.sv
+--frontend slang-strict --top condition --bound 2
+^\[condition\.p\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

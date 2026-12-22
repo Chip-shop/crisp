@@ -1,0 +1,6 @@
+CORE
+package-state.sv
+--frontend slang-strict --show-trans
+slang frontend: package variable count not supported
+^EXIT=2$
+^SIGNAL=0$

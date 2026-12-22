@@ -1,0 +1,6 @@
+CORE
+parameters.sv
+--frontend slang-strict --slang-multi-clock --show-trans -D DYNAMIC
+asynchronous reset requires constant nonblocking writes
+^EXIT=2$
+^SIGNAL=0$

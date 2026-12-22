@@ -1,0 +1,18 @@
+CORE
+conditional-checks.sv
+--frontend slang-strict --four-state --bound 2
+^\[main\.logic_results\] .*: PROVED up to bound 2$
+^\[main\.merge\] .*: PROVED up to bound 2$
+^\[main\.guarded\] .*: PROVED up to bound 2$
+^\[main\.ambiguous\] .*: PROVED up to bound 2$
+^\[main\.pick\.priority_if_match_3_5\] .*: PROVED up to bound 2$
+^\[main\.pick\.priority_if_match_3_5::3\] .*: PROVED up to bound 2$
+^\[main\.pick\.priority_if_match_3_5::5\] .*: PROVED up to bound 2$
+^\[main\.pick\.priority_if_match_3_5::6\] .*: PROVED up to bound 2$
+^\[main\.pick\.priority_if_match_3_5::2\] .*: REFUTED$
+^\[main\.pick\.priority_if_match_3_5::4\] .*: REFUTED$
+^\[main\.pick\.priority_if_match_3_5::7\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

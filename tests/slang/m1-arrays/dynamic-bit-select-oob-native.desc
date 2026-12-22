@@ -1,0 +1,21 @@
+CORE
+dynamic-bit-select-oob.sv
+--frontend ebmc --bound 2
+^\[main\.p_hi_30_zero\] .*: PROVED up to bound 2$
+^\[main\.p_hi_30_one\] .*: REFUTED$
+^\[main\.p_hi_74_zero\] .*: PROVED up to bound 2$
+^\[main\.p_hi_74_one\] .*: REFUTED$
+^\[main\.p_hi_47_zero\] .*: PROVED up to bound 2$
+^\[main\.p_hi_47_one\] .*: REFUTED$
+^\[main\.p_lo_74_zero\] .*: PROVED up to bound 2$
+^\[main\.p_lo_74_one\] .*: REFUTED$
+^\[main\.p_lo_47_zero\] .*: PROVED up to bound 2$
+^\[main\.p_lo_47_one\] .*: REFUTED$
+^\[main\.p_neg_30_zero\] .*: PROVED up to bound 2$
+^\[main\.p_neg_30_one\] .*: REFUTED$
+^\[main\.p_neg_74_zero\] .*: PROVED up to bound 2$
+^\[main\.p_neg_74_one\] .*: REFUTED$
+^\[main\.p_neg_47_zero\] .*: PROVED up to bound 2$
+^\[main\.p_neg_47_one\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

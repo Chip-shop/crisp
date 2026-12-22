@@ -1,0 +1,14 @@
+CORE
+shapes.sv
+--frontend slang-strict --bound 8
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.delay_bad\] .*: REFUTED$
+^\[main\.delay_disabled\] .*: PROVED up to bound 8$
+^\[main\.repeat_bad\] .*: REFUTED$
+^\[main\.repeat_disabled\] .*: PROVED up to bound 8$
+^\[main\.range_bad\] .*: REFUTED$
+^\[main\.range_disabled\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

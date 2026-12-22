@@ -1,0 +1,10 @@
+CORE
+immediate.sv
+--frontend slang-strict --top main --bound 3
+^\[main\.1\.premise\] .*: ASSUMED$
+^\[main\.1\.p_helper\] .*: PROVED up to bound 3$
+^\[main\.1\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

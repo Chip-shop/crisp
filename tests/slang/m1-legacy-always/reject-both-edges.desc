@@ -1,0 +1,6 @@
+CORE
+rejected.sv
+--frontend slang-strict -D BOTH_EDGES --bound 3 --slang-clock-mode single
+slang frontend: qualified sensitivity event not supported
+^EXIT=2$
+^SIGNAL=0$

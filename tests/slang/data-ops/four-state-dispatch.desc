@@ -1,0 +1,14 @@
+CORE
+four-state-dispatch.sv
+--frontend slang-strict --four-state --bound 2 --slang-check-qualifiers
+^\[main\.0\.unique0_case_no_overlap_[0-9_]+\] .*: PROVED up to bound 2$
+^\[main\.selector_z\] .*: PROVED up to bound 2$
+^\[main\.selector_x\] .*: PROVED up to bound 2$
+^\[main\.exact_x\] .*: PROVED up to bound 2$
+^\[main\.priority_match\] .*: PROVED up to bound 2$
+^\[main\.1\.hit\] .*: PROVED up to bound 2$
+^\[main\.1\.ambiguous\] .*: PROVED up to bound 2$
+^\[main\.1\.lhs\] .*: PROVED up to bound 2$
+^\[main\.1\.rhs\] .*: PROVED up to bound 2$
+^EXIT=0$
+^SIGNAL=0$

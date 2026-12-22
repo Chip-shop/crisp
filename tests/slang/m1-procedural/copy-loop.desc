@@ -1,0 +1,9 @@
+CORE
+latch-loops.sv
+--frontend slang-strict --top copy_loop --bound 4
+^\[copy_loop\.copied\] .*: PROVED up to bound 4$
+^EXIT=0$
+^SIGNAL=0$
+--
+inferred latch
+using --frontend ebmc

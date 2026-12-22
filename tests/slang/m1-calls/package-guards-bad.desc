@@ -1,0 +1,6 @@
+CORE
+package-guards.sv
+--frontend slang-strict --top bad --show-properties
+impure package subroutine divide not supported
+^EXIT=2$
+^SIGNAL=0$

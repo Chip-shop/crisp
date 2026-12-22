@@ -1,0 +1,9 @@
+CORE
+cold.sv
+--frontend slang-strict --bound 4
+^\[main\.initial_value\] .*: PROVED up to bound 4$
+^\[main\.edges\] .*: PROVED up to bound 4$
+^\[main\.zero\] .*: REFUTED$
+^\[main\.changed\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

@@ -1,0 +1,11 @@
+CORE
+conditional-copyout.sv
+--frontend slang-strict --bound 3
+^\[main\.0\.yes\].*: PROVED up to bound 3$
+^\[main\.0\.wrong\].*: REFUTED$
+^\[main\.0\.no\].*: PROVED up to bound 3$
+^\[main\.0\.land\].*: PROVED up to bound 3$
+^\[main\.0\.lor\].*: PROVED up to bound 3$
+^\[main\.0\.eager\].*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$

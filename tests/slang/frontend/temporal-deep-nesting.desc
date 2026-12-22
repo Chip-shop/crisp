@@ -1,0 +1,10 @@
+CORE
+temporal-deep-nesting.sv
+--frontend slang --bound 3
+^\[main\.deep\] .*: UNSUPPORTED: temporal nesting deeper than 4096 cycles$
+^\[main\.keep\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+native decides

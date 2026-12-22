@@ -29,6 +29,7 @@ set(frontend_sources
     verilog/flex_interface.cpp
     verilog/sva_expr.cpp
     verilog/top_level_modules.cpp
+    verilog/typed_frontend.cpp
     verilog/typename.cpp
     verilog/verilog_bind.cpp
     verilog/verilog_bits.cpp

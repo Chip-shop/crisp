@@ -1,0 +1,10 @@
+CORE
+sequence.sv
+--frontend slang-strict --bound 8 -DFIRST
+^\[main\.ok\] .*: PROVED up to bound 8$
+^\[main\.wrong\] .*: REFUTED$
+^\[main\.all_matches\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,14 @@
+CORE
+four-state-history.sv
+--frontend slang-strict --four-state --bound 4
+^\[main\.first\] .*: PROVED up to bound 4$
+^\[main\.second\] .*: PROVED up to bound 4$
+^\[main\.functions\] .*: PROVED up to bound 4$
+^\[main\.cold\] .*: PROVED$
+^\[main\.warm\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+::read_x
+#zero_x_value
+^warning:

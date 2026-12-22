@@ -1,0 +1,8 @@
+CORE
+hier-named-disable-state.sv
+--frontend slang-strict --top main --bound 5
+^\[main\.assert\.1\] always main\.p: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

@@ -1,0 +1,6 @@
+CORE
+guard.sv
+--frontend slang-strict -D ACTIVE_INSTANCE --top attr_active_instance --show-symbol-table
+slang frontend: attributes on u not supported
+^EXIT=2$
+^SIGNAL=0$

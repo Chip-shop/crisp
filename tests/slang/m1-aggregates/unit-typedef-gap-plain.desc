@@ -1,0 +1,11 @@
+CORE
+unit-typedef-gap.sv
+--frontend slang --top main -D PLAIN --bound 3
+^\[main\.p\] .*: UNSUPPORTED: property Assert$
+^\[main\.ok\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+--
+An enum with unsized initializers was lowered before this change: its design keeps the property-local gap (no new retry).

@@ -1,0 +1,6 @@
+CORE
+tasks.sv
+--frontend slang --top effects --ignore-diagnostic-tasks
+multiple side effects in diagnostic arguments
+^EXIT=2$
+^SIGNAL=0$

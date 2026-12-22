@@ -1,0 +1,9 @@
+CORE
+values-reg.sv
+--frontend slang-strict -DSIZED --undriven seq --bound 4 --initial-zero
+^\[main\.free\].*: REFUTED$
+^\[main\.stable\].*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

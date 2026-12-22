@@ -1,0 +1,23 @@
+CORE
+four-state.sv
+--frontend slang-strict --four-state --bound 3
+^\[main\.0\.logic_x\] .*: PROVED up to bound 3$
+^\[main\.0\.reg_x\] .*: PROVED up to bound 3$
+^\[main\.0\.bit_zero\] .*: PROVED up to bound 3$
+^\[main\.0\.overlay\] .*: PROVED up to bound 3$
+^\[main\.0\.declaration\] .*: PROVED up to bound 3$
+^\[main\.0\.before_write\] .*: PROVED up to bound 3$
+^\[main\.0\.partial_x\] .*: PROVED up to bound 3$
+^\[main\.0\.distinct\] .*: PROVED up to bound 3$
+^\[main\.0\.known_one\] .*: PROVED up to bound 3$
+^\[main\.0\.truncate_z\] .*: PROVED up to bound 3$
+^\[main\.0\.truncate_x\] .*: PROVED up to bound 3$
+^\[main\.0\.truncate_one\] .*: PROVED up to bound 3$
+^\[main\.0\.bad_x\] .*: REFUTED$
+^\[main\.1\.2\.held_z\] .*: PROVED up to bound 3$
+^\[main\.1\.2\.through_tmp\] .*: PROVED up to bound 3$
+^\[main\.1\.2\.bad_z\] .*: REFUTED$
+^\[main\.source\] .*: ASSUMED$
+^\[main\.stable_copy\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$

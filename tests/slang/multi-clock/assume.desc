@@ -1,0 +1,11 @@
+CORE
+edges.sv
+--frontend slang-strict --slang-multi-clock --top controlled --bound 2
+^\[controlled\.low\] .*: ASSUMED$
+^\[controlled\.2\.permit\] .*: ASSUMED$
+^\[controlled\.2\.checked\] .*: PROVED up to bound 2$
+^\[controlled\.2\.hit\] .*: PROVED$
+^\[controlled\.2\.unreachable\] .*: PROVED up to bound 2$
+^\[controlled\.idle\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$

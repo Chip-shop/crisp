@@ -10,13 +10,13 @@ mode bmc
 level word
 depth 8
 properties gated.p_initial_two
-clock-gate-contract ../../src/components/hw-cbmc/regression/slang/clock-contract/gated.contract start-reset
+clock-gate-contract ../slang/clock-contract/gated.contract start-reset
 strict: rtl-mode strict
-free: clock-gate-contract ../../src/components/hw-cbmc/regression/slang/clock-contract/gated.contract
-invalid: clock-gate-contract ../../src/components/hw-cbmc/regression/slang/clock-contract/bad.contract
+free: clock-gate-contract ../slang/clock-contract/gated.contract
+invalid: clock-gate-contract ../slang/clock-contract/bad.contract
 
 [files]
-../../src/components/hw-cbmc/regression/slang/clock-contract/gated.sv
+../slang/clock-contract/gated.sv
 
 [design]
 top gated

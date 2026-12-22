@@ -1,0 +1,6 @@
+CORE
+slot-trace.sv
+--frontend slang-strict --slang-multi-clock --bound 4
+^\[main\.sampled\] .*: PROVED up to bound 4$
+^EXIT=0$
+^SIGNAL=0$

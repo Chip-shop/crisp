@@ -1,0 +1,9 @@
+CORE
+ar.sv
+--frontend slang -D MISMATCH --bound 5 --slang-clock-mode single
+^file ar\.sv line 19 column 8: error: slang frontend: non-single-clock posedge not supported$
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

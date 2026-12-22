@@ -1,0 +1,9 @@
+CORE
+counter.sv
+--frontend slang-strict --bound 2 --numbered-trace
+^\[main\.cycle_two\] .*: REFUTED$
+^main\.count@2 = 2'b10$
+^EXIT=10$
+^SIGNAL=0$
+--
+using event-slot mode

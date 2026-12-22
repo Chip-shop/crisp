@@ -1,0 +1,10 @@
+CORE
+nested-writes.sv
+--frontend slang-strict --top main --bound 6
+^\[main\.element\] .*: PROVED up to bound 6$
+^\[main\.rows\] .*: PROVED up to bound 6$
+^\[main\.slice\] .*: PROVED up to bound 6$
+^\[main\.held\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

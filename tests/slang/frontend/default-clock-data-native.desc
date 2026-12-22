@@ -1,0 +1,8 @@
+CORE
+default-clock-data.sv
+--bound 5
+^\[main\.p\] always \(main\.clk \|-> main\.x\): REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend

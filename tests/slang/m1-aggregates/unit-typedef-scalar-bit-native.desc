@@ -1,0 +1,6 @@
+CORE
+unit-typedef-scalar.sv
+--frontend ebmc -D BIT --bound 3
+^\[main\.zero\] .*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

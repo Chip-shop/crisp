@@ -1,0 +1,6 @@
+CORE
+display.sv
+--frontend slang-strict --top runtime
+slang frontend: type string not supported
+^EXIT=2$
+^SIGNAL=0$

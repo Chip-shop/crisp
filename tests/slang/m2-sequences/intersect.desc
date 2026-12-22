@@ -1,0 +1,9 @@
+CORE
+sequence.sv
+--frontend slang-strict --bound 8 -DINTERSECT
+^\[main\.different\] .*: PROVED up to bound 8$
+^\[main\.same\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

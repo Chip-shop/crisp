@@ -1,0 +1,7 @@
+CORE
+ar-timing.sv
+--frontend ebmc -D HELD --bound 5
+^\[main\.env\] .*: ASSUMED$
+^\[main\.one\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

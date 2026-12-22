@@ -1,0 +1,11 @@
+CORE
+main.sv
+--frontend slang --initial-zero --bound 3 -D UNSUPPORTED_ONLY -D COUNTBITS_GUARD
+^\[main\.guard\].*: UNSUPPORTED: system or method call$
+^\[main\.verdict\].*: UNSUPPORTED: system or method call$
+^EXIT=10$
+^SIGNAL=0$
+--
+^\[main\.verdict\].*: REFUTED
+^Counterexample
+^Writing VCD file

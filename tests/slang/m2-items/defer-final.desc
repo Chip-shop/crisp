@@ -1,0 +1,10 @@
+CORE
+defer-final.sv
+--frontend slang-strict --bound 5
+^\[main\.guard\] assume always main\.a: ASSUMED$
+^\[main\.safe\] always main\.a: PROVED up to bound 5$
+^\[main\.bad\] always main\.b: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

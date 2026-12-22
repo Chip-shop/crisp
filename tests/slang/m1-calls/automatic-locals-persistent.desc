@@ -1,0 +1,6 @@
+CORE
+automatic-locals.sv
+--frontend slang-strict --top persistent --show-properties
+initialized subroutine local not supported
+^EXIT=2$
+^SIGNAL=0$

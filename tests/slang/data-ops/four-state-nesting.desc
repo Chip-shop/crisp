@@ -1,0 +1,18 @@
+CORE
+four-state-nesting.sv
+--frontend slang-strict --four-state --top main --bound 1
+^\[main\.p_y0\] .*: PROVED up to bound 1$
+^\[main\.p_z0\] .*: PROVED up to bound 1$
+^\[main\.p_w0\] .*: PROVED up to bound 1$
+^\[main\.p_y1\] .*: PROVED up to bound 1$
+^\[main\.p_z1\] .*: PROVED up to bound 1$
+^\[main\.p_w1\] .*: PROVED up to bound 1$
+^\[main\.p_y2\] .*: PROVED up to bound 1$
+^\[main\.p_z2\] .*: PROVED up to bound 1$
+^\[main\.p_w2\] .*: PROVED up to bound 1$
+^\[main\.p_t0\] .*: PROVED up to bound 1$
+^\[main\.p_t1\] .*: PROVED up to bound 1$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--

@@ -1,0 +1,11 @@
+CORE
+main.sv
+--frontend slang-strict --top incomplete --bound 3
+slang \[widening\] legacy always treated as combinational
+slang \[omission\] incomplete sensitivity list in legacy always, missing signal 'b'
+slang \[omission\] incomplete sensitivity list in legacy always, missing signal 'c'
+slang \[omission\] incomplete sensitivity list in legacy always, missing signal 'd'
+slang \[omission\] incomplete sensitivity list in legacy always, missing signal 'e'
+^\[incomplete\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

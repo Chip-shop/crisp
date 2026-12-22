@@ -1,0 +1,10 @@
+CORE
+interface.sv
+--frontend slang-strict --bound 4
+^\[main\.b\.internal_check\] .*: PROVED up to bound 4$
+^\[main\.s\.captures\] .*: PROVED up to bound 4$
+^\[main\.direct\] .*: PROVED up to bound 4$
+^\[main\.pipe\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

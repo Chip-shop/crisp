@@ -1,0 +1,9 @@
+CORE
+clock-origin.sv
+--frontend slang-strict --top main -D DIVIDED --bound 5
+^file clock-origin\.sv line 6 column \d+: slang frontend: derived clock main\.a\.tick, using event-slot mode$
+^\[main\.same\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

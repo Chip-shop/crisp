@@ -1,0 +1,24 @@
+CORE
+power.sv
+--frontend slang-strict --bound 3 -D SLANG_POWER
+^\[main\.p_const\] .*: PROVED up to bound 3$
+^\[main\.p_sq\] .*: PROVED up to bound 3$
+^\[main\.p_cube\] .*: PROVED up to bound 3$
+^\[main\.p_wrap\] .*: PROVED up to bound 3$
+^\[main\.p_zero\] .*: PROVED up to bound 3$
+^\[main\.p_one\] .*: PROVED up to bound 3$
+^\[main\.p_negcube\] .*: PROVED up to bound 3$
+^\[main\.p_wide\] .*: PROVED up to bound 3$
+^\[main\.p_narrow\] .*: PROVED up to bound 3$
+^\[main\.p_zerozero\] .*: PROVED up to bound 3$
+^\[main\.p_full\] .*: PROVED up to bound 3$
+^\[main\.p_us\] .*: PROVED up to bound 3$
+^\[main\.p_32\] .*: PROVED up to bound 3$
+^\[main\.p_wrong\] .*: REFUTED$
+^\[main\.p_var\] .*: REFUTED$
+^\[main\.p_scalar\] .*: PROVED up to bound 3$
+^\[main\.p_neg\] .*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

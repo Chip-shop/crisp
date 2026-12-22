@@ -1,0 +1,8 @@
+CORE
+main.sv
+--frontend slang-strict --top initialization --bound 3
+^\[initialization\.p_retained\].*: PROVED up to bound 3$
+^\[initialization\.p_updated\].*: PROVED up to bound 3$
+^\[initialization\.p_driven\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$

@@ -1,0 +1,15 @@
+CORE
+slots.sv
+--frontend slang-strict --slang-multi-clock --top coincidence --bound 1
+^\[coincidence\.launched\] .*: PROVED$
+^\[coincidence\.inc\] .*: REFUTED$
+^\[coincidence\.strict\] .*: PROVED up to bound 1$
+^\[coincidence\.now\] .*: REFUTED$
+^\[coincidence\.later\] .*: PROVED up to bound 1$
+^\[coincidence\.completed\] .*: REFUTED up to bound 1$
+^\[coincidence\.required\] .*: REFUTED$
+^\[coincidence\.vacuous\] .*: PROVED up to bound 1$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

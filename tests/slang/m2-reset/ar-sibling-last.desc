@@ -1,0 +1,9 @@
+CORE
+ar-top.sv
+--frontend slang --top main -D SIBLING -D CHILD_LAST --bound 5
+slang frontend: unsupported property Assert$
+^\[main\.s\.p\] .*: UNSUPPORTED: property Assert$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

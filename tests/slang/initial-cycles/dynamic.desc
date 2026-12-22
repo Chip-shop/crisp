@@ -1,0 +1,6 @@
+CORE
+ticks.sv
+--frontend slang-strict --top main --bound 6 -D DYNAMIC
+slang frontend: initial delay outside constant range
+^EXIT=2$
+^SIGNAL=0$

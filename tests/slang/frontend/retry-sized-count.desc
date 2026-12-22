@@ -1,0 +1,9 @@
+CORE
+retry-sized-count.sv
+--frontend slang --bound 5
+using --frontend ebmc for this design$
+^\[main\.p\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported$

@@ -1,0 +1,9 @@
+CORE
+unit-typedef-array.sv
+--frontend slang-strict --bound 3
+^\[main\.lsb\] .*: PROVED up to bound 3$
+^\[main\.zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+not supported

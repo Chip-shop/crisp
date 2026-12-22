@@ -1,0 +1,6 @@
+CORE
+zd.sv
+--frontend slang-strict -D COERCE --top main --bound 3
+input net port 'clk' coerced to 'inout' \[-Wport-coercion\]
+^EXIT=2$
+^SIGNAL=0$

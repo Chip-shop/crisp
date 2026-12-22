@@ -1,0 +1,10 @@
+CORE
+guard.sv
+--frontend slang-strict --top main --bound 3
+^\[main\.1\.2\.p_seen\] .*: PROVED up to bound 3$
+^\[main\.1\.2\.p_current\] .*: REFUTED$
+^\[main\.1\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

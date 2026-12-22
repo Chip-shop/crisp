@@ -1,0 +1,15 @@
+CORE
+gated.sv
+--frontend slang-strict --top gated --clock-gate-contract gated.contract --clock-gate-start-reset --bound 8
+initial low required
+^\[gated\.p_initial_two\].*: PROVED up to bound 8$
+^\[gated\.p_clear\].*: PROVED up to bound 8$
+^\[gated\.p_env1\].*: PROVED up to bound 8$
+^\[gated\.p_gated\].*: PROVED up to bound 8$
+^\[gated\.p_env2\].*: PROVED up to bound 8$
+^\[gated\.p_child\].*: PROVED up to bound 8$
+^\[gated\.p_slices\].*: PROVED up to bound 8$
+^\[gated\.c_child\].*: PROVED$
+^\[gated\.p_released\].*: PROVED$
+^EXIT=0$
+^SIGNAL=0$

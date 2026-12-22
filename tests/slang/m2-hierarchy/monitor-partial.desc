@@ -1,0 +1,6 @@
+CORE
+monitor.sv
+--frontend slang-strict --top main -D PARTIAL --show-properties
+slang frontend: unassigned function result not supported
+^EXIT=2$
+^SIGNAL=0$

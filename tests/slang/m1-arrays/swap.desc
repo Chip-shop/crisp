@@ -1,0 +1,6 @@
+CORE
+swap.sv
+--frontend slang-strict --bound 5
+^\[main\.p\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

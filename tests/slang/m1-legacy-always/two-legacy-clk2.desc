@@ -1,0 +1,6 @@
+CORE
+main.sv
+--frontend slang-strict --top multiple_clocks --initial-zero -D LEGACY_ONLY -D CHECK_CLK2 --bound 3 --slang-clock-mode single
+slang frontend: conflicting sampling event not supported
+^EXIT=2$
+^SIGNAL=0$

@@ -1,0 +1,9 @@
+CORE
+trigger-local.sv
+--frontend slang-strict --top main --bound 6
+^\[main\.slice_ok\] .*: PROVED up to bound 6$
+^\[main\.range_ok\] .*: PROVED up to bound 6$
+^\[main\.init_ok\] .*: PROVED up to bound 6$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

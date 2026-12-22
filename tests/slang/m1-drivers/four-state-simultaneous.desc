@@ -1,0 +1,12 @@
+CORE
+four-state-slots.sv
+--frontend slang-strict --four-state --bound 1 --slang-multi-clock -D SIMULTANEOUS
+^\[main\.together\] .*: PROVED up to bound 1$
+^\[main\.before_nba\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+::read_x
+#zero_x_value
+^warning:

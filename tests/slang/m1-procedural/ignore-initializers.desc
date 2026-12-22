@@ -1,0 +1,8 @@
+CORE
+main.sv
+--frontend slang-strict --top initialization --ignore-initial --bound 3
+^\[initialization\.p_retained\].*: REFUTED$
+^\[initialization\.p_updated\].*: REFUTED$
+^\[initialization\.p_driven\].*: PROVED up to bound 3$
+^EXIT=10$
+^SIGNAL=0$

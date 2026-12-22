@@ -1,0 +1,12 @@
+CORE
+module-typedef-gen.sv
+--frontend ebmc --bound 3
+^\[main\.g\.p_if\] .*: PROVED up to bound 3$
+^\[main\.gi\[0\]\.p_for\] .*: PROVED up to bound 3$
+^\[main\.gi\[1\]\.p_for\] .*: PROVED up to bound 3$
+^\[main\.p_outer\] .*: PROVED up to bound 3$
+^\[main\.p_bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend

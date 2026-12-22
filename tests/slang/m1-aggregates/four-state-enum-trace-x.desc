@@ -1,0 +1,12 @@
+CORE
+four-state-enum-trace.sv
+--frontend slang-strict --four-state --bound 2 --trace --property main.unknown --vcd -
+^\[main\.unknown\] .*: REFUTED$
+^  main\.reset = main\.RESET$
+^  main\.uninitialized = 2'bxx$
+^  main\.high_z = 2'sb1z$
+^b01 main\.q$
+^bxz main\.reset$
+^bxx main\.uninitialized$
+^EXIT=10$
+^SIGNAL=0$

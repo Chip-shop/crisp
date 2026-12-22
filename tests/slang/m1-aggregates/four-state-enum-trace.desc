@@ -1,0 +1,8 @@
+CORE
+four-state-enum-trace.sv
+--frontend slang-strict --four-state --bound 2 --trace --property main.known
+^\[main\.known\] .*: REFUTED$
+^  main\.q = main\.RUN$
+^  main\.other = 2'sb10$
+^EXIT=10$
+^SIGNAL=0$

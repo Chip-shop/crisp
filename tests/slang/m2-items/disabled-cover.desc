@@ -1,0 +1,13 @@
+CORE
+disabled-cover.sv
+--frontend slang-strict --top main --bound 6
+^\[main\.blocked\] .*: REFUTED up to bound 6$
+^\[main\.blocked_seq\] .*: REFUTED up to bound 6$
+^\[main\.mid\] .*: REFUTED up to bound 6$
+^\[main\.mid_p\] .*: REFUTED up to bound 6$
+^\[main\.pending\] .*: REFUTED up to bound 6$
+^\[main\.live\] .*: PROVED$
+^\[main\.live_seq\] .*: PROVED$
+^\[main\.override\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$

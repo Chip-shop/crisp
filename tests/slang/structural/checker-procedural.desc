@@ -1,0 +1,14 @@
+CORE
+checker-procedural.sv
+--frontend slang-strict --bound 4
+^\[main\.sampled\.enabled\.pass\.good\] .*: PROVED up to bound 4$
+^\[main\.sampled\.enabled\.pass\.hit\] .*: REFUTED up to bound 4$
+^\[main\.sampled\.enabled\.pass\.rise\] .*: REFUTED up to bound 4$
+^\[main\.fail\.good\] .*: REFUTED$
+^\[main\.fail\.hit\] .*: PROVED$
+^\[main\.fail\.rise\] .*: PROVED$
+^\[main\.never\.good\] .*: PROVED up to bound 4$
+^\[main\.never\.hit\] .*: REFUTED up to bound 4$
+^\[main\.never\.rise\] .*: REFUTED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$

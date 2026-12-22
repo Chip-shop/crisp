@@ -1,0 +1,6 @@
+CORE
+rtl.sv
+--frontend slang --top ambiguous --clock-aliases
+multiple drivers for clock signal ambiguous.sample
+^EXIT=2$
+^SIGNAL=0$

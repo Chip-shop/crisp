@@ -1,0 +1,9 @@
+CORE
+restrict.sv
+--frontend slang-strict --bound 5 --property main.check_x
+^\[main\.\.1\] always main\.x: ASSUMED$
+^\[main\.check_x\] always main\.x: PROVED up to bound 5$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1,0 +1,9 @@
+CORE
+type-parameters.sv
+--frontend slang-strict --bound 2
+^\[main\.ints\] .*: PROVED up to bound 2$
+^\[main\.fields\] .*: PROVED up to bound 2$
+^\[main\.labels\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

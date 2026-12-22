@@ -1,0 +1,11 @@
+CORE
+reset.sv
+--frontend slang-strict --bound 8 -DRESET_FRAME=4
+^\[main\.timing\] .*: ASSUMED$
+^\[main\.overlap\] .*: REFUTED$
+^\[main\.next\] .*: REFUTED$
+^\[main\.new_attempt\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

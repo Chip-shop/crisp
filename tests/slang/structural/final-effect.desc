@@ -1,0 +1,6 @@
+CORE
+defparam-final.sv
+--frontend slang-strict --top stateful --show-trans
+slang frontend: nontrivial final block not supported
+^EXIT=2$
+^SIGNAL=0$

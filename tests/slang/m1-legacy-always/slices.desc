@@ -1,0 +1,9 @@
+CORE
+main.sv
+--frontend slang-strict --top slices --bound 3
+^\[slices\.p\].*: PROVED up to bound 3$
+^EXIT=0$
+^SIGNAL=0$
+--
+incomplete sensitivity list
+legacy always treated as combinational

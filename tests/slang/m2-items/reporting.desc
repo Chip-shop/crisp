@@ -1,0 +1,7 @@
+CORE
+reporting.sv
+--frontend slang-strict --top main --bound 3
+^\[main\.0\.depth\] .*: PROVED up to bound 3$
+^\[main\.check_valid\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

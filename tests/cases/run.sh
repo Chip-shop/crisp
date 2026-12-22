@@ -612,8 +612,22 @@ for level in word auto; do
     has 'bool_memory.p_equal  refuted'
 done
 
-# Yices 2.7 still rejects the quantifier in the nested array encoding.
-run 2 yices-unsupported grid_word
+# So do they on a two-dimensional array, whose constant value EBMC lists cell by cell.
+for level in word auto; do
+    run 1 yices-unsupported "grid_$level"
+    has 'grid.p_kept  passed'
+    has 'grid.p_zero  refuted'
+done
+
+# A formula that Yices rejects gives an error and no verdict. This solver answers
+# every query as Yices 2.6 answers a quantified one.
+mkdir -p rejecting
+cat > rejecting/yices-smt2 <<'SOLVER'
+#!/bin/sh
+echo '(error "quantifiers are not allowed in logic QF_AUFBV")'
+SOLVER
+chmod +x rejecting/yices-smt2
+PATH="$work/rejecting:$PATH" run 2 yices-unsupported grid_word
 has 'crisp: grid.p_kept: ' err
 has 'FAILURE' err
 if grep -Eq '  (proved|passed|refuted)  ' out; then
@@ -622,9 +636,6 @@ if grep -Eq '  (proved|passed|refuted)  ' out; then
     exit 1
 fi
 has '1 task, 0 proved, 0 passed, 0 refuted, 2 unknown'
-run 1 yices-unsupported grid_auto
-has 'grid.p_kept  passed'
-has 'grid.p_zero  refuted'
 
 # Without yices-smt2 on PATH, the task is not solved.
 mkdir -p no-yices
@@ -1368,6 +1379,9 @@ run 0 slang-semantics induction
 has 'pulse.equal_after_release  proved'
 run 0 slang-semantics default_depth
 has 'pulse.equal_after_release  passed'
+# A cycle contains both levels of its clock, so no value of clk is sound there.
+run 2 slang-semantics clock_data
+has 'clock pulse.clk read as data' err
 
 # Only explicit slots can separate the asynchronous and synchronous resets.
 run 0 slang-semantics implicit
