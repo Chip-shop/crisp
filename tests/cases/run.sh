@@ -1142,6 +1142,13 @@ for task in rose rose_vector; do
     [[ $(grep -c '^  rose_top\.p_rose  .*EBMC failed' out) == 0 ]]
     [[ $(cat out err | grep -c 'cannot be indexed') == 0 ]]
 done
+# An assertion that neither the local checks nor the whole design decided in time is still reported.
+run 3 veval unfinished
+has 'passed in unfinished_top.u_child (veval), bmc depth 2'
+has 'unfinished_top.p_hard  unknown'
+has '1 task, 0 proved, 1 passed, 0 refuted, 1 unknown'
+run 0 veval cover
+has '1 task, 1 proved, 0 passed, 0 refuted, 0 unknown'
 # A landing whose EBMC run fails reports EBMC's error line, not its caret line, and relays the whole log to stderr.
 run 3 veval drivers
 has "drivers_top.u_child.p_child  unknown"
