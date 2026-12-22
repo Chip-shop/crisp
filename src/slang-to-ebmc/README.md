@@ -40,3 +40,59 @@ The front end assumes that asynchronous resets change only at clock edges. For a
 `always_ff` with a top-level reset input and constant nonblocking reset assignments, the
 observable value is `rst ? R : q_reg` and the next state is `rst ? R : d` (with polarity
 reversed for active-low reset). EBMC does not prove this timing assumption.
+
+## Source files
+
+Data flows from the driver to the module lowering, which calls the others:
+
+```text
+elaborate()                 parse, elaborate and analyze with slang; report diagnostics
+  audit_clock_domains()     one clock: one frame per clock cycle; several: event slots
+  check_assertion_bindings()
+  loweringt::run()
+    build_index()           fill design_indext, declare every symbol, find clocks and resets
+    lower_modules()         lower the items of each module
+      statement_lowerert    processes, functions and tasks
+      sva_lowerert          assertions, sequences and properties
+      expr_lowerert         expressions, called by all of the above
+      type_lowerert         types and constants
+  verilog_elaborationt      symbol table and semantics, the result for EBMC
+```
+
+| File | Contents |
+|---|---|
+| `slang_frontend.h/.cpp`, `slang_options.h`, `main.cpp` | Registration, options, `ebmc-slang` |
+| `slang_driver.cpp` | `elaborate()`: slang options, clock mode, diagnostics, retry with the native front end |
+| `slang_context.h` | Types and state that all parts share |
+| `slang_index.h/.cpp` | `design_indext`: facts about the whole design |
+| `slang_lowering.h` | `loweringt` (modules) and `statement_lowerert` (processes) |
+| `slang_module.cpp` | Ports, nets, parameters, instances, primitives, async-reset and latch declarations |
+| `slang_stmt.cpp`, `slang_subroutine.cpp` | Statements, loops, latches and initial blocks; functions and tasks |
+| `slang_expr.h`, `slang_types.cpp`, `slang_expr.cpp` | Types; expressions by operator family, then sampled values |
+| `slang_sva.h`, `slang_sva_stmt.cpp` | Assertion statements and sequences, in cycles (`property_condition`) or event slots (`clocked_predicate`) |
+| `slang_assertions.cpp` | Named sequences and properties, assertion bindings |
+| `slang_temporal.cpp`, `slang_sva_cost.h` | Property operators, limits on their expansion, the clock audit |
+| `slang_clock.h`, `slang_clock_alias.cpp`, `slang_clock_contract.cpp`, `slang_clock_gate.cpp` | `--clock-aliases` and `--clock-gate-contract` |
+| `slang_inject.cpp` | Properties added to an open session |
+| `slang_diagnostics.cpp` | Diagnostic system tasks |
+
+## Invariants
+
+A change to the lowering must keep these:
+
+- **Nothing is dropped silently.** Code that cannot be lowered exactly throws a `lowering_gapt`
+  through `gap()` or `timing_gap()`. `recovery.widen()` records a construct that only the
+  two-valued cycle model accepts, and `recovery.omissions` a check that is left out. Both are
+  reported there, and rejected with event slots or `--four-state`.
+- **The native front end never retries a timing gap.** It ignores the edges of processes. A gap
+  about a clock, a reset or a sampling event must use `timing_gap()`.
+- **One frame per cycle requires one clock.** Every sampling event is proven to be the same edge
+  of one top-level input, except for the asynchronous resets above. Otherwise the design uses
+  event slots, or is rejected.
+- **Declare, then lower.** `build_index()` declares all symbols and completes `design_indext`.
+  The lowering reads the index through a const reference.
+- **Slang decides types and widths.** Conversions come from the elaborated tree.
+- **X is explicit.** Without `--four-state`, a read that can return X is marked with
+  `set_free_x_read()` and gets a free value. With it, X and Z are kept.
+- **Sequences expand to at most 4096 terms.** The checks in `slang_temporal.cpp` and
+  `slang_sva_stmt.cpp` share `sequence_costt`, and run before a sequence is expanded.

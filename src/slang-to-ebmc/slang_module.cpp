@@ -216,6 +216,179 @@ bool loweringt::plain_nonansi_output(std::string_view name) const
   return false;
 }
 
+// The kind of a net, and its use as a port.
+void loweringt::set_net_type(
+  const NetSymbol &net,
+  const PortSymbol *port,
+  symbolt &result)
+{
+  const auto at = net.location;
+  auto [drive0, drive1] = net.getDriveStrength();
+  if(net.getDelay() || net.getChargeStrength() || drive0 || drive1)
+    ctx.gap(at, "delayed or strength-qualified net");
+  if(ctx.semantics.four_state && net.netType.netKind == NetType::TriReg)
+    ctx.gap(at, "trireg with --four-state");
+  if(ctx.semantics.four_state && net.netType.netKind == NetType::Wire)
+    set_net_kind(result.type, ID_wire);
+  else if(net.netType.netKind != NetType::Wire)
+  {
+    static const std::map<NetType::NetKind, irep_idt> kinds = {
+      {NetType::Supply0, ID_supply0},
+      {NetType::Supply1, ID_supply1},
+      {NetType::WAnd, ID_wand},
+      {NetType::WOr, ID_wor},
+      {NetType::TriAnd, ID_triand},
+      {NetType::TriOr, ID_trior},
+      {NetType::Tri, ID_tri},
+      {NetType::Tri0, ID_tri0},
+      {NetType::Tri1, ID_tri1},
+      {NetType::TriReg, ID_trireg},
+      {NetType::UWire, ID_uwire}};
+    const auto kind = kinds.find(net.netType.netKind);
+    if(
+      kind == kinds.end() ||
+      !is_tristate_net_type(result.type, ctx.semantics.four_state) ||
+      aggregate(result.type))
+      ctx.gap(at, "net " + std::string(net.name));
+    const auto id = kind->second;
+    const bool supported_output = id == ID_supply0 || id == ID_supply1 ||
+                                  id == ID_wand || id == ID_wor ||
+                                  id == ID_triand || id == ID_trior;
+    if(
+      port && !ctx.semantics.four_state &&
+      !(id == ID_tri && port->direction == ArgumentDirection::InOut) &&
+      (!supported_output || port->direction != ArgumentDirection::Out))
+      ctx.gap(at, "net port " + std::string(net.name));
+    if(supported_output && !ctx.semantics.four_state)
+      ctx.recovery.widen(at, "wired or supply net");
+    set_net_kind(result.type, kind->second);
+  }
+}
+
+void loweringt::declare_port(
+  const ValueSymbol &s,
+  const PortSymbol &port,
+  symbolt &result,
+  module_typet::portst &ports) const
+{
+  const auto at = s.location;
+  const auto *net = s.as_if<NetSymbol>();
+  const bool inout = port.direction == ArgumentDirection::InOut;
+  if(
+    inout && (!net || !port.isAnsiPort || aggregate(result.type) ||
+              !s.getType().isIntegral() || s.getType().isEnum()))
+    ctx.gap(at, "nonintegral or non-ANSI inout port");
+  if(
+    port.name != s.name || (port.direction != ArgumentDirection::In &&
+                            port.direction != ArgumentDirection::Out && !inout))
+    ctx.gap(at, "port " + std::string(port.name));
+  if(port.getInitializer())
+    ctx.gap(at, "port declaration initializer");
+  // A separate scalar reg declaration supplies the driver and optional
+  // initializer. Its output declaration already established the type.
+  if(
+    !port.isAnsiPort && port.direction == ArgumentDirection::Out &&
+    result.type.id() == ID_bool &&
+    result.type.get(ID_C_verilog_vector_type) == ID_reg &&
+    plain_nonansi_output(port.name))
+    result.type.remove(ID_C_verilog_vector_type);
+  else if(!port.isAnsiPort && s.getInitializer())
+    ctx.gap(at, "initializer on a port redeclaration");
+  result.is_input = inout || port.direction == ArgumentDirection::In;
+  result.is_output = inout || port.direction == ArgumentDirection::Out;
+  result.is_lvalue &= result.is_output;
+  ports.emplace_back(
+    result.name,
+    result.base_name,
+    result.type,
+    inout             ? ID_inout
+    : result.is_input ? ID_input
+                      : ID_output);
+}
+
+// The value of a parameter, with the literal spelling that native keeps.
+void loweringt::set_parameter_value(const ParameterSymbol &p, symbolt &result)
+  const
+{
+  const auto at = p.location;
+  const auto &value = p.getValue();
+  result.is_macro = true;
+  const auto *init = p.getInitializer();
+  result.value = exprs.constant(value, result.type, at, init);
+  while(init && init->kind == ExpressionKind::Conversion)
+  {
+    const auto &conversion = init->as<ConversionExpression>();
+    if(conversion.conversionKind == ConversionKind::Explicit)
+      break;
+    init = &conversion.operand();
+  }
+  const auto *written = p.getDeclaredType()->getTypeSyntax();
+  const auto *implicit =
+    written ? written->as_if<syntax::ImplicitTypeSyntax>() : nullptr;
+  const bool untyped = !written || (implicit && implicit->dimensions.empty() &&
+                                    !implicit->signing);
+  // Native keeps the literal spelling only when the parameter's target type
+  // matches the literal's type and is not converted through a declared
+  // four-state non-enum type (which parameter_type_and_value rebuilds).
+  const bool keep_spelling =
+    untyped || !p.getType().isFourState() ||
+    result.type.get(ID_C_verilog_type) == ID_verilog_enum;
+  auto set_spelling = [&](const irep_idt &text)
+  {
+    if(
+      keep_spelling && !text.empty() &&
+      convert_integral_literal(id2string(text)).type() == result.type)
+      set_literal_spelling(result.value, text);
+  };
+  if(init && init->kind == ExpressionKind::IntegerLiteral && init->syntax)
+    set_spelling(exprs.spelling(*init));
+  else if(init && init->kind == ExpressionKind::Call)
+  {
+    exprs.constant_call_spelling(init->as<CallExpression>(), result.value);
+    const auto text = literal_spelling(result.value);
+    if(
+      !text.empty() &&
+      (!keep_spelling ||
+       convert_integral_literal(id2string(text)).type() != result.type))
+      clear_literal_spelling(result.value);
+  }
+  else if(init && init->as_if<ValueExpressionBase>())
+  {
+    const auto *parameter = &init->as<ValueExpressionBase>().symbol;
+    const auto *source = parameter->as_if<ParameterSymbol>();
+    if(source && source->isFromGenvar() && untyped)
+    {
+      result.type.set(ID_C_verilog_type, ID_integer);
+      result.value.type() = result.type;
+    }
+    if(const auto found = ctx.identifiers.find(parameter);
+       found != ctx.identifiers.end())
+    {
+      const auto &original = ctx.symbols.lookup_ref(found->second);
+      if(original.is_macro)
+        set_spelling(literal_spelling(original.value));
+    }
+  }
+}
+
+// A cast of a single UDP output is true only on rows driving one.
+// Give that predicate a wire so a read before the instance works too.
+void loweringt::declare_udp_one(const ValueSymbol &s, const symbolt &result)
+{
+  const auto drivers = analysis_manager->getDrivers(s);
+  const auto *gate =
+    drivers.size() == 1
+      ? drivers[0]->containingSymbol->as_if<PrimitiveInstanceSymbol>()
+      : nullptr;
+  if(gate && gate->primitiveType.primitiveKind == PrimitiveSymbol::UserDefined)
+  {
+    auto one = current.named_symbol(
+      ctx, std::string(s.name) + "::udp_one", bool_typet{}, s.location);
+    ctx.udp_ones.emplace(result.name, one.symbol_expr());
+    ctx.add(std::move(one));
+  }
+}
+
 void loweringt::declare(
   const ValueSymbol &s,
   const PortSymbol *port,
@@ -230,48 +403,7 @@ void loweringt::declare(
   else
     ctx.check_attributes(s);
   if(net)
-  {
-    auto [drive0, drive1] = net->getDriveStrength();
-    if(net->getDelay() || net->getChargeStrength() || drive0 || drive1)
-      ctx.gap(at, "delayed or strength-qualified net");
-    if(ctx.semantics.four_state && net->netType.netKind == NetType::TriReg)
-      ctx.gap(at, "trireg with --four-state");
-    if(ctx.semantics.four_state && net->netType.netKind == NetType::Wire)
-      set_net_kind(result.type, ID_wire);
-    else if(net->netType.netKind != NetType::Wire)
-    {
-      static const std::map<NetType::NetKind, irep_idt> kinds = {
-        {NetType::Supply0, ID_supply0},
-        {NetType::Supply1, ID_supply1},
-        {NetType::WAnd, ID_wand},
-        {NetType::WOr, ID_wor},
-        {NetType::TriAnd, ID_triand},
-        {NetType::TriOr, ID_trior},
-        {NetType::Tri, ID_tri},
-        {NetType::Tri0, ID_tri0},
-        {NetType::Tri1, ID_tri1},
-        {NetType::TriReg, ID_trireg},
-        {NetType::UWire, ID_uwire}};
-      const auto kind = kinds.find(net->netType.netKind);
-      if(
-        kind == kinds.end() ||
-        !is_tristate_net_type(result.type, ctx.semantics.four_state) ||
-        aggregate(result.type))
-        ctx.gap(at, "net " + std::string(s.name));
-      const auto id = kind->second;
-      const bool supported_output = id == ID_supply0 || id == ID_supply1 ||
-                                    id == ID_wand || id == ID_wor ||
-                                    id == ID_triand || id == ID_trior;
-      if(
-        port && !ctx.semantics.four_state &&
-        !(id == ID_tri && port->direction == ArgumentDirection::InOut) &&
-        (!supported_output || port->direction != ArgumentDirection::Out))
-        ctx.gap(at, "net port " + std::string(s.name));
-      if(supported_output && !ctx.semantics.four_state)
-        ctx.recovery.widen(at, "wired or supply net");
-      set_net_kind(result.type, kind->second);
-    }
-  }
+    set_net_type(*net, port, result);
   if(net && net->isImplicit && !ctx.semantics.four_state)
     result.type = unsignedbv_typet{1};
   else if(
@@ -291,124 +423,15 @@ void loweringt::declare(
     set_formal_choice(result.type, "anyseq");
   }
   if(port)
-  {
-    const bool inout = port->direction == ArgumentDirection::InOut;
-    if(
-      inout && (!net || !port->isAnsiPort || aggregate(result.type) ||
-                !s.getType().isIntegral() || s.getType().isEnum()))
-      ctx.gap(at, "nonintegral or non-ANSI inout port");
-    if(
-      port->name != s.name ||
-      (port->direction != ArgumentDirection::In &&
-       port->direction != ArgumentDirection::Out && !inout))
-      ctx.gap(at, "port " + std::string(port->name));
-    if(port->getInitializer())
-      ctx.gap(at, "port declaration initializer");
-    // A separate scalar reg declaration supplies the driver and optional
-    // initializer. Its output declaration already established the type.
-    if(
-      !port->isAnsiPort && port->direction == ArgumentDirection::Out &&
-      result.type.id() == ID_bool &&
-      result.type.get(ID_C_verilog_vector_type) == ID_reg &&
-      plain_nonansi_output(port->name))
-      result.type.remove(ID_C_verilog_vector_type);
-    else if(!port->isAnsiPort && s.getInitializer())
-      ctx.gap(at, "initializer on a port redeclaration");
-    result.is_input = inout || port->direction == ArgumentDirection::In;
-    result.is_output = inout || port->direction == ArgumentDirection::Out;
-    result.is_lvalue &= result.is_output;
-    declarations.type.ports().emplace_back(
-      result.name,
-      result.base_name,
-      result.type,
-      inout             ? ID_inout
-      : result.is_input ? ID_input
-                        : ID_output);
-  }
+    declare_port(s, *port, result, declarations.type.ports());
   if(ctx.semantics.four_state && !formal_choice(result.type).empty())
     ctx.gap(at, "formal choice with --four-state");
   if(const auto *p = s.as_if<ParameterSymbol>())
-  {
-    const auto &value = p->getValue();
-    result.is_macro = true;
-    const auto *init = p->getInitializer();
-    result.value = exprs.constant(value, result.type, at, init);
-    while(init && init->kind == ExpressionKind::Conversion)
-    {
-      const auto &conversion = init->as<ConversionExpression>();
-      if(conversion.conversionKind == ConversionKind::Explicit)
-        break;
-      init = &conversion.operand();
-    }
-    const auto *written = s.getDeclaredType()->getTypeSyntax();
-    const auto *implicit =
-      written ? written->as_if<syntax::ImplicitTypeSyntax>() : nullptr;
-    const bool untyped =
-      !written ||
-      (implicit && implicit->dimensions.empty() && !implicit->signing);
-    // Native keeps the literal spelling only when the parameter's target type
-    // matches the literal's type and is not converted through a declared
-    // four-state non-enum type (which parameter_type_and_value rebuilds).
-    const bool keep_spelling =
-      untyped || !p->getType().isFourState() ||
-      result.type.get(ID_C_verilog_type) == ID_verilog_enum;
-    auto set_spelling = [&](const irep_idt &text)
-    {
-      if(
-        keep_spelling && !text.empty() &&
-        convert_integral_literal(id2string(text)).type() == result.type)
-        set_literal_spelling(result.value, text);
-    };
-    if(init && init->kind == ExpressionKind::IntegerLiteral && init->syntax)
-      set_spelling(exprs.spelling(*init));
-    else if(init && init->kind == ExpressionKind::Call)
-    {
-      exprs.constant_call_spelling(init->as<CallExpression>(), result.value);
-      const auto text = literal_spelling(result.value);
-      if(
-        !text.empty() &&
-        (!keep_spelling ||
-         convert_integral_literal(id2string(text)).type() != result.type))
-        clear_literal_spelling(result.value);
-    }
-    else if(init && init->as_if<ValueExpressionBase>())
-    {
-      const auto *parameter = &init->as<ValueExpressionBase>().symbol;
-      const auto *source = parameter->as_if<ParameterSymbol>();
-      if(source && source->isFromGenvar() && untyped)
-      {
-        result.type.set(ID_C_verilog_type, ID_integer);
-        result.value.type() = result.type;
-      }
-      if(const auto found = ctx.identifiers.find(parameter);
-         found != ctx.identifiers.end())
-      {
-        const auto &original = ctx.symbols.lookup_ref(found->second);
-        if(original.is_macro)
-          set_spelling(literal_spelling(original.value));
-      }
-    }
-  }
-  // A cast of a single UDP output is true only on rows driving one.
-  // Give that predicate a wire so a read before the instance works too.
+    set_parameter_value(*p, result);
   if(
     s.getType().isScalar() && s.getType().isFourState() &&
     (net || s.kind == SymbolKind::Variable))
-  {
-    const auto drivers = analysis_manager->getDrivers(s);
-    const auto *gate =
-      drivers.size() == 1
-        ? drivers[0]->containingSymbol->as_if<PrimitiveInstanceSymbol>()
-        : nullptr;
-    if(
-      gate && gate->primitiveType.primitiveKind == PrimitiveSymbol::UserDefined)
-    {
-      auto one = current.named_symbol(
-        ctx, std::string(s.name) + "::udp_one", bool_typet{}, at);
-      ctx.udp_ones.emplace(result.name, one.symbol_expr());
-      ctx.add(std::move(one));
-    }
-  }
+    declare_udp_one(s, result);
   ctx.identifiers.emplace(&s, result.name);
   ctx.add(std::move(result));
 }
@@ -495,6 +518,228 @@ read_elsewhere(const ValueSymbol &var, const ProceduralBlockSymbol &p)
   return read;
 }
 
+// The constants that the arms of an asynchronous reset store. Every arm
+// must assign the same set of targets once.
+struct loweringt::reset_collectort
+{
+  const loweringt &lowering;
+  const ProceduralBlockSymbol &p;
+  const design_indext &design;
+  const async_resett &reset;
+
+  const lowering_contextt &ctx = lowering.ctx;
+  EvalContext eval{p};
+  std::size_t arm = 0;
+  std::map<
+    std::pair<const ValueSymbol *, std::optional<int64_t>>,
+    lowering_contextt::reset_targett>
+    targets{};
+
+  // The elements that a loop has stored so far
+  bool in_loop = false;
+  std::map<const ValueSymbol *, std::map<int32_t, exprt>> lanes{};
+
+  [[noreturn]] void reject() const
+  {
+    ctx.timing_gap(p.location, "async-reset always_ff body not canonical");
+  }
+  bool constant_test(const Expression &);
+  void statement(const Statement &);
+  void loop(const ForLoopStatement &);
+  void element(
+    const AssignmentExpression &,
+    const NamedValueExpression &lhs,
+    const ElementSelectExpression *,
+    const ConstantValue &);
+  void assignment(const Statement &);
+};
+
+bool loweringt::reset_collectort::constant_test(const Expression &e)
+{
+  const auto test = e.eval(eval);
+  if(
+    !test.isInteger() || test.hasUnknown() || !eval.getAllDiagnostics().empty())
+    reject();
+  return test.isTrue();
+}
+
+void loweringt::reset_collectort::statement(const Statement &stmt)
+{
+  if(const auto *block = stmt.as_if<BlockStatement>())
+  {
+    if(block->blockKind != StatementBlockKind::Sequential)
+      reject();
+    return statement(block->body);
+  }
+  if(const auto *list = stmt.as_if<StatementList>())
+  {
+    if(list->list.empty())
+      reject();
+    if(list->list.size() == 2)
+      if(const auto *loop = list->list.back()->as_if<ForLoopStatement>();
+         loop && loop->loopVars.size() == 1)
+        if(const auto *decl =
+             list->list.front()->as_if<VariableDeclStatement>();
+           decl && &decl->symbol == loop->loopVars.front())
+          return this->loop(*loop);
+    for(const auto *item : list->list)
+      statement(*item);
+    return;
+  }
+  if(const auto *branch = stmt.as_if<ConditionalStatement>();
+     branch && ctx.semantics.four_state)
+  {
+    if(
+      branch->conditions.size() != 1 || branch->conditions.front().pattern ||
+      branch->check != UniquePriorityCheck::None ||
+      has_effect(*branch->conditions.front().expr, false))
+      reject();
+    if(constant_test(*branch->conditions.front().expr))
+      statement(branch->ifTrue);
+    else if(branch->ifFalse)
+      statement(*branch->ifFalse);
+    return;
+  }
+  if(const auto *loop = stmt.as_if<ForLoopStatement>())
+    return this->loop(*loop);
+  assignment(stmt);
+}
+
+// Build the asynchronous image only for a complete, injective set
+// of constant packed stores. The clocked body still executes normally.
+void loweringt::reset_collectort::loop(const ForLoopStatement &loop)
+{
+  const auto [var, init] = loop_initializer(loop);
+  if(
+    in_loop || arm || reset.tests.size() != 1 || !init || !loop.stopExpr ||
+    loop.steps.size() != 1 || has_effect(*loop.stopExpr, false) ||
+    has_effect(*init, false) ||
+    (loop.loopVars.empty() && read_elsewhere(*var, p)))
+    reject();
+  const auto *step = loop.steps.front();
+  const auto *unary = step->as_if<UnaryExpression>();
+  const auto *assign = step->as_if<AssignmentExpression>();
+  const Expression *stepped =
+    unary && OpInfo::isLValue(unary->op)            ? &unary->operand()
+    : assign && !has_effect(assign->right(), false) ? &assign->left()
+                                                    : nullptr;
+  if(!stepped || stepped->getSymbolReference() != var)
+    reject();
+  eval.pushEmptyFrame();
+  auto start = init->eval(eval);
+  if(!start.isInteger() || start.hasUnknown())
+    reject();
+  eval.createLocal(var, std::move(start));
+  in_loop = true;
+  for(unsigned i = 0;; ++i)
+  {
+    if(!constant_test(*loop.stopExpr))
+      break;
+    if(i == 4096)
+      reject();
+    statement(loop.body);
+    if(!step->eval(eval))
+      reject();
+  }
+  eval.popFrame();
+  in_loop = false;
+  for(auto &[symbol, parts] : lanes)
+  {
+    const auto range = symbol->getType().getFixedRange();
+    auto &target = targets[{symbol, std::nullopt}];
+    if(parts.size() != range.width() || !target.branches.empty())
+      reject();
+    exprt::operandst values;
+    for(auto &[index, value] : parts)
+      values.push_back(std::move(value));
+    target.branches.emplace_back(reset.tests[arm]->conditions[0].expr, nullptr);
+    target.packed_reset = join_elements(
+      std::move(values),
+      range,
+      ctx.symbols.lookup_ref(ctx.identifiers.at(symbol)).type);
+  }
+  lanes.clear();
+}
+
+// A store of one element in a loop
+void loweringt::reset_collectort::element(
+  const AssignmentExpression &a,
+  const NamedValueExpression &lhs,
+  const ElementSelectExpression *select,
+  const ConstantValue &constant)
+{
+  if(
+    !select ||
+    !(lhs.type->isPackedArray() ||
+      (lhs.type->isUnpackedArray() && lhs.type->hasFixedRange())) ||
+    (ctx.semantics.four_state && !select->type->isFourState()) ||
+    !constant.isInteger() || has_effect(a.right(), false) ||
+    has_effect(select->selector(), false))
+    reject();
+  const auto range = lhs.type->getFixedRange();
+  auto value = select->selector().eval(eval);
+  auto index = value.isInteger() && !value.hasUnknown()
+                 ? value.integer().as<int32_t>()
+                 : std::nullopt;
+  if(
+    !index || !range.containsPoint(*index) ||
+    !eval.getAllDiagnostics().empty() ||
+    !lanes[&lhs.symbol]
+       .emplace(
+         *index,
+         lowering.types.literal(
+           constant.integer(),
+           lowering.types.type(*select->type, p.location),
+           p.location))
+       .second)
+    reject();
+}
+
+void loweringt::reset_collectort::assignment(const Statement &stmt)
+{
+  const auto *e = stmt.as_if<ExpressionStatement>();
+  const auto *a = e ? e->expr.as_if<AssignmentExpression>() : nullptr;
+  const auto *select = a ? a->left().as_if<ElementSelectExpression>() : nullptr;
+  const auto *lhs =
+    a ? (select ? select->value() : a->left()).as_if<NamedValueExpression>()
+      : nullptr;
+  if(
+    !lhs || !a->isNonBlocking() || a->timingControl ||
+    lhs->symbol.kind != SymbolKind::Variable ||
+    lhs->symbol.getParentScope()->getContainingInstanceOrChecker() !=
+      p.getParentScope()->getContainingInstance() ||
+    !ctx.identifiers.contains(&lhs->symbol))
+    reject();
+  const auto constant = a->right().eval(eval);
+  if(
+    (!constant.isInteger() && !constant.isUnpacked()) ||
+    (!ctx.semantics.four_state && constant.hasUnknown()) ||
+    !eval.getAllDiagnostics().empty())
+    reject();
+  if(in_loop)
+    return element(*a, *lhs, select, constant);
+  std::optional<int64_t> index;
+  if(select)
+  {
+    const auto &type = lhs->type->getCanonicalType();
+    if(
+      !type.as_if<PackedArrayType>() &&
+      !type.as_if<FixedSizeUnpackedArrayType>())
+      reject();
+    const auto range = type.getFixedRange();
+    index = lowering.exprs.integer_constant(select->selector());
+    if(
+      !index || *index < range.lower() || *index > range.upper() ||
+      has_effect(select->selector(), false, &design) ||
+      lhs->symbol.getInitializer())
+      reject();
+  }
+  auto &branches = targets[{&lhs->symbol, index}].branches;
+  if(branches.size() != arm)
+    reject();
+  branches.emplace_back(reset.tests[arm]->conditions[0].expr, &a->right());
+}
+
 // Collect the complete set before lowering any writer, including initial
 // blocks and subroutines that precede the owning always_ff.
 void loweringt::declare_reset(
@@ -539,199 +784,19 @@ void loweringt::declare_reset(
       ctx.timing_gap(p.location, "non-single-clock posedge");
   }
 
-  // Every asynchronous arm must assign the same set of targets once.
-  using keyt = std::pair<const ValueSymbol *, std::optional<int64_t>>;
-  std::map<keyt, lowering_contextt::reset_targett> targets;
-  EvalContext eval(p);
-  bool in_loop = false;
-  std::map<const ValueSymbol *, std::map<int32_t, exprt>> lanes;
-  std::size_t arm = 0;
-  auto collect = [&](auto &&self, const Statement &stmt) -> void
-  {
-    if(const auto *block = stmt.as_if<BlockStatement>())
-    {
-      if(block->blockKind != StatementBlockKind::Sequential)
-        reject();
-      return self(self, block->body);
-    }
-    if(const auto *list = stmt.as_if<StatementList>())
-    {
-      if(list->list.empty())
-        reject();
-      if(list->list.size() == 2)
-        if(const auto *loop = list->list.back()->as_if<ForLoopStatement>();
-           loop && loop->loopVars.size() == 1)
-          if(const auto *decl =
-               list->list.front()->as_if<VariableDeclStatement>();
-             decl && &decl->symbol == loop->loopVars.front())
-            return self(self, *loop);
-      for(const auto *item : list->list)
-        self(self, *item);
-      return;
-    }
-    if(const auto *branch = stmt.as_if<ConditionalStatement>();
-       branch && ctx.semantics.four_state)
-    {
-      if(
-        branch->conditions.size() != 1 || branch->conditions.front().pattern ||
-        branch->check != UniquePriorityCheck::None ||
-        has_effect(*branch->conditions.front().expr, false))
-        reject();
-      auto test = branch->conditions.front().expr->eval(eval);
-      if(
-        !test.isInteger() || test.hasUnknown() ||
-        !eval.getAllDiagnostics().empty())
-        reject();
-      if(test.isTrue())
-        self(self, branch->ifTrue);
-      else if(branch->ifFalse)
-        self(self, *branch->ifFalse);
-      return;
-    }
-    // Build the asynchronous image only for a complete, injective set
-    // of constant packed stores. The clocked body still executes normally.
-    if(const auto *loop = stmt.as_if<ForLoopStatement>())
-    {
-      const auto [var, init] = loop_initializer(*loop);
-      if(
-        in_loop || arm || reset->tests.size() != 1 || !init ||
-        !loop->stopExpr || loop->steps.size() != 1 ||
-        has_effect(*loop->stopExpr, false) || has_effect(*init, false) ||
-        (loop->loopVars.empty() && read_elsewhere(*var, p)))
-        reject();
-      const auto *step = loop->steps.front();
-      const auto *unary = step->as_if<UnaryExpression>();
-      const auto *assign = step->as_if<AssignmentExpression>();
-      const Expression *stepped =
-        unary && OpInfo::isLValue(unary->op)            ? &unary->operand()
-        : assign && !has_effect(assign->right(), false) ? &assign->left()
-                                                        : nullptr;
-      if(!stepped || stepped->getSymbolReference() != var)
-        reject();
-      eval.pushEmptyFrame();
-      auto start = init->eval(eval);
-      if(!start.isInteger() || start.hasUnknown())
-        reject();
-      eval.createLocal(var, std::move(start));
-      in_loop = true;
-      for(unsigned i = 0;; ++i)
-      {
-        const auto test = loop->stopExpr->eval(eval);
-        if(
-          !test.isInteger() || test.hasUnknown() ||
-          !eval.getAllDiagnostics().empty())
-          reject();
-        if(test.isFalse())
-          break;
-        if(i == 4096)
-          reject();
-        self(self, loop->body);
-        if(!step->eval(eval))
-          reject();
-      }
-      eval.popFrame();
-      in_loop = false;
-      for(auto &[symbol, parts] : lanes)
-      {
-        const auto range = symbol->getType().getFixedRange();
-        auto &target = targets[{symbol, std::nullopt}];
-        if(parts.size() != range.width() || !target.branches.empty())
-          reject();
-        exprt::operandst values;
-        for(auto &[index, value] : parts)
-          values.push_back(std::move(value));
-        target.branches.emplace_back(
-          reset->tests[arm]->conditions[0].expr, nullptr);
-        target.packed_reset = join_elements(
-          std::move(values),
-          range,
-          ctx.symbols.lookup_ref(ctx.identifiers.at(symbol)).type);
-      }
-      lanes.clear();
-      return;
-    }
-    const auto *e = stmt.as_if<ExpressionStatement>();
-    const auto *a = e ? e->expr.as_if<AssignmentExpression>() : nullptr;
-    const auto *select =
-      a ? a->left().as_if<ElementSelectExpression>() : nullptr;
-    const auto *lhs =
-      a ? (select ? select->value() : a->left()).as_if<NamedValueExpression>()
-        : nullptr;
-    if(
-      !lhs || !a->isNonBlocking() || a->timingControl ||
-      lhs->symbol.kind != SymbolKind::Variable ||
-      lhs->symbol.getParentScope()->getContainingInstanceOrChecker() !=
-        p.getParentScope()->getContainingInstance() ||
-      !ctx.identifiers.contains(&lhs->symbol))
-      reject();
-    const auto constant = a->right().eval(eval);
-    if(
-      (!constant.isInteger() && !constant.isUnpacked()) ||
-      (!ctx.semantics.four_state && constant.hasUnknown()) ||
-      !eval.getAllDiagnostics().empty())
-      reject();
-    if(in_loop)
-    {
-      if(
-        !select ||
-        !(lhs->type->isPackedArray() ||
-          (lhs->type->isUnpackedArray() && lhs->type->hasFixedRange())) ||
-        (ctx.semantics.four_state && !select->type->isFourState()) ||
-        !constant.isInteger() || has_effect(a->right(), false) ||
-        has_effect(select->selector(), false))
-        reject();
-      const auto range = lhs->type->getFixedRange();
-      auto value = select->selector().eval(eval);
-      auto index = value.isInteger() && !value.hasUnknown()
-                     ? value.integer().as<int32_t>()
-                     : std::nullopt;
-      if(
-        !index || !range.containsPoint(*index) ||
-        !eval.getAllDiagnostics().empty() ||
-        !lanes[&lhs->symbol]
-           .emplace(
-             *index,
-             types.literal(
-               constant.integer(),
-               types.type(*select->type, p.location),
-               p.location))
-           .second)
-        reject();
-      return;
-    }
-    std::optional<int64_t> index;
-    if(select)
-    {
-      const auto &type = lhs->type->getCanonicalType();
-      if(
-        !type.as_if<PackedArrayType>() &&
-        !type.as_if<FixedSizeUnpackedArrayType>())
-        reject();
-      const auto range = type.getFixedRange();
-      index = exprs.integer_constant(select->selector());
-      if(
-        !index || *index < range.lower() || *index > range.upper() ||
-        has_effect(select->selector(), false, &design) ||
-        lhs->symbol.getInitializer())
-        reject();
-    }
-    auto &branches = targets[{&lhs->symbol, index}].branches;
-    if(branches.size() != arm)
-      reject();
-    branches.emplace_back(reset->tests[arm]->conditions[0].expr, &a->right());
-  };
+  reset_collectort collector{*this, p, design, *reset};
   for(const auto *test : reset->tests)
   {
-    collect(collect, test->ifTrue);
-    ++arm;
+    collector.statement(test->ifTrue);
+    ++collector.arm;
   }
-  for(auto &[key, target] : targets)
+  for(auto &[key, target] : collector.targets)
   {
     const auto &[symbol, index] = key;
     auto &elements = ctx.reset_targets[symbol];
     auto &q = ctx.symbols.get_writeable_ref(ctx.identifiers.at(symbol));
     if(
-      target.branches.size() != arm ||
+      target.branches.size() != collector.arm ||
       design.declaration_attributes.contains(q.name) ||
       (elements.empty() ? !q.is_lvalue
                         : !index || elements.contains(std::nullopt) ||
@@ -1804,10 +1869,302 @@ void loweringt::declare_unit_types(
   names.lexical_prefix = lexical;
 }
 
+// Slang substitutes input actuals in each elaborated body, including
+// bind products. Keep local storage and property names per instance.
+void loweringt::checker_instance(
+  const CheckerInstanceSymbol &s,
+  declaration_passt *declarations)
+{
+  const auto &body = s.body;
+  if(body.isProcedural)
+    return; // Lower at the statement, under its procedural guard.
+  if(s.name.empty())
+    ctx.gap(s.location, "unnamed checker");
+  if(declarations)
+    ctx.recovery.widen(s.location, "checker instance");
+  scoped_items(body, std::string(s.name), declarations);
+  if(declarations)
+    return;
+  for(const auto &port : s.getPortConnections())
+  {
+    if(!port.attributes.empty() || port.getOutputInitialExpr())
+      ctx.gap(s.location, "attributed or initialized checker port");
+    if(port.formal.kind == SymbolKind::AssertionPort)
+      continue;
+    // Outputs have per-instance storage. Drive the actual in the
+    // enclosing scope, leaving an open output local to the checker.
+    const auto *actual = std::get<const Expression *>(port.actual);
+    if(!actual)
+      continue;
+    if(const auto *a = actual->as_if<AssignmentExpression>())
+      actual = &a->left();
+    auto lhs = exprs.expression(*actual, true);
+    auto rhs =
+      ctx.symbols.lookup_ref(ctx.identifiers.at(&port.formal)).symbol_expr();
+    if(
+      actual->type->getBitWidth() !=
+        port.formal.as<FormalArgumentSymbol>().getType().getBitWidth() ||
+      aggregate(lhs.type()) || aggregate(rhs.type()))
+      ctx.gap(s.location, "checker output conversion");
+    auto &item =
+      current.items.module_items().emplace_back(ID_continuous_assign);
+    item.add_source_location() = location(ctx.sources, s.location);
+    item.add_to_operands(
+      equal_exprt{lhs, typecast_exprt::conditional_cast(rhs, lhs.type())});
+  }
+}
+
+void loweringt::generate_loop(
+  const GenerateBlockArraySymbol &loop,
+  declaration_passt *declarations)
+{
+  const auto name = loop.getExternalName();
+  if(declarations)
+  {
+    check_generate_loop(loop);
+    ctx.add(
+      current.named_symbol(ctx, name, typet{ID_named_block}, loop.location));
+  }
+  for(const auto *block : loop.entries)
+  {
+    ctx.check_attributes(*block);
+    const auto *index = block->getArrayIndex();
+    if(!index || index->hasUnknown() || index->isNegative())
+      ctx.gap(loop.location, "invalid genvar index");
+    scoped_items(
+      *block,
+      name + "[" + index->toString(LiteralBase::Decimal, false) + "]",
+      declarations);
+  }
+}
+
+// Lower a member that both passes over the module handle. Return whether
+// `s` is one.
+bool loweringt::nested_member(
+  const Symbol &s,
+  const Scope &scope,
+  declaration_passt *declarations)
+{
+  if(const auto *array = s.as_if<InstanceArraySymbol>())
+  {
+    if(
+      !ctx.semantics.four_state || array->elements.empty() ||
+      array->elements.front()->kind != SymbolKind::PrimitiveInstance)
+      ctx.recovery.widen(s.location, "instance array");
+    // Each dimension is a scope. The leaf instances already have their
+    // sliced or broadcast connections, including primitive terminals.
+    members(*array, declarations);
+  }
+  else if(const auto *instance = s.as_if<CheckerInstanceSymbol>())
+    checker_instance(*instance, declarations);
+  else if(const auto *loop = s.as_if<GenerateBlockArraySymbol>())
+    generate_loop(*loop, declarations);
+  else if(const auto *block = s.as_if<GenerateBlockSymbol>())
+  {
+    if(!block->isUninstantiated)
+      scoped_items(*block, block->getExternalName(), declarations);
+  }
+  else if(const auto *p = s.as_if<TypeParameterSymbol>())
+  {
+    if(declarations)
+      declare_type_parameter(*p, declarations->builder);
+  }
+  else if(s.kind == SymbolKind::ForwardingTypedef)
+  {
+    // Slang checks the restriction and installs the completed alias in
+    // the scope. Register it before any intervening declarations use it.
+    const auto *target = scope.find(s.name);
+    if(!target || target->kind != SymbolKind::TypeAlias)
+      ctx.gap(s.location, "incomplete typedef");
+    if(declarations)
+      declare_typedef(target->as<TypeAliasType>());
+  }
+  else if(const auto *alias = s.as_if<TypeAliasType>())
+  {
+    if(declarations)
+      declare_typedef(*alias);
+    else
+      declaration(
+        ctx.symbols.lookup_ref(ctx.identifiers.at(alias)),
+        ID_typedef,
+        nullptr,
+        alias->getSyntax(),
+        alias->targetType.getTypeSyntax());
+  }
+  else
+    return false;
+  return true;
+}
+
+void loweringt::declare_member(const Symbol &s, declaration_passt &declarations)
+{
+  if(const auto *child = s.as_if<InstanceSymbol>())
+    declarations.children.push_back(child);
+  else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
+  {
+    declarations.builder.index_process(current.names.module, *p);
+    if(
+      p->procedureKind == ProceduralBlockKind::AlwaysLatch ||
+      (p->procedureKind == ProceduralBlockKind::Always && !p->isFromAssertion))
+      declare_latch(*p);
+    // Event mode replays a legacy process on each of its edges.
+    const bool ff = p->procedureKind == ProceduralBlockKind::AlwaysFF;
+    const bool legacy = p->procedureKind == ProceduralBlockKind::Always;
+    if(
+      !p->isFromAssertion &&
+      (ctx.semantics.multi_clock ? ff && ctx.semantics.four_state
+                                 : ff || legacy))
+      declare_reset(*p, declarations.builder);
+  }
+  else if(const auto *sub = s.as_if<SubroutineSymbol>())
+    rtl.declare_subroutine(*sub, declarations.builder);
+  else if(s.kind == SymbolKind::Genvar)
+    ctx.add(current.named_symbol(
+      ctx, std::string(s.name), verilog_genvar_typet{}, s.location));
+  else if(
+    (s.kind == SymbolKind::Net || s.kind == SymbolKind::Variable ||
+     s.kind == SymbolKind::FormalArgument ||
+     (s.kind == SymbolKind::Parameter &&
+      !s.as<ParameterSymbol>().isFromGenvar())) &&
+    !ctx.identifiers.count(&s))
+    declare(s.as<ValueSymbol>(), nullptr, declarations);
+}
+
+// Connect the parts of a port concatenation to its formals.
+void loweringt::multi_port(const MultiPortSymbol &port)
+{
+  for(const auto *part : port.ports)
+    if(const auto *select = part->getInternalExpr())
+    {
+      const auto &formal = ctx.symbols.lookup_ref(ctx.identifiers.at(part));
+      auto connection = equal_exprt{
+        formal.symbol_expr(), exprs.expression(*select, formal.is_input)};
+      if(formal.is_input)
+        std::swap(connection.lhs(), connection.rhs());
+      verilog_module_itemt item{ID_continuous_assign};
+      item.operands().push_back(std::move(connection));
+      item.add_source_location() = formal.location;
+      current.items.module_items().push_back(std::move(item));
+    }
+}
+
+void loweringt::continuous_assign(const ContinuousAssignSymbol &ca)
+{
+  const auto &a = ca.getAssignment().as<AssignmentExpression>();
+  const auto [drive0, drive1] = ca.getDriveStrength();
+  if(ca.getDelay() || drive0 || drive1)
+    ctx.gap(ca.location, "delayed or strength-qualified continuous assignment");
+  auto lhs = exprs.expression(a.left(), true);
+  auto rhs = exprs.assignment_rhs(a, lhs.type());
+  verilog_module_itemt item{ID_continuous_assign};
+  item.operands().push_back(equal_exprt{std::move(lhs), std::move(rhs)});
+  item.add_source_location() = location(ctx.sources, ca.location);
+  current.items.module_items().push_back(std::move(item));
+}
+
+void loweringt::module_item(
+  const Symbol &s,
+  const Scope &scope,
+  instance_groupst &groups)
+{
+  switch(s.kind)
+  {
+  case SymbolKind::Checker:
+  case SymbolKind::AssertionPort:
+    // The declaration and formals are consumed at each instance.
+    break;
+  case SymbolKind::LetDecl:
+    // Slang substitutes the bound expression at each reference (11.12).
+    ctx.recovery.widen(s.location, "let declaration");
+    break;
+  case SymbolKind::ExplicitImport:
+  case SymbolKind::WildcardImport:
+    // Imports only affect lookup. All uses have been bound by Slang.
+    if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
+      ctx.recovery.widen(s.location, "package import");
+    break;
+  case SymbolKind::Property:
+  case SymbolKind::Sequence:
+    sva.named_declaration(s);
+    break;
+  case SymbolKind::ClockingBlock:
+    sva.clocking_item(s.as<ClockingBlockSymbol>());
+    break;
+  case SymbolKind::Subroutine:
+    rtl.subroutine_item(s.as<SubroutineSymbol>());
+    break;
+  case SymbolKind::FormalArgument:
+  case SymbolKind::Net:
+  case SymbolKind::Variable:
+    declaration_item(s.as<ValueSymbol>());
+    break;
+  case SymbolKind::DefParam:
+  {
+    // Slang applied the override before the parameter declaration pass.
+    const auto *target = s.as<DefParamSymbol>().getTarget();
+    if(!target || !ctx.identifiers.contains(target))
+      ctx.gap(s.location, "unbound defparam");
+    ctx.recovery.widen(s.location, "defparam");
+    break;
+  }
+  case SymbolKind::Parameter:
+    if(
+      scope.asSymbol().kind != SymbolKind::InstanceBody ||
+      !current.names.module_source ||
+      !current.names.module_source->header->ports ||
+      current.names.module_source->header->ports->kind !=
+        syntax::SyntaxKind::NonAnsiPortList)
+      parameter_item(s.as<ParameterSymbol>());
+    break;
+  case SymbolKind::MultiPort:
+    multi_port(s.as<MultiPortSymbol>());
+    break;
+  case SymbolKind::Genvar:
+  case SymbolKind::Port:
+  case SymbolKind::InterfacePort:
+  case SymbolKind::Modport:
+  case SymbolKind::StatementBlock:
+    // A block is lowered through the owning procedural statement.
+    break;
+  case SymbolKind::NetAlias:
+  {
+    // Slang checks the common net type and width (IEEE 1800 10.11).
+    // Keep all names so drivers can be collected from either side.
+    verilog_module_itemt item{ID_alias};
+    item.add_source_location() = location(ctx.sources, s.location);
+    for(const auto *ref : s.as<NetAliasSymbol>().getNetReferences())
+      item.add_to_operands(net_binding(exprs, *ref));
+    current.items.module_items().push_back(std::move(item));
+    break;
+  }
+  case SymbolKind::ContinuousAssign:
+    continuous_assign(s.as<ContinuousAssignSymbol>());
+    break;
+  case SymbolKind::ProceduralBlock:
+    if(auto it = latches.find(&s.as<ProceduralBlockSymbol>());
+       it != latches.end())
+      rtl.latch(*it->first, it->second);
+    else
+      rtl.process(s.as<ProceduralBlockSymbol>());
+    break;
+  case SymbolKind::Instance:
+    instance_item(s.as<InstanceSymbol>(), groups);
+    break;
+  case SymbolKind::PrimitiveInstance:
+    primitive_item(s.as<PrimitiveInstanceSymbol>(), groups);
+    break;
+  case SymbolKind::EmptyMember:
+    current.items.module_items().emplace_back(ID_verilog_empty_item);
+    break;
+  default:
+    ctx.gap(s.location, "module member " + std::string(toString(s.kind)));
+  }
+}
+
 void loweringt::members(const Scope &scope, declaration_passt *declarations)
 {
   // Each iteration reuses the same syntax, but has its own item list.
-  std::map<const syntax::SyntaxNode *, std::size_t> groups;
+  instance_groupst groups;
   // Slang flattens an explicit generate region into the enclosing scope.
   // The native module retains an unnamed wrapper around those items.
   const syntax::SyntaxNode *region = nullptr;
@@ -1880,269 +2237,12 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     if(const auto *entry = s.as_if<TransparentMemberSymbol>();
        entry && entry->wrapped.kind == SymbolKind::EnumValue)
       continue;
-    if(const auto *array = s.as_if<InstanceArraySymbol>())
-    {
-      if(
-        !ctx.semantics.four_state || array->elements.empty() ||
-        array->elements.front()->kind != SymbolKind::PrimitiveInstance)
-        ctx.recovery.widen(s.location, "instance array");
-      // Each dimension is a scope. The leaf instances already have their
-      // sliced or broadcast connections, including primitive terminals.
-      members(*array, declarations);
+    if(nested_member(s, scope, declarations))
       continue;
-    }
-    if(const auto *instance = s.as_if<CheckerInstanceSymbol>())
-    {
-      // Slang substitutes input actuals in each elaborated body, including
-      // bind products. Keep local storage and property names per instance.
-      const auto &body = instance->body;
-      if(body.isProcedural)
-        continue; // Lower at the statement, under its procedural guard.
-      if(s.name.empty())
-        ctx.gap(s.location, "unnamed checker");
-      if(declarations)
-        ctx.recovery.widen(s.location, "checker instance");
-      scoped_items(body, std::string(s.name), declarations);
-      if(!declarations)
-        for(const auto &port : instance->getPortConnections())
-        {
-          if(!port.attributes.empty() || port.getOutputInitialExpr())
-            ctx.gap(s.location, "attributed or initialized checker port");
-          if(port.formal.kind == SymbolKind::AssertionPort)
-            continue;
-          // Outputs have per-instance storage. Drive the actual in the
-          // enclosing scope, leaving an open output local to the checker.
-          const auto *actual = std::get<const Expression *>(port.actual);
-          if(!actual)
-            continue;
-          if(const auto *a = actual->as_if<AssignmentExpression>())
-            actual = &a->left();
-          auto lhs = exprs.expression(*actual, true);
-          auto rhs = ctx.symbols.lookup_ref(ctx.identifiers.at(&port.formal))
-                       .symbol_expr();
-          if(
-            actual->type->getBitWidth() !=
-              port.formal.as<FormalArgumentSymbol>().getType().getBitWidth() ||
-            aggregate(lhs.type()) || aggregate(rhs.type()))
-            ctx.gap(s.location, "checker output conversion");
-          auto &item =
-            current.items.module_items().emplace_back(ID_continuous_assign);
-          item.add_source_location() = location(ctx.sources, s.location);
-          item.add_to_operands(equal_exprt{
-            lhs, typecast_exprt::conditional_cast(rhs, lhs.type())});
-        }
-      continue;
-    }
-    if(const auto *loop = s.as_if<GenerateBlockArraySymbol>())
-    {
-      const auto name = loop->getExternalName();
-      if(declarations)
-      {
-        check_generate_loop(*loop);
-        ctx.add(
-          current.named_symbol(ctx, name, typet{ID_named_block}, s.location));
-      }
-      for(const auto *block : loop->entries)
-      {
-        ctx.check_attributes(*block);
-        const auto *index = block->getArrayIndex();
-        if(!index || index->hasUnknown() || index->isNegative())
-          ctx.gap(s.location, "invalid genvar index");
-        scoped_items(
-          *block,
-          name + "[" + index->toString(LiteralBase::Decimal, false) + "]",
-          declarations);
-      }
-      continue;
-    }
-    if(const auto *block = s.as_if<GenerateBlockSymbol>())
-    {
-      if(!block->isUninstantiated)
-        scoped_items(*block, block->getExternalName(), declarations);
-      continue;
-    }
-    if(const auto *p = s.as_if<TypeParameterSymbol>())
-    {
-      if(declarations)
-        declare_type_parameter(*p, declarations->builder);
-      continue;
-    }
-    if(s.kind == SymbolKind::ForwardingTypedef)
-    {
-      // Slang checks the restriction and installs the completed alias in
-      // the scope. Register it before any intervening declarations use it.
-      const auto *target = scope.find(s.name);
-      if(!target || target->kind != SymbolKind::TypeAlias)
-        ctx.gap(s.location, "incomplete typedef");
-      if(declarations)
-        declare_typedef(target->as<TypeAliasType>());
-      continue;
-    }
-    if(const auto *alias = s.as_if<TypeAliasType>())
-    {
-      if(declarations)
-        declare_typedef(*alias);
-      else
-        declaration(
-          ctx.symbols.lookup_ref(ctx.identifiers.at(alias)),
-          ID_typedef,
-          nullptr,
-          alias->getSyntax(),
-          alias->targetType.getTypeSyntax());
-      continue;
-    }
     if(declarations)
-    {
-      if(const auto *child = s.as_if<InstanceSymbol>())
-        declarations->children.push_back(child);
-      else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
-      {
-        declarations->builder.index_process(current.names.module, *p);
-        if(
-          p->procedureKind == ProceduralBlockKind::AlwaysLatch ||
-          (p->procedureKind == ProceduralBlockKind::Always &&
-           !p->isFromAssertion))
-          declare_latch(*p);
-        // Event mode replays a legacy process on each of its edges.
-        const bool ff = p->procedureKind == ProceduralBlockKind::AlwaysFF;
-        const bool legacy = p->procedureKind == ProceduralBlockKind::Always;
-        if(
-          !p->isFromAssertion &&
-          (ctx.semantics.multi_clock ? ff && ctx.semantics.four_state
-                                     : ff || legacy))
-          declare_reset(*p, declarations->builder);
-      }
-      else if(const auto *sub = s.as_if<SubroutineSymbol>())
-        rtl.declare_subroutine(*sub, declarations->builder);
-      else if(s.kind == SymbolKind::Genvar)
-        ctx.add(current.named_symbol(
-          ctx, std::string(s.name), verilog_genvar_typet{}, s.location));
-      else if(
-        (s.kind == SymbolKind::Net || s.kind == SymbolKind::Variable ||
-         s.kind == SymbolKind::FormalArgument ||
-         (s.kind == SymbolKind::Parameter &&
-          !s.as<ParameterSymbol>().isFromGenvar())) &&
-        !ctx.identifiers.count(&s))
-        declare(s.as<ValueSymbol>(), nullptr, *declarations);
-      continue;
-    }
-    switch(s.kind)
-    {
-    case SymbolKind::Checker:
-    case SymbolKind::AssertionPort:
-      // The declaration and formals are consumed at each instance.
-      break;
-    case SymbolKind::LetDecl:
-      // Slang substitutes the bound expression at each reference (11.12).
-      ctx.recovery.widen(s.location, "let declaration");
-      break;
-    case SymbolKind::ExplicitImport:
-    case SymbolKind::WildcardImport:
-      // Imports only affect lookup. All uses have been bound by Slang.
-      if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
-        ctx.recovery.widen(s.location, "package import");
-      break;
-    case SymbolKind::Property:
-    case SymbolKind::Sequence:
-      sva.named_declaration(s);
-      break;
-    case SymbolKind::ClockingBlock:
-      sva.clocking_item(s.as<ClockingBlockSymbol>());
-      break;
-    case SymbolKind::Subroutine:
-      rtl.subroutine_item(s.as<SubroutineSymbol>());
-      break;
-    case SymbolKind::FormalArgument:
-    case SymbolKind::Net:
-    case SymbolKind::Variable:
-      declaration_item(s.as<ValueSymbol>());
-      break;
-    case SymbolKind::DefParam:
-    {
-      // Slang applied the override before the parameter declaration pass.
-      const auto *target = s.as<DefParamSymbol>().getTarget();
-      if(!target || !ctx.identifiers.contains(target))
-        ctx.gap(s.location, "unbound defparam");
-      ctx.recovery.widen(s.location, "defparam");
-      break;
-    }
-    case SymbolKind::Parameter:
-      if(
-        scope.asSymbol().kind != SymbolKind::InstanceBody ||
-        !current.names.module_source ||
-        !current.names.module_source->header->ports ||
-        current.names.module_source->header->ports->kind !=
-          syntax::SyntaxKind::NonAnsiPortList)
-        parameter_item(s.as<ParameterSymbol>());
-      break;
-    case SymbolKind::MultiPort:
-      for(const auto *part : s.as<MultiPortSymbol>().ports)
-        if(const auto *select = part->getInternalExpr())
-        {
-          const auto &formal = ctx.symbols.lookup_ref(ctx.identifiers.at(part));
-          auto connection = equal_exprt{
-            formal.symbol_expr(), exprs.expression(*select, formal.is_input)};
-          if(formal.is_input)
-            std::swap(connection.lhs(), connection.rhs());
-          verilog_module_itemt item{ID_continuous_assign};
-          item.operands().push_back(std::move(connection));
-          item.add_source_location() = formal.location;
-          current.items.module_items().push_back(std::move(item));
-        }
-      break;
-    case SymbolKind::Genvar:
-    case SymbolKind::Port:
-    case SymbolKind::InterfacePort:
-    case SymbolKind::Modport:
-    case SymbolKind::StatementBlock:
-      // A block is lowered through the owning procedural statement.
-      break;
-    case SymbolKind::NetAlias:
-    {
-      // Slang checks the common net type and width (IEEE 1800 10.11).
-      // Keep all names so drivers can be collected from either side.
-      verilog_module_itemt item{ID_alias};
-      item.add_source_location() = location(ctx.sources, s.location);
-      for(const auto *ref : s.as<NetAliasSymbol>().getNetReferences())
-        item.add_to_operands(net_binding(exprs, *ref));
-      current.items.module_items().push_back(std::move(item));
-      break;
-    }
-    case SymbolKind::ContinuousAssign:
-    {
-      const auto &ca = s.as<ContinuousAssignSymbol>();
-      const auto &a = ca.getAssignment().as<AssignmentExpression>();
-      const auto [drive0, drive1] = ca.getDriveStrength();
-      if(ca.getDelay() || drive0 || drive1)
-        ctx.gap(
-          s.location, "delayed or strength-qualified continuous assignment");
-      auto lhs = exprs.expression(a.left(), true);
-      auto rhs = exprs.assignment_rhs(a, lhs.type());
-      verilog_module_itemt item{ID_continuous_assign};
-      item.operands().push_back(equal_exprt{std::move(lhs), std::move(rhs)});
-      item.add_source_location() = location(ctx.sources, s.location);
-      current.items.module_items().push_back(std::move(item));
-      break;
-    }
-    case SymbolKind::ProceduralBlock:
-      if(auto it = latches.find(&s.as<ProceduralBlockSymbol>());
-         it != latches.end())
-        rtl.latch(*it->first, it->second);
-      else
-        rtl.process(s.as<ProceduralBlockSymbol>());
-      break;
-    case SymbolKind::Instance:
-      instance_item(s.as<InstanceSymbol>(), groups);
-      break;
-    case SymbolKind::PrimitiveInstance:
-      primitive_item(s.as<PrimitiveInstanceSymbol>(), groups);
-      break;
-    case SymbolKind::EmptyMember:
-      current.items.module_items().emplace_back(ID_verilog_empty_item);
-      break;
-    default:
-      ctx.gap(s.location, "module member " + std::string(toString(s.kind)));
-    }
+      declare_member(s, *declarations);
+    else
+      module_item(s, scope, groups);
   }
   change_region(nullptr);
 }
