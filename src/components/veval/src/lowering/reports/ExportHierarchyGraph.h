@@ -52,12 +52,12 @@ struct DesignGraph {
     struct Hop {
         // The instance this hop arrives at.
         std::string edge;
-        // binding / symeval / abort-dropped.
+        // binding / combinational-definition / abort-dropped.
         std::string kind;
         // A binding hop can compose several hierarchy edges; span counts them.
         bool composite = false;
         std::size_t span = 0;
-        // Binding pairs or the referenced symeval record id.
+        // Binding pairs or the definition the hop used.
         std::string relation;
         // Existing hop explanation, empty for a binding hop.
         std::string detail;
