@@ -79,6 +79,8 @@ std::vector<symbol_exprt> Monitor::atomSymbols() const {
     collectAtomSymbols(init, state, result, seen);
     collectAtomSymbols(errorSignal, state, result, seen);
     collectAtomSymbols(livenessSignal, state, result, seen);
+    // A property such as x[3] == x[3] needs no signal, but its text names one.
+    if (result.empty()) collectAtomSymbols(sourceProperty, state, result, seen);
     std::sort(result.begin(), result.end(),
               [](const symbol_exprt& a, const symbol_exprt& b) {
                   return id2string(a.get_identifier()) <
@@ -349,9 +351,12 @@ std::string lostConstruct(const exprt& expr) {
         expr.id() == ID_sva_sync_accept_on || expr.id() == ID_sva_sync_reject_on)
         return "accept_on/reject_on is unsupported: the available lowering reads "
                "the abort condition at the attempt's first cycle only";
-    if (expr.id() == ID_verilog_past && expr.get_bool("#veval_dropped_sampling_arguments"))
+    if (expr.get_bool(sourceSamplingArguments))
         return "a gated or explicitly clocked sampled-value call is unsupported: "
                "its gate or clock is not modelled";
+    if (expr.id() == ID_nondet_symbol || expr.id() == ID_constraint_select_one)
+        return "the property reads a value that the design leaves open, such as an "
+               "uninitialized local of a function";
     for (const auto& operand : expr.operands())
         if (auto lost = lostConstruct(operand); !lost.empty()) return lost;
     return {};
@@ -373,6 +378,16 @@ MonitorSet monitors(const transition_systemt& transitionSystem,
         auto reject = [&](std::string reason) {
             result.unsupported.push_back({name, std::move(reason), isAssumption, isResetContract});
         };
+
+        // Its expression is only a placeholder.
+        if (property.is_unsupported()) {
+            reject(property.description);
+            continue;
+        }
+        if (property.original_expr.is_nil()) {
+            reject("the statement is in a branch that is never taken");
+            continue;
+        }
 
         if (!is_LTL(property.normalized_expr) &&
             !is_SVA(property.normalized_expr)) {

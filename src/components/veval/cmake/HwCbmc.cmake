@@ -2,6 +2,12 @@
 get_filename_component(hwcbmc_root "${CMAKE_CURRENT_SOURCE_DIR}/../hw-cbmc" ABSOLUTE)
 set(hwcbmc_src "${hwcbmc_root}/src")
 set(cbmc_src "${hwcbmc_root}/lib/cbmc/src")
+# Crisp's Slang front end, a C++20 library on the patched slang that
+# "make veval" prepares.
+get_filename_component(crisp_src "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(SLANG_SOURCE "${crisp_src}/../build/slang-patched" CACHE PATH "Patched checkout of slang v11.0")
+set(EBMC_SRC "${hwcbmc_src}" CACHE PATH "src directory of hw-cbmc")
+add_subdirectory("${crisp_src}/slang-to-ebmc" slang-to-ebmc EXCLUDE_FROM_ALL)
 find_package(BISON 3.0 REQUIRED)
 find_package(FLEX REQUIRED)
 
@@ -21,6 +27,9 @@ set(frontend_sources
     temporal-logic/sva_to_ltl.cpp
     temporal-logic/temporal_logic.cpp
     temporal-logic/trivial_sva.cpp
+    trans-word-level/instantiate_word_level.cpp
+    trans-word-level/property.cpp
+    trans-word-level/sequence.cpp
     trans-word-level/show_module_hierarchy.cpp
     verilog/aval_bval_encoding.cpp
     verilog/convert_literals.cpp
@@ -163,7 +172,6 @@ configure_file("${hwcbmc_src}/verilog/verilog_scope.cpp"
     "${CMAKE_CURRENT_BINARY_DIR}/verilog_scope.cpp" COPYONLY)
 add_library(hw_cbmc_frontend STATIC ${frontend_sources} ${cbmc_sources}
     "${CMAKE_CURRENT_BINARY_DIR}/verilog_scope.cpp"
-    "${VEVAL_SRC}/frontend/rtl/HwCbmcVerilogSynthesis.cpp"
     "${VEVAL_SRC}/util/process/RunFrontendCommand.cpp"
     "${VEVAL_SRC}/util/verilog/ProductExpression.cpp"
     ${BISON_VerilogParser_OUTPUTS} ${FLEX_VerilogScanner_OUTPUTS}

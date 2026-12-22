@@ -45,19 +45,6 @@ std::optional<StaticArrayElement> staticArrayElement(const exprt& expression) {
 }
 
 exprt prepareTypedPrint(exprt expression) {
-    if (expression.get_bool("#veval_sva_assignment_boundary")) {
-        expression.remove("#veval_sva_assignment_boundary");
-        const auto type = expression.type();
-        if (can_cast_type<bitvector_typet>(type)) {
-            // A removed automatic-function variable was self-determined.
-            // Seal its original width before an enclosing cast or arithmetic
-            // context can widen the operands of its defining expression.
-            auto value = prepareTypedPrint(std::move(expression));
-            value = verilog_explicit_size_cast_exprt{
-                from_integer(to_bitvector_type(type).get_width(), integer_typet{}), value, type};
-            return verilog_explicit_signing_cast_exprt{value, type};
-        }
-    }
     // Decode before cast rendering introduces printer-only explicit casts.
     const auto element = staticArrayElement(expression);
     // A select into an unpacked array declared descending or with an offset,
@@ -126,6 +113,17 @@ exprt prepareTypedPrint(exprt expression) {
         typet intermediate = sourceSigned
             ? static_cast<typet>(signedbv_typet{width})
             : static_cast<typet>(unsignedbv_typet{width});
+        // The operand of a cast is self-determined (1800-2017 11.6.1), but Yosys
+        // widens an operator there to the size of the cast and keeps, say, a
+        // carry. Seal the width of an operator before it is extended.
+        const auto id = operand.id();
+        if (width > sourceWidth && !sourceBoolean && !operand.operands().empty() &&
+            id != ID_concatenation && id != ID_extractbits && id != ID_index && id != ID_member &&
+            id != ID_function_call && id != ID_verilog_bit_select &&
+            id != ID_verilog_explicit_size_cast && id != ID_verilog_explicit_signing_cast)
+            operand = verilog_explicit_signing_cast_exprt{
+                verilog_explicit_size_cast_exprt{
+                    from_integer(sourceWidth, integer_typet{}), operand, operand.type()}, operand.type()};
         operand = verilog_explicit_size_cast_exprt{
             from_integer(width, integer_typet{}), operand, intermediate};
     }
@@ -218,15 +216,12 @@ std::optional<VerilogTypeDeclaration> VerilogTypePrinter::spelling(const typet& 
         const auto& [full, symbol] = *accessible.begin();
         result.scope = full.substr(0, full.find("::"));
         result.name = id2string(symbol->base_name);
+        // Slang adds no symbol for a package. The file stays empty then.
         const symbolt* declared = symbol;
-        if (result.scope != "$unit") {
-            const symbolt* package = nullptr;
-            if (ns.lookup(verilog_package_identifier(result.scope), package))
-                return {};
-            declared = package;
+        if (result.scope == "$unit" || !ns.lookup(verilog_package_identifier(result.scope), declared)) {
+            if (declared->location.get_file().empty()) return {};
+            result.declarationFile = id2string(declared->location.get_file());
         }
-        if (declared->location.get_file().empty()) return {};
-        result.declarationFile = id2string(declared->location.get_file());
         result.prefix = full + packed;
         return result;
     }
@@ -245,6 +240,17 @@ std::optional<VerilogTypeDeclaration> VerilogTypePrinter::spelling(const typet& 
             result.prefix += " " + dimension(vector.offset(), vector.get_width(), vector.increasing());
     }
     return result;
+}
+
+// EBMC inlines a function, so its updates also appear in the property itself.
+static void refuseAggregateUpdate(const exprt& expression) {
+    expression.visit_pre([](const exprt& part) {
+        if ((part.id() == ID_with &&
+             (part.type().id() == ID_array || part.type().id() == ID_struct ||
+              part.type().id() == ID_union)) || part.id() == ID_array_of)
+            throw FunctionPrintError(
+                "the pure function contains an aggregate update or fill without a printable expression");
+    });
 }
 
 FunctionPrint prepareFunctionPrint(exprt expression, const namespacet& ns) {
@@ -374,8 +380,13 @@ FunctionPrint prepareFunctionPrint(exprt expression, const namespacet& ns) {
         for (auto &[sample, parameter] : sampled) {
             // A sampled value depending on a local defined inside this
             // helper cannot be moved outside its lexical scope.
+            // It may define locals of its own.
+            std::set<irep_idt> own;
             sample.visit_pre([&](const exprt &v) {
-                if (v.id() == ID_symbol)
+                if (v.id() == ID_let) own.insert(to_let_expr(v).symbol().identifier());
+            });
+            sample.visit_pre([&](const exprt &v) {
+                if (v.id() == ID_symbol && !own.count(v.get(ID_identifier)))
                     for (const auto &binding : bindings)
                         if (v.get(ID_identifier) == binding.first.identifier())
                             throw FunctionPrintError("a sampled function argument depends on a function-local binding");
@@ -404,13 +415,7 @@ FunctionPrint prepareFunctionPrint(exprt expression, const namespacet& ns) {
         };
         auto print = [&](exprt n) {
             n = replace(std::move(n));
-            n.visit_pre([](const exprt& part) {
-                if ((part.id() == ID_with &&
-                     (part.type().id() == ID_array || part.type().id() == ID_struct ||
-                      part.type().id() == ID_union)) || part.id() == ID_array_of)
-                    throw FunctionPrintError(
-                        "the pure function contains an aggregate update or fill without a printable expression");
-            });
+            refuseAggregateUpdate(n);
             return veval::frontend::productExpression(prepareTypedPrint(std::move(n)), ns);
         };
         for (const auto &[s, value] : bindings)
@@ -420,6 +425,7 @@ FunctionPrint prepareFunctionPrint(exprt expression, const namespacet& ns) {
                     print(body), std::move(args));
     };
     out.expression = convert(std::move(expression));
+    refuseAggregateUpdate(out.expression);
     return out;
 }
 } // namespace frontend

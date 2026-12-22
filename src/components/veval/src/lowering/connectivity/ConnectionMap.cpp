@@ -291,11 +291,11 @@ std::vector<InstanceEdge> connectionMap(
         edge.instance = frontend::displayName(id2string(identifier));
         edge.module = frontend::displayName(id2string(moduleName));
         // Strip the complete base_name, including escaped dots. Generate
-        // scopes are not module instances.
-        const auto suffix = "." + id2string(symbol.base_name);
-        if (edge.instance.size() > suffix.size() &&
-            edge.instance.compare(edge.instance.size() - suffix.size(), suffix.size(), suffix) == 0)
-            enclosingScopes.emplace(edge.instance, edge.instance.substr(0, edge.instance.size() - suffix.size()));
+        // scopes are not module instances. Slang keeps the escape in the path.
+        for (const auto& suffix : {"." + id2string(symbol.base_name), ".\\" + id2string(symbol.base_name) + " "})
+            if (edge.instance.size() > suffix.size() &&
+                edge.instance.compare(edge.instance.size() - suffix.size(), suffix.size(), suffix) == 0)
+                enclosingScopes.emplace(edge.instance, edge.instance.substr(0, edge.instance.size() - suffix.size()));
         if (moduleSymbol != nullptr && moduleSymbol->type.id() == ID_module)
             for (const auto& port : to_module_type(moduleSymbol->type).ports()) {
                 const auto name = frontend::displayName(id2string(port.identifier()));

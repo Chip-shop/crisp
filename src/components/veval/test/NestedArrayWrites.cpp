@@ -32,8 +32,9 @@ std::optional<int> wordValue(const exprt& word) {
     const auto& bit = to_with_expr(word);
     const auto old = numeric_cast<int>(bit.old());
     const auto index = numeric_cast<unsigned>(bit.where());
-    if (!old || !index || *index >= 4 || bit.new_value().type().id() != ID_bool ||
+    if (!old || !index || bit.new_value().type().id() != ID_bool ||
         !bit.new_value().is_constant()) return {};
+    if (*index >= 4) return old; // The solver updates no bit there.
     const int mask = 1 << *index;
     return bit.new_value().is_true() ? (*old | mask) : (*old & ~mask);
 }
@@ -50,10 +51,12 @@ exprt evaluate(exprt value, const Bindings& bindings, const namespacet& ns) {
     throw std::runtime_error("cyclic assignment");
 }
 
-void check(const std::string& top, const std::string& file) {
+void check(const std::string& top, const std::string& file, const std::string& frontend) {
     veval::frontend::ElaborateOptions options;
     options.top = top;
     options.files = {file};
+    options.frontend = frontend;
+    if (top == "out_of_bounds_bit") options.defines = {"OUT_OF_BOUNDS"};
     const auto design = veval::frontend::ElaboratedDesign::elaborate(options);
     const auto& system = design.transitionSystem();
     const namespacet ns(system.symbol_table);
@@ -107,8 +110,8 @@ void check(const std::string& top, const std::string& file) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) return 2;
-    try { check(argv[1], argv[2]); }
+    if (argc != 4) return 2;
+    try { check(argv[1], argv[2], argv[3]); }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
     return 0;
 }

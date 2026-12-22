@@ -1,10 +1,12 @@
 #include "ElaboratedDesign.h"
-#include "HwCbmcVerilogSynthesis.h"
+#include "PortEquations.h"
+#include "frontend/sva/SourceProperties.h"
 #include "util/MeasureGeneration.h"
 #include "util/verilog/ExpressionPrinter.h"
 
 #include <util/cmdline.h>
 #include <util/config.h>
+#include <util/invariant.h>
 #include <util/message.h>
 #include <util/ui_message.h>
 
@@ -13,12 +15,14 @@
 #include <langapi/mode.h>
 #include <verilog/verilog_language.h>
 #include <verilog/verilog_ebmc_language.h>
-#include <verilog/top_level_modules.h>
-#include <verilog/verilog_bind.h>
-#include <verilog/verilog_typecheck_base.h>
 #include <verilog/verilog_expr.h>
+#include <verilog/verilog_frontend_attrs.h>
 
+#include <slang-to-ebmc/slang_frontend.h>
+
+#include <algorithm>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -41,91 +45,72 @@ void releaseIrep(irept& root, std::vector<irept>& pending) {
         for (auto& entry : node.get_named_sub()) pending.push_back(std::move(entry.second));
     }
 }
-// The shared frontend owns parsing, binding and type checking. Veval consumes
-// its typed modules with the symbolic evaluator used by property transport.
+// 1800-2017 6.20.1: a body localparam, or a body parameter of a module with a
+// nonempty parameter port list, cannot be overridden. Mark them file-local, as
+// enum names are, so that local specs do not pass them in #(...).
+// Known limit (the AST hides both): port-list localparams, body parameters under #().
+void markLocalParameters(const symbol_tablet& source, symbol_tablet& symbols) {
+    // Slang records its own answer in the items of each elaborated module; the
+    // native front end keeps the module as it was parsed.
+    std::map<irep_idt, std::set<irep_idt>> parsed;
+    const auto collect = [](const exprt::operandst& items, bool portList, std::set<irep_idt>& names) {
+        for (const auto& item : items)
+            if (item.id() == ID_local_parameter_decl || (portList && item.id() == ID_parameter_decl))
+                for (const auto& declarator : item.operands()) names.insert(declarator.get(ID_base_name));
+    };
+    for (const auto& [name, symbol] : source.symbols) {
+        if (symbol.type.id() != ID_module_source) continue;
+        const auto& module = to_verilog_module_source(symbol.type.find(ID_module_source));
+        collect(reinterpret_cast<const exprt::operandst&>(module.module_items()),
+                !module.parameter_port_decls().empty(), parsed[symbol.base_name]);
+    }
+    for (const auto& [name, symbol] : source.symbols) {
+        if (symbol.type.id() != ID_verilog_module_instance) continue;
+        const auto* module = source.lookup(symbol.value.get(ID_module));
+        if (module == nullptr) continue;
+        auto names = parsed[module->base_name];
+        if (names.empty()) collect(module->value.operands(), false, names);
+        const auto prefix = "Verilog::$root." + displayName(id2string(name)) + '.';
+        for (const auto& parameter : names)
+            if (auto* found = symbols.get_writeable(prefix + id2string(parameter)); found && found->is_macro)
+                found->is_file_local = true;
+    }
+}
+
+// EBMC's own path from the sources to the transition relation, with the native
+// front end or Slang, so that veval reads the design that the solver checks.
 class DesignLanguage final : public verilog_ebmc_languaget {
 public:
     using verilog_ebmc_languaget::verilog_ebmc_languaget;
 
     std::optional<transition_systemt> transition_system() override {
-        auto trees = parse();
-        auto symbols = elaborate_compilation_units(trees);
-        const auto tops = top_level_modules(trees, cmdline);
-        if (tops.size() != 1)
-            throw std::runtime_error("elaborate: expected one top module, found " +
-                                     std::to_string(tops.size()));
-        const auto top = verilog_module_symbol(tops.front());
-        const auto root = verilog_module_symbol(verilog_root_module_name());
-        const auto rootStandard = trees.front().standard;
-        auto topStandard = rootStandard;
-        for (const auto& tree : trees) {
-            std::set<std::string> modules;
-            tree.modules_provided(modules);
-            if (modules.count(id2string(top))) {
-                topStandard = tree.standard;
-                break;
-            }
-        }
-        profile::timed("frontend.typecheck", [&] {
-            elaborate_module_hierarchy(trees, tops, symbols);
-            check_bind_directives(symbols);
-        });
-
-        // Parameterized instances and binds are now elaborated. The evaluator
-        // needs their typed values, while parser source templates can go.
-        trees.clear();
-        std::vector<irep_idt> sources;
-        for (const auto& entry : symbols.symbols)
-            if (entry.second.type.id() == ID_module_source)
-                sources.push_back(entry.first);
-        // 1800-2017 6.20.1: a body localparam, or a body parameter of a module
-        // with a nonempty parameter port list, cannot be overridden. Only the
-        // sources say which ones; mark them file-local, as enum names are, so
-        // that local specs do not pass them in #(...).
-        // Known limit (the AST hides both): port-list localparams, body parameters under #().
-        std::map<irep_idt, std::vector<irep_idt>> localParameters;
-        for (const auto& source : sources) {
-            const auto& symbol = symbols.lookup_ref(source);
-            const auto& module = to_verilog_module_source(symbol.type.find(ID_module_source));
-            auto& names = localParameters[symbol.base_name];
-            const bool portList = !module.parameter_port_decls().empty();
-            for (const auto& item : module.module_items()) {
-                if (item.id() == ID_local_parameter_decl)
-                    for (const auto& declarator : to_verilog_local_parameter_decl(item).declarators())
-                        names.push_back(declarator.base_name());
-                else if (portList && item.id() == ID_parameter_decl)
-                    for (const auto& declarator : to_verilog_parameter_decl(item).declarators())
-                        names.push_back(declarator.base_name());
-            }
-        }
-        std::vector<irep_idt> local;
-        for (const auto& entry : symbols.symbols) {
-            if (entry.second.type.id() != ID_verilog_module_instance) continue;
-            const auto* copy = symbols.lookup(entry.second.value.get(ID_module));
-            if (copy == nullptr) continue;
-            const auto names = localParameters.find(copy->base_name);
-            if (names == localParameters.end()) continue;
-            const auto prefix = "Verilog::$root." + displayName(id2string(entry.first)) + '.';
-            for (const auto& name : names->second) local.push_back(prefix + id2string(name));
-        }
-        for (const auto& name : local)
-            if (auto* parameter = symbols.get_writeable(name); parameter && parameter->is_macro)
-                parameter->is_file_local = true;
-        for (const auto& source : sources) symbols.remove(source);
-
-        profile::Phase synthesis("frontend.synthesis");
-        const bool ignoreInitial = cmdline.isset("ignore-initial");
-        const bool initialZero = cmdline.isset("initial-zero");
-        verilog_synthesis(symbols, top, topStandard, ignoreInitial, initialZero, message_handler);
-        create_root_module(tops, symbols);
-        transition_systemt result;
-        result.symbol_table = std::move(symbols);
-        result.main_symbol = result.symbol_table.lookup(root);
-        result.trans_expr = verilog_synthesis(result.symbol_table, root, rootStandard,
-                                              ignoreInitial, initialZero, message_handler);
-        return result;
+        std::optional<verilog_elaborationt> source;
+        elaboration = &source;
+        profile::Phase phase("frontend.elaborate");
+        auto system = verilog_ebmc_languaget::transition_system();
+        elaboration = nullptr;
+        if (!system) return system;
+        if (!source) throw std::runtime_error("elaborate: expected one top module");
+        auto& symbols = system->symbol_table;
+        // EBMC lowers the types of the symbols for its solvers. Products
+        // declare ports and values with the types of the source.
+        for (const auto& [name, symbol] : source->symbol_table.symbols)
+            if (auto* lowered = symbols.get_writeable(name); lowered && !lowered->is_property)
+                lowered->type = symbol.type;
+        restorePortEquations(*system);
+        markLocalParameters(source->symbol_table, symbols);
+        sva::readSourceProperties(source->symbol_table, *system);
+        return system;
     }
 };
+
+// Slang models several clocks or edges in event slots. Lowering reads cycles.
+std::optional<verilog_elaborationt> elaborateInCycles(const cmdlinet& cmdline, message_handlert& handler) {
+    auto result = slang_elaborate(cmdline, handler);
+    if (result && result->semantics.multi_clock)
+        throw std::runtime_error("slang frontend: the design has several clocks or clock edges");
+    return result;
+}
 } // namespace
 
 // The frontend reads its options straight off a cmdlinet rather than from a
@@ -179,7 +164,37 @@ static void registerLanguages() {
     done = true;
 }
 
+// Lowering needs the wiring and the properties. The products go through the
+// solver's own front end, and SamplingCheck refuses a property on a clock that
+// no flop uses. So where Slang refuses the design, one of its clocks or a
+// property in place, use the native reading of the design, if there is one.
 ElaboratedDesign ElaboratedDesign::elaborate(const ElaborateOptions& options) {
+    if (options.frontend == "native") return read(options);
+    std::optional<ElaboratedDesign> design;
+    std::string refusal;
+    try {
+        design = read(options);
+        const auto& symbols = design->transitionSystem().symbol_table.symbols;
+        if (std::none_of(symbols.begin(), symbols.end(), [](const auto& entry) {
+                return entry.second.is_property && !unsupported_property(entry.second.type).empty();
+            })) return std::move(*design);
+    } catch (const std::runtime_error& error) {
+        refusal = error.what();
+    }
+    auto native = options;
+    native.frontend = "native";
+    native.verbosity = 0;
+    const cbmc_invariants_should_throwt throwing;
+    try {
+        return read(native);
+    } catch (const std::runtime_error&) {
+    } catch (const invariant_failedt&) {
+    }
+    if (!design) throw std::runtime_error(refusal);
+    return std::move(*design);
+}
+
+ElaboratedDesign ElaboratedDesign::read(const ElaborateOptions& options) {
     registerLanguages();
 
     if (options.top.empty())
@@ -193,6 +208,9 @@ ElaboratedDesign ElaboratedDesign::elaborate(const ElaborateOptions& options) {
     impl->argvStrings.push_back("veval");
     if (options.systemVerilog) impl->argvStrings.push_back("--systemverilog");
     if (options.allowConstantOobRead) impl->argvStrings.push_back("--allow-constant-oob-read");
+    if (options.frontend != "native")
+        impl->argvStrings.insert(impl->argvStrings.end(),
+                                 {"--frontend", options.frontend, "--slang-clock-mode", "auto"});
     impl->argvStrings.push_back("--top");
     impl->argvStrings.push_back(options.top);
     for (const auto& path : options.includePaths) {
@@ -210,7 +228,7 @@ ElaboratedDesign ElaboratedDesign::elaborate(const ElaborateOptions& options) {
 
     const char* spec =
         "(top):(module):I:D:(systemverilog)(reset):(ignore-initial)"
-        "(initial-zero)(allow-constant-oob-read)";
+        "(initial-zero)(allow-constant-oob-read)(frontend):(slang-clock-mode):";
     if (impl->cmdline.parse(static_cast<int>(impl->argv.size()),
                             impl->argv.data(), spec))
         throw std::runtime_error("elaborate: could not set up the frontend");
@@ -226,6 +244,7 @@ ElaboratedDesign ElaboratedDesign::elaborate(const ElaborateOptions& options) {
     // Translate them all so callers see one exception type.
     try {
         DesignLanguage languages(impl->cmdline, *impl->messageHandler);
+        if (options.frontend != "native") languages.typed_frontend = elaborateInCycles;
         impl->transitionSystem = languages.transition_system();
     } catch (const ebmc_errort& error) {
         std::ostringstream what;

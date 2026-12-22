@@ -16,14 +16,16 @@ target_link_libraries(hw_cbmc_frontend PUBLIC Threads::Threads)
 # --- one library per role ---------------------------------------------------
 add_library(veval_frontend STATIC
     ${VEVAL_SRC}/frontend/rtl/ElaboratedDesign.cpp
+    ${VEVAL_SRC}/frontend/rtl/PortEquations.cpp
     ${VEVAL_SRC}/util/verilog/ExpressionPrinter.cpp
     ${VEVAL_SRC}/frontend/input/ReplaceDontCareConstants.cpp
     ${VEVAL_SRC}/frontend/sva/ClockSampling.cpp
     ${VEVAL_SRC}/frontend/sva/LocalVariableMonitor.cpp
     ${VEVAL_SRC}/frontend/sva/PropertyMonitor.cpp
-    ${VEVAL_SRC}/frontend/sva/SafetyMonitor.cpp)
-target_link_libraries(veval_frontend PUBLIC hw_cbmc_frontend)
-target_include_directories(veval_frontend PUBLIC ${VEVAL_SRC})
+    ${VEVAL_SRC}/frontend/sva/SafetyMonitor.cpp
+    ${VEVAL_SRC}/frontend/sva/SourceProperties.cpp)
+target_link_libraries(veval_frontend PUBLIC slang-ebmc hw_cbmc_frontend)
+target_include_directories(veval_frontend PUBLIC ${VEVAL_SRC} PRIVATE "${crisp_src}")
 
 include(CTest)
 if(BUILD_TESTING)
@@ -31,16 +33,20 @@ if(BUILD_TESTING)
     target_link_libraries(veval_nested_array_writes_test PRIVATE veval_frontend)
     foreach(top IN ITEMS dynamic_word_bit dynamic_row_column fixed_column
                          combinational_bit out_of_bounds_bit dynamic_vector_bit)
+        set(frontend slang)
+        if(top STREQUAL "out_of_bounds_bit")
+            set(frontend native)
+        endif()
         add_test(NAME veval.array_write.${top} COMMAND veval_nested_array_writes_test
-            "${top}" "${CMAKE_CURRENT_SOURCE_DIR}/test/nested_array_writes.sv")
+            "${top}" "${CMAKE_CURRENT_SOURCE_DIR}/test/nested_array_writes.sv" ${frontend})
     endforeach()
     add_executable(veval_mixed_array_drivers_test test/MixedArrayDrivers.cpp)
     target_link_libraries(veval_mixed_array_drivers_test PRIVATE veval_frontend)
-    foreach(top IN ITEMS mixed mixed_comb static_outer_prefix)
+    foreach(top IN ITEMS mixed mixed_comb)
         add_test(NAME veval.array_drivers.${top} COMMAND veval_mixed_array_drivers_test
-            "${top}" "${CMAKE_CURRENT_SOURCE_DIR}/test/mixed_array_drivers.sv")
+            "${top}" "${CMAKE_CURRENT_SOURCE_DIR}/test/mixed_array_drivers.sv" slang)
     endforeach()
-    foreach(top IN ITEMS overlap dynamic_overlap)
+    foreach(top IN ITEMS overlap dynamic_overlap static_outer_prefix)
         add_test(NAME veval.array_drivers.${top}
             COMMAND "${CMAKE_COMMAND}" "-DVEVAL=$<TARGET_FILE:veval>"
                 "-DTOP=${top}" "-DDESIGN=${CMAKE_CURRENT_SOURCE_DIR}/test/mixed_array_drivers.sv"

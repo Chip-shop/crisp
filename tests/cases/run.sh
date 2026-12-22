@@ -1134,9 +1134,9 @@ done
 run 3 veval drivers
 has "drivers_top.u_child.p_child  unknown"
 has "drivers_top.u_child: no local conclusion (EBMC failed: "
-has "error: cannot have multiple continuous assignments to variable 'v'"
+has "error: cannot mix continuous and procedural assignments to variable 'v'"
 has 'crisp: EBMC failed for drivers_top.u_child:' err
-[[ $(grep -c 'cannot have multiple continuous assignments' err) == 1 ]]
+[[ $(grep -c 'cannot mix continuous and procedural assignments' err) == 1 ]]
 # Without ltl2tgba on PATH, a veval task stops before any check.
 mkdir -p no-spot
 status=0

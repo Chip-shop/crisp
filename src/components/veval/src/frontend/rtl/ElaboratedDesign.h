@@ -1,8 +1,9 @@
-// Own the design produced by hw-cbmc elaboration: resolved symbols, typed
+// Own the design produced by EBMC's elaboration: resolved symbols, typed
 // port bindings and transition expressions after parameter/generate expansion.
-// The Verilog frontend performs parsing, type checking and synthesis;
-// this class does not invoke an EBMC model checker. Frontend failures are
-// reported as exceptions rather than replaced with an abstract design.
+// Crisp's Slang front end or EBMC's native one parses and checks the types, and
+// EBMC builds the transition relation, exactly as for the solver; this class
+// does not invoke an EBMC model checker. Frontend failures are reported as
+// exceptions rather than replaced with an abstract design.
 
 #ifndef VEVAL_FRONTEND_ELABORATEDDESIGN_H
 #define VEVAL_FRONTEND_ELABORATEDDESIGN_H
@@ -30,6 +31,9 @@ struct ElaborateOptions {
     std::vector<std::string> includePaths;
     std::vector<std::string> defines;
     bool systemVerilog = true;
+    // As EBMC's --frontend: "native", "slang" or "slang-strict". Where Slang
+    // refuses the design or a property, the native front end reads the design.
+    std::string frontend = "slang";
     // Read the out-of-range bits of a compile-time constant select as x
     // (EBMC --allow-constant-oob-read) instead of rejecting the design.
     bool allowConstantOobRead = false;
@@ -72,6 +76,7 @@ private:
     std::unique_ptr<Impl> impl;
 
     explicit ElaboratedDesign(std::unique_ptr<Impl>);
+    static ElaboratedDesign read(const ElaborateOptions& options);
 };
 
 // Strips the language prefix and the implicit `$root` scope from every name

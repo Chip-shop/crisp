@@ -31,8 +31,8 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
 |---|---|
 | `main.cpp` | Dispatches the commands. |
 | `frontend/input/` | Splits the specification wrapper from the design; `freex` makes X literals free inputs. |
-| `frontend/rtl/` | Elaborates the design. The evaluator is imported, see its [origin](frontend/rtl/HwCbmcProvenance.md) and [license](frontend/rtl/LICENSE.hw-cbmc). |
-| `frontend/sva/` | Clock events, property-local variables, monitors, and determinized safety monitors. `CompileSvaMonitor.cpp` is the program that prints a monitor as Verilog for SBY. |
+| `frontend/rtl/` | Elaborates the design with EBMC and `src/slang-to-ebmc`, see [Reading a design](#reading-a-design). `PortEquations.*` restores the whole-port equations that EBMC splits up. |
+| `frontend/sva/` | `SourceProperties.*` turns the properties back from EBMC's form into the source's. Clock events, property-local variables, monitors, and determinized safety monitors. `CompileSvaMonitor.cpp` is the program that prints a monitor as Verilog for SBY. |
 | `lowering/LowerDesign.*` | The steps from an elaborated design to its landings, shared by Crisp and the command. |
 | `lowering/RunLowering.cpp`, `LoweringStore.*` | The `transport` command, and saved bundles for `lower` and `check`. |
 | `lowering/connectivity/` | Port connections; signal reachability for the `reach` command. |
@@ -47,6 +47,22 @@ sources -> frontend/rtl      ElaboratedDesign: symbols, instances, transition re
 | `util/process/` | Child processes, process groups, limits and cancellation. |
 | `util/sby/`, `util/yosys/` | SBY harnesses, runs and traces; the Yosys passes they load. |
 | `util/task/`, `util/files/`, `util/verilog/` | Task state and metadata; atomic files and digests; Verilog printing. |
+
+## Reading a design
+
+`ElaboratedDesign::elaborate()` uses EBMC's own symbol table and transition
+relation. `--frontend` (Crisp: `frontend`) selects `slang`, `slang-strict` or
+`native`.
+
+With Slang, veval reads the design natively instead if Slang refuses it, finds
+several clocks, or leaves a property unsupported. Only the instances, the port
+bindings and the property texts come from that reading. Crisp still checks
+every product with the task's own front end, so a design that Slang refuses
+gets no verdict from it.
+
+A value that Slang leaves open (an X in the source) is free. `$past`, `/` and
+`%` are printed without their free case, because the reader of the product adds
+it again. A property with any other free value gets no landing.
 
 ## Rules to keep
 
