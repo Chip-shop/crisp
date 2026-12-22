@@ -43,6 +43,10 @@ void word_checks(const cmdlinet& cmd, const transition_systemt& system, ebmc_pro
             p.failure("property not supported by BMC engine");
             return;
         }
+        if (!bmc_exact_aborts(p.normalized_expr)) {
+            p.unsupported("abort operand completion is not supported");
+            return;
+        }
         const auto obligations = property(p.normalized_expr, !p.is_exists_path(), messages, frames);
         if (uses_lasso_symbol(obligations)) {
             if (probe) {

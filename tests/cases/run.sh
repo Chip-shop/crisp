@@ -792,6 +792,11 @@ for veval in off on bit; do
     grep -Eq '^  guarded_top\.child\.unbounded_delay  unknown .*UNSUPPORTED' out || { cat out >&2; echo "missing: unbounded_delay unsupported" >&2; exit 1; }
 done
 
+# One assertion that BMC cannot decide does not take the verdicts of the others.
+run 2 abort
+has 'abort_top.p_zero  passed'
+grep -Eq '^  abort_top\.p_live  unknown .*UNSUPPORTED: abort operand completion is not supported' out
+
 # Inject an error or a timeout after the primary assertion has passed.
 mkdir -p vacuity-solver
 export REAL_YICES=$(command -v yices-smt2) VACUITY_MARKER="$work/vacuity-called"

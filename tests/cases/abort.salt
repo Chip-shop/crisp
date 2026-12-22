@@ -1,0 +1,6 @@
+[files]
+abort.sv
+
+[options]
+mode bmc
+depth 5
