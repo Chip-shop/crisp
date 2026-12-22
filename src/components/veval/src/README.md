@@ -61,8 +61,9 @@ it again. A property with any other free value gets no landing.
   whole product with it.
 - An assumption that is missing at a checked instance is reported with the
   verdict. Leaving it out is sound, but a counterexample may then be false.
-- A reset contract holds in the initial state only. It never becomes an
-  always-assumption.
+- A reset contract is an assumption whose label starts with `reset_contract`. It
+  holds in the initial state only: later the reset is free, unless the task has
+  `[design] reset`. It never becomes an always-assumption.
 - An abort guard may be dropped only from an assertion. The copy is stronger,
   so its counterexample needs a check at an ancestor.
 - An instance has no local check if the design drives one of its signals from

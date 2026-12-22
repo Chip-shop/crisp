@@ -246,8 +246,7 @@ private:
         exprt sentence;
         bool abortDropped = false;
         std::vector<symbol_exprt> signals = sva::signals(sentence);
-        std::optional<exprt> body = property.isAssumption || property.isResetContract
-                                        ? std::nullopt : sva::withoutAbort(sentence);
+        std::optional<exprt> body = property.isAssumption ? std::nullopt : sva::withoutAbort(sentence);
         std::vector<symbol_exprt> bodySignals = body ? sva::signals(*body) : std::vector<symbol_exprt>{};
     };
     struct Carried {
@@ -502,7 +501,7 @@ std::vector<PropertyLanding> lowerProperties(const sva::PropertySet& set, const 
     std::vector<PropertyLanding> result;
     for (const auto& property : set.properties) {
         auto landings = search.lower(property);
-        if (!property.isAssumption && !property.isResetContract) landings = singlePath(std::move(landings));
+        if (!property.isAssumption) landings = singlePath(std::move(landings));
         std::move(landings.begin(), landings.end(), std::back_inserter(result));
     }
     std::stable_sort(result.begin(), result.end(), [](const PropertyLanding& a, const PropertyLanding& b) {

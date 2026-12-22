@@ -1113,6 +1113,14 @@ has "$reason"
 journal=$(progress_file)
 [[ $(wc -l < "$journal") == 2 ]]
 grep -Fxq $'final\treset_top.u_child.p_small\t\tunknown\t'"$reason"$'\tunchecked' "$journal"
+# The local check once took reset to stay low after the initial state, and proved p_never.
+run 1 veval reset_again_off
+has 'again_top.p_never  refuted'
+run 3 veval reset_again
+has 'local counterexample in again_top.u_child'
+run 3 veval reset_label
+has 'label_reset_top.reset_contract_q  unknown'
+has 'label_reset_top.p_known  proved'
 run 3 veval no_reset
 has 'local counterexample in reset_top.u_child'
 run 0 veval aliases
