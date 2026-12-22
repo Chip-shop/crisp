@@ -455,133 +455,558 @@ static bool open_assertion(const Statement &s)
          s.as_if<ConcurrentAssertionStatement>();
 }
 
+// A block that Slang adds around a statement without a written begin/end
+verilog_statementt statement_lowerert::synthetic_block(
+  const BlockStatement &b,
+  bool interface_scope)
+{
+  const auto at = b.sourceRange.start();
+  // A label on a check creates a synthetic block in slang. A real
+  // begin/end enclosing just one check still introduces a scope.
+  if(
+    b.blockSymbol && (b.body.as_if<ImmediateAssertionStatement>() ||
+                      b.body.as_if<ConcurrentAssertionStatement>()))
+    return sva.assertion(
+      b.body,
+      std::string(b.blockSymbol->name),
+      procedure.assertion_site(interface_scope));
+  // Slang binds a for declaration as a synthetic block containing
+  // variable initializers followed by the loop. Native owns them in op0.
+  if(b.syntax && b.syntax->kind == syntax::SyntaxKind::ForLoopStatement)
+  {
+    if(const auto *list = b.body.as_if<StatementList>();
+       list && !list->list.empty())
+    {
+      const auto *loop = list->list.back()->as_if<ForLoopStatement>();
+      if(loop && list->list.size() == loop->loopVars.size() + 1)
+      {
+        for(std::size_t i = 0; i < loop->loopVars.size(); ++i)
+        {
+          const auto *decl = list->list[i]->as_if<VariableDeclStatement>();
+          if(!decl || &decl->symbol != loop->loopVars[i])
+            ctx.gap(at, "for initialization");
+        }
+        return for_loop(*loop);
+      }
+    }
+  }
+  if(
+    b.syntax && b.syntax->kind == syntax::SyntaxKind::ForeachLoopStatement &&
+    b.blockSymbol && b.blockSymbol->name.empty() &&
+    b.body.as_if<ForeachLoopStatement>())
+    return counted_loop(b.body);
+  if(b.blockSymbol)
+  {
+    // Slang wraps a labeled if in a synthetic block. Native keeps
+    // the label but introduces no scope for the enclosed checks.
+    const auto *label =
+      b.syntax ? b.syntax->as_if<syntax::StatementSyntax>() : nullptr;
+    if(
+      !label || !label->label || b.blockSymbol->name.empty() ||
+      !b.body.as_if<ConditionalStatement>())
+      ctx.gap(at, "implicit named block");
+    for(const auto &member : b.blockSymbol->members())
+      if(member.kind != SymbolKind::StatementBlock)
+        ctx.gap(at, "implicit named block");
+    verilog_label_statementt wrapper;
+    wrapper.set(ID_base_name, std::string(b.blockSymbol->name));
+    wrapper.statement() = statement(b.body);
+    wrapper.add_source_location() = location(ctx.sources, at);
+    return wrapper;
+  }
+  return statement(b.body, interface_scope);
+}
+
+verilog_statementt statement_lowerert::sequential_block(
+  const BlockStatement &b,
+  bool interface_scope)
+{
+  const auto at = b.sourceRange.start();
+  if(b.blockKind != StatementBlockKind::Sequential)
+    ctx.gap(at, "parallel block");
+  const auto *syntax =
+    b.syntax ? b.syntax->as_if<syntax::BlockStatementSyntax>() : nullptr;
+  if(!syntax)
+    return synthetic_block(b, interface_scope);
+  verilog_statementt result{ID_block};
+  if(syntax->blockName)
+  {
+    result.set(ID_base_name, std::string(syntax->blockName->name.valueText()));
+    // Native interface_statement visits event guards and sequential
+    // blocks. An if, case or loop still scopes names but stops this walk.
+    if(interface_scope)
+      ctx.add(current.named_symbol(
+        ctx, result.get(ID_base_name), typet{ID_named_block}, at));
+  }
+  else if(const auto id = ctx.design.block_ids.find(syntax);
+          id != ctx.design.block_ids.end())
+    result.set(ID_block_id, id->second);
+  else
+    ctx.gap(at, "unindexed sequential block");
+
+  auto &names = current.names;
+  const auto prefix = names.prefix.size();
+  const auto lexical = names.lexical_prefix.size();
+  auto name = result.get(syntax->blockName ? ID_base_name : ID_block_id);
+  names.prefix += id2string(name) + ".";
+  names.lexical_prefix += id2string(name) + ".";
+  // Slang binds both "begin : name" and "name: begin" to block symbols.
+  const bool named = b.blockSymbol && !b.blockSymbol->name.empty();
+  if(named)
+    procedure.named_blocks[b.blockSymbol].name = names.prefix;
+  if(const auto *list = b.body.as_if<StatementList>())
+  {
+    for(const auto *stmt : list->list)
+      result.operands().push_back(statement(*stmt, interface_scope));
+  }
+  else if(!syntax->items.empty())
+    result.operands().push_back(statement(b.body, interface_scope));
+
+  names.prefix.resize(prefix);
+  names.lexical_prefix.resize(lexical);
+  result.add_source_location() = location(ctx.sources, at);
+  if(named)
+  {
+    auto block = procedure.named_blocks.extract(b.blockSymbol);
+    if(block.mapped().disabled)
+    {
+      // A targeted block is a single pass with its own exit. Ordinary
+      // break and continue still target the enclosing source loop.
+      procedure.unwritten_locals.merge(block.mapped().unwritten);
+      verilog_fort wrapper;
+      wrapper.set(ID_named_block, block.mapped().name);
+      wrapper.set(ID_dowhile, true);
+      wrapper.condition() = false_exprt{};
+      wrapper.inc_statement().id(ID_skip);
+      wrapper.body() = std::move(result);
+      wrapper.add_source_location() = location(ctx.sources, at);
+      return wrapper;
+    }
+  }
+  return result;
+}
+
+// An if or case statement, with the assertions of its unique, unique0 or
+// priority qualifier.
+struct statement_lowerert::branchingt
+{
+  statement_lowerert &rtl;
+  const Statement &s;
+
+  lowering_contextt &ctx = rtl.ctx;
+  procedure_statet &procedure = rtl.procedure;
+  const expr_lowerert &exprs = rtl.exprs;
+  const SourceLocation at = s.sourceRange.start();
+  verilog_statementt result{};
+  // Capture each nontrivial predicate once for both the assertion and
+  // the first-match statement. A default arm satisfies coverage only.
+  verilog_statementt prefix{ID_block};
+
+  using Q = UniquePriorityCheck;
+  bool checking(Q check) const
+  {
+    return check != Q::None && ctx.design.check_qualifiers;
+  }
+  verilog_declt capture(exprt &value, SourceLocation where);
+  void capture_once(exprt &value);
+  verilog_statementt matched_body(const Statement &arm, std::size_t start);
+  bool predicates(exprt::operandst &matches);
+  void qualifier(Q check, const char *kind);
+  exprt case_label(
+    const CaseStatement &,
+    const Expression &label,
+    const exprt &selector,
+    bool predicate,
+    bool &vector_label) const;
+  verilog_statementt finish();
+  verilog_statementt lower(const ConditionalStatement &);
+  verilog_statementt lower(const PatternCaseStatement &);
+  verilog_statementt lower(const CaseStatement &);
+};
+
+// Evaluate once on each entry, before RTL substitutes the uses.
+verilog_declt
+statement_lowerert::branchingt::capture(exprt &value, SourceLocation where)
+{
+  auto temp = rtl.current.named_symbol(
+    ctx,
+    "$match" + std::to_string(ctx.symbols.symbols.size()),
+    value.type(),
+    where);
+  temp.is_lvalue = true;
+  verilog_declt decl;
+  decl.set_class(ID_reg);
+  decl.add(ID_verilog_lifetime).id(ID_automatic);
+  verilog_declaratort d;
+  d.id(ID_declarator);
+  d.identifier(temp.name);
+  d.set(ID_base_name, temp.base_name);
+  d.type() = temp.type;
+  d.value() = std::move(value);
+  decl.declarators().push_back(std::move(d));
+  value = temp.symbol_expr();
+  ctx.add(std::move(temp));
+  return decl;
+}
+
+void statement_lowerert::branchingt::capture_once(exprt &value)
+{
+  if(value.id() != ID_symbol && !value.is_constant())
+    prefix.operands().push_back(capture(value, at));
+}
+
+// A pattern variable captures the value at the match. Materialize it
+// before any blocking assignment in the arm can change the selector.
+verilog_statementt statement_lowerert::branchingt::matched_body(
+  const Statement &arm,
+  std::size_t start)
+{
+  if(!arm.as_if<BlockStatement>() || !arm.as<BlockStatement>().blockSymbol)
+    return rtl.statement(arm);
+  const auto &block = arm.as<BlockStatement>();
+  const auto *syntax = block.blockSymbol->getSyntax();
+  const auto &body =
+    syntax && syntax->kind == syntax::SyntaxKind::SequentialBlockStatement
+      ? arm
+      : block.body;
+  verilog_statementt result{ID_block};
+  for(auto i = start; i < exprs.bindings.size(); ++i)
+  {
+    auto &[var, value] = exprs.bindings[i];
+    result.operands().push_back(capture(value, var->location));
+  }
+  result.operands().push_back(rtl.statement(body));
+  return result;
+}
+
+// Collect the predicate of each branch. Return whether a final else or a
+// default covers the other values.
+bool statement_lowerert::branchingt::predicates(exprt::operandst &matches)
+{
+  bool fallback = false;
+  if(result.id() == ID_if)
+  {
+    exprt *arm = &result;
+    const auto *source = &s.as<ConditionalStatement>();
+    for(;;)
+    {
+      for(const auto &test : source->conditions)
+        if(has_effect(*test.expr, false, &ctx.design))
+          ctx.gap(at, "effectful qualified if condition");
+      auto &test = arm->operands().front();
+      capture_once(test);
+      matches.push_back(test);
+      if(arm->operands().size() != 3)
+        break;
+      arm = &arm->operands().back();
+      source = source->ifFalse->as_if<ConditionalStatement>();
+      if(!source || arm->id() != ID_if)
+      {
+        fallback = true;
+        break;
+      }
+    }
+  }
+  else
+  {
+    auto &items = result.operands();
+    auto &selector = items.front();
+    capture_once(selector);
+    for(size_t i = 1; i < items.size(); ++i)
+    {
+      auto &labels = items[i].operands().front();
+      if(labels.id() == ID_default)
+      {
+        fallback = true;
+        continue;
+      }
+      // Comma-separated labels are one branch. Wildcard and pattern
+      // cases have already been reduced to predicates against true.
+      exprt::operandst tests;
+      for(auto &label : labels.operands())
+      {
+        capture_once(label);
+        tests.push_back(equal_exprt{
+          typecast_exprt::conditional_cast(selector, label.type()), label});
+      }
+      matches.push_back(disjunction(tests));
+    }
+  }
+  return fallback;
+}
+
+void statement_lowerert::branchingt::qualifier(Q check, const char *kind)
+{
+  if(check == Q::None)
+    return;
+  const std::string name = check == Q::Unique    ? "unique"
+                           : check == Q::Unique0 ? "unique0"
+                                                 : "priority";
+  if(!checking(check))
+  {
+    ctx.recovery.omissions.emplace(
+      at, name + " " + kind + " violation checks omitted");
+    return;
+  }
+  if(
+    procedure.subroutine &&
+    !ctx.design.pure_functions.contains(procedure.subroutine))
+    ctx.gap(at, "qualifier assertion in an impure subroutine");
+
+  exprt::operandst matches;
+  const bool fallback = predicates(matches);
+  const auto label = name + (result.id() == ID_if ? "_if_" : "_case_");
+  if(check != Q::Priority && matches.size() > 1)
+    prefix.operands().push_back(rtl.sva.diagnostic_assertion(
+      at,
+      label + "no_overlap",
+      onehot0_exprt{
+        concatenation_exprt{matches, unsignedbv_typet{matches.size()}}}));
+  if(check != Q::Unique0 && !fallback)
+    prefix.operands().push_back(
+      rtl.sva.diagnostic_assertion(at, label + "match", disjunction(matches)));
+}
+
+verilog_statementt statement_lowerert::branchingt::finish()
+{
+  if(!prefix.operands().empty())
+  {
+    result.add_source_location() = location(ctx.sources, at);
+    prefix.operands().push_back(std::move(result));
+    result = std::move(prefix);
+  }
+  result.add_source_location() = location(ctx.sources, at);
+  return result;
+}
+
+verilog_statementt
+statement_lowerert::branchingt::lower(const ConditionalStatement &cond)
+{
+  if(auto it = ctx.design.live_calls.find(procedure.subroutine);
+     it != ctx.design.live_calls.end() && it->second == &cond)
+    return verilog_statementt{ID_skip};
+  if(
+    cond.check != UniquePriorityCheck::None && !ctx.semantics.four_state &&
+    !ctx.semantics.multi_clock)
+    ctx.recovery.widen(at, "qualified if statement");
+  const bool matching = std::any_of(
+    cond.conditions.begin(),
+    cond.conditions.end(),
+    [](const auto &c) { return c.pattern != nullptr; });
+  if(!matching && cond.conditions.size() != 1)
+    ctx.gap(at, "multiple conditions without pattern");
+  const auto start = exprs.bindings.size();
+  auto restore = ScopeGuard([&] { exprs.bindings.resize(start); });
+  if(cond.ifFalse && open_assertion(cond.ifTrue))
+    ctx.gap(at, "ambiguous assertion else");
+  const auto &test = *cond.conditions.front().expr;
+  const auto constant = matching || ctx.semantics.four_state
+                          ? std::nullopt
+                          : exprs.integer_constant(test);
+  if(
+    constant == 0 && !cond.ifFalse && procedure.process &&
+    procedure.process->procedureKind == ProceduralBlockKind::Initial &&
+    !has_effect(test, false) && !ctx.design.check_qualifiers)
+  {
+    qualifier(cond.check, "if");
+    return verilog_statementt{ID_skip};
+  }
+  const auto branch = [&](const Statement &body, bool selected)
+  {
+    const bool saved = procedure.unevaluated_branch;
+    procedure.unevaluated_branch |= !selected;
+    auto result = rtl.statement(body);
+    procedure.unevaluated_branch = saved;
+    return result;
+  };
+
+  const auto entry = procedure.unwritten_locals;
+  result.id(ID_if);
+  result.operands() = {
+    matching ? exprs.matches(cond.conditions)
+             : boolean(exprs.expression(test), ctx.semantics.four_state),
+    matching ? matched_body(cond.ifTrue, start)
+             : branch(cond.ifTrue, !constant || *constant != 0)};
+  auto then_unwritten = std::move(procedure.unwritten_locals);
+  procedure.unwritten_locals = entry;
+  if(cond.ifFalse)
+    result.operands().push_back(
+      branch(*cond.ifFalse, !constant || *constant == 0));
+  procedure.unwritten_locals.merge(then_unwritten);
+  qualifier(cond.check, "if");
+  return finish();
+}
+
+verilog_statementt
+statement_lowerert::branchingt::lower(const PatternCaseStatement &cases)
+{
+  if(
+    cases.condition != CaseStatementCondition::Normal ||
+    has_effect(cases.expr, false))
+    ctx.gap(at, "wildcard or effectful pattern case");
+  auto value = exprs.expression(cases.expr);
+  if(checking(cases.check))
+    capture_once(value);
+  result.id(ID_verilog_case);
+  result.operands().push_back(true_exprt{});
+  const auto entry = procedure.unwritten_locals;
+  auto unwritten = cases.defaultCase ? decltype(entry){} : entry;
+  for(const auto &group : cases.items)
+  {
+    const auto start = exprs.bindings.size();
+    auto restore = ScopeGuard([&] { exprs.bindings.resize(start); });
+    auto test = exprs.match(*group.pattern, value);
+    if(group.filter)
+    {
+      if(has_effect(*group.filter, false))
+        ctx.gap(at, "effectful pattern filter");
+      test = and_exprt{test, boolean(exprs.expression(*group.filter))};
+    }
+    exprt labels;
+    labels.operands().push_back(std::move(test));
+    exprt item{ID_case_item};
+    item.operands() = {std::move(labels), matched_body(*group.stmt, start)};
+    result.operands().push_back(std::move(item));
+    unwritten.merge(procedure.unwritten_locals);
+    procedure.unwritten_locals = entry;
+  }
+  if(cases.defaultCase)
+  {
+    exprt item{ID_case_item};
+    item.operands() = {exprt{ID_default}, rtl.statement(*cases.defaultCase)};
+    result.operands().push_back(std::move(item));
+    unwritten.merge(procedure.unwritten_locals);
+  }
+  procedure.unwritten_locals = std::move(unwritten);
+  qualifier(cases.check, "case matches");
+  return finish();
+}
+
+exprt statement_lowerert::branchingt::case_label(
+  const CaseStatement &cases,
+  const Expression &label,
+  const exprt &selector,
+  bool predicate,
+  bool &vector_label) const
+{
+  // RTL substitutes all labels in reverse order, even after a match.
+  // Retrying through native would execute the same unsafe calls.
+  if(has_effect(label, false))
+    throw ebmc_errort{}.with_exit_code(2).with_location(
+      location(ctx.sources, label.sourceRange.start()))
+      << "slang frontend: effectful case label not supported";
+  if(predicate)
+  {
+    const auto *source = &label;
+    auto match =
+      exprs.membership(cases.expr, {&source, 1}, cases.condition, &selector);
+    if(ctx.semantics.four_state)
+      match = boolean(std::move(match), true);
+    return match;
+  }
+  auto value = exprs.expression(label);
+  if(is_four_valued(value))
+    ctx.gap(label.sourceRange.start(), "four-state case label");
+  if(const auto kind = exprs.aggregate_kind(label, value))
+    ctx.gap(label.sourceRange.start(), id2string(*kind) + " case label");
+  // A one-bit vector label can cause slang to cast the label to
+  // the scalar selector. Native instead widens the selector.
+  if(
+    result.operands().front().type().id() == ID_bool &&
+    value.id() == ID_typecast && value.type().id() == ID_bool &&
+    value.operands().front().type() == unsignedbv_typet{1})
+  {
+    value = exprt{value.operands().front()};
+    vector_label = true;
+  }
+  return value;
+}
+
+verilog_statementt
+statement_lowerert::branchingt::lower(const CaseStatement &cases)
+{
+  if(
+    cases.check != UniquePriorityCheck::None && !ctx.semantics.four_state &&
+    !ctx.semantics.multi_clock)
+    ctx.recovery.widen(at, "qualified case statement");
+  const bool predicate_labels =
+    ctx.semantics.four_state ||
+    cases.condition != CaseStatementCondition::Normal;
+  if(predicate_labels && !ctx.semantics.four_state)
+    ctx.recovery.widen(at, "wildcard case statement");
+  auto selector = exprs.expression(cases.expr);
+  if(!ctx.semantics.four_state && is_four_valued(selector))
+    ctx.gap(at, "four-state case selector");
+  if(const auto kind = exprs.aggregate_kind(cases.expr, selector))
+    ctx.gap(at, id2string(*kind) + " case selector");
+
+  // Compare predicates against true, evaluating the selector once.
+  // Repeating a dynamic invalid read would give each label its own X.
+  if(predicate_labels)
+    capture_once(selector);
+  result.id(ID_verilog_case);
+  result.operands().push_back(
+    predicate_labels ? true_exprt{} : std::move(selector));
+
+  // Slang keeps the default separately. Keep its source position in the
+  // typed module items, including when it precedes a matching group.
+  const auto *syntax =
+    s.syntax ? s.syntax->as_if<syntax::CaseStatementSyntax>() : nullptr;
+  if(!syntax)
+    ctx.gap(at, "case statement without source items");
+  auto group = cases.items.begin();
+  bool vector_label = false;
+  const auto entry = procedure.unwritten_locals;
+  auto unwritten = cases.defaultCase ? decltype(entry){} : entry;
+  const auto add_item = [&](exprt values, const Statement &body)
+  {
+    exprt item{ID_case_item};
+    item.operands() = {std::move(values), rtl.statement(body)};
+    unwritten.merge(procedure.unwritten_locals);
+    procedure.unwritten_locals = entry;
+    result.operands().push_back(std::move(item));
+  };
+  for(const auto *item : syntax->items)
+  {
+    if(item->kind == syntax::SyntaxKind::DefaultCaseItem && cases.defaultCase)
+      add_item(exprt{ID_default}, *cases.defaultCase);
+    else if(
+      item->kind == syntax::SyntaxKind::StandardCaseItem &&
+      group != cases.items.end())
+    {
+      exprt values;
+      for(const auto *label : group->expressions)
+        values.operands().push_back(
+          case_label(cases, *label, selector, predicate_labels, vector_label));
+      add_item(std::move(values), *group->stmt);
+      ++group;
+    }
+    else
+      ctx.gap(at, "mismatched case items");
+  }
+  if(group != cases.items.end())
+    ctx.gap(at, "mismatched case items");
+  if(vector_label)
+  {
+    const unsignedbv_typet one{1};
+    auto &operand = result.operands().front();
+    operand = typecast_exprt{operand, one};
+    for(std::size_t i = 1; i < result.operands().size(); ++i)
+      for(auto &label : result.operands()[i].operands().front().operands())
+        label = typecast_exprt::conditional_cast(label, one);
+  }
+  procedure.unwritten_locals = std::move(unwritten);
+  qualifier(cases.check, "case");
+  return finish();
+}
+
 verilog_statementt
 statement_lowerert::statement(const Statement &s, bool interface_scope)
 {
   const auto at = s.sourceRange.start();
   verilog_statementt result;
   if(const auto *b = s.as_if<BlockStatement>())
-  {
-    if(b->blockKind != StatementBlockKind::Sequential)
-      ctx.gap(at, "parallel block");
-    const auto *syntax =
-      b->syntax ? b->syntax->as_if<syntax::BlockStatementSyntax>() : nullptr;
-    if(!syntax)
-    {
-      // A label on a check creates a synthetic block in slang. A real
-      // begin/end enclosing just one check still introduces a scope.
-      if(
-        b->blockSymbol && (b->body.as_if<ImmediateAssertionStatement>() ||
-                           b->body.as_if<ConcurrentAssertionStatement>()))
-        return sva.assertion(
-          b->body,
-          std::string(b->blockSymbol->name),
-          procedure.assertion_site(interface_scope));
-      // Slang binds a for declaration as a synthetic block containing
-      // variable initializers followed by the loop. Native owns them in op0.
-      if(b->syntax && b->syntax->kind == syntax::SyntaxKind::ForLoopStatement)
-      {
-        if(const auto *list = b->body.as_if<StatementList>();
-           list && !list->list.empty())
-        {
-          const auto *loop = list->list.back()->as_if<ForLoopStatement>();
-          if(loop && list->list.size() == loop->loopVars.size() + 1)
-          {
-            for(std::size_t i = 0; i < loop->loopVars.size(); ++i)
-            {
-              const auto *decl = list->list[i]->as_if<VariableDeclStatement>();
-              if(!decl || &decl->symbol != loop->loopVars[i])
-                ctx.gap(at, "for initialization");
-            }
-            return for_loop(*loop);
-          }
-        }
-      }
-      if(
-        b->syntax &&
-        b->syntax->kind == syntax::SyntaxKind::ForeachLoopStatement &&
-        b->blockSymbol && b->blockSymbol->name.empty() &&
-        b->body.as_if<ForeachLoopStatement>())
-        return counted_loop(b->body);
-      if(b->blockSymbol)
-      {
-        // Slang wraps a labeled if in a synthetic block. Native keeps
-        // the label but introduces no scope for the enclosed checks.
-        const auto *label =
-          b->syntax ? b->syntax->as_if<syntax::StatementSyntax>() : nullptr;
-        if(
-          !label || !label->label || b->blockSymbol->name.empty() ||
-          !b->body.as_if<ConditionalStatement>())
-          ctx.gap(at, "implicit named block");
-        for(const auto &member : b->blockSymbol->members())
-          if(member.kind != SymbolKind::StatementBlock)
-            ctx.gap(at, "implicit named block");
-        verilog_label_statementt wrapper;
-        wrapper.set(ID_base_name, std::string(b->blockSymbol->name));
-        wrapper.statement() = statement(b->body);
-        wrapper.add_source_location() = location(ctx.sources, at);
-        return wrapper;
-      }
-      return statement(b->body, interface_scope);
-    }
-    result.id(ID_block);
-    if(syntax->blockName)
-    {
-      result.set(
-        ID_base_name, std::string(syntax->blockName->name.valueText()));
-      // Native interface_statement visits event guards and sequential
-      // blocks. An if, case or loop still scopes names but stops this walk.
-      if(interface_scope)
-        ctx.add(current.named_symbol(
-          ctx, result.get(ID_base_name), typet{ID_named_block}, at));
-    }
-    else if(const auto id = ctx.design.block_ids.find(syntax);
-            id != ctx.design.block_ids.end())
-      result.set(ID_block_id, id->second);
-    else
-      ctx.gap(at, "unindexed sequential block");
-
-    auto &names = current.names;
-    const auto prefix = names.prefix.size();
-    const auto lexical = names.lexical_prefix.size();
-    auto name = result.get(syntax->blockName ? ID_base_name : ID_block_id);
-    names.prefix += id2string(name) + ".";
-    names.lexical_prefix += id2string(name) + ".";
-    // Slang binds both "begin : name" and "name: begin" to block symbols.
-    const bool named = b->blockSymbol && !b->blockSymbol->name.empty();
-    if(named)
-      procedure.named_blocks[b->blockSymbol].name = names.prefix;
-    if(const auto *list = b->body.as_if<StatementList>())
-    {
-      for(const auto *stmt : list->list)
-        result.operands().push_back(statement(*stmt, interface_scope));
-    }
-    else if(!syntax->items.empty())
-      result.operands().push_back(statement(b->body, interface_scope));
-
-    names.prefix.resize(prefix);
-    names.lexical_prefix.resize(lexical);
-    result.add_source_location() = location(ctx.sources, at);
-    if(named)
-    {
-      auto block = procedure.named_blocks.extract(b->blockSymbol);
-      if(block.mapped().disabled)
-      {
-        // A targeted block is a single pass with its own exit. Ordinary
-        // break and continue still target the enclosing source loop.
-        procedure.unwritten_locals.merge(block.mapped().unwritten);
-        verilog_fort wrapper;
-        wrapper.set(ID_named_block, block.mapped().name);
-        wrapper.set(ID_dowhile, true);
-        wrapper.condition() = false_exprt{};
-        wrapper.inc_statement().id(ID_skip);
-        wrapper.body() = std::move(result);
-        wrapper.add_source_location() = location(ctx.sources, at);
-        return wrapper;
-      }
-    }
-    return result;
-  }
+    return sequential_block(*b, interface_scope);
   if(const auto *loop = s.as_if<ForLoopStatement>())
     return for_loop(*loop);
   if(s.as_if<RepeatLoopStatement>() || s.as_if<ForeachLoopStatement>())
@@ -609,350 +1034,17 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     result.add_source_location() = location(ctx.sources, at);
     return result;
   }
-  // Evaluate once on each entry, before RTL substitutes the uses.
-  auto capture = [&](exprt &value, SourceLocation where)
-  {
-    auto temp = current.named_symbol(
-      ctx,
-      "$match" + std::to_string(ctx.symbols.symbols.size()),
-      value.type(),
-      where);
-    temp.is_lvalue = true;
-    verilog_declt decl;
-    decl.set_class(ID_reg);
-    decl.add(ID_verilog_lifetime).id(ID_automatic);
-    verilog_declaratort d;
-    d.id(ID_declarator);
-    d.identifier(temp.name);
-    d.set(ID_base_name, temp.base_name);
-    d.type() = temp.type;
-    d.value() = std::move(value);
-    decl.declarators().push_back(std::move(d));
-    value = temp.symbol_expr();
-    ctx.add(std::move(temp));
-    return decl;
-  };
-  // A pattern variable captures the value at the match. Materialize it
-  // before any blocking assignment in the arm can change the selector.
-  auto matched_body = [&](const Statement &arm, size_t start)
-  {
-    if(!arm.as_if<BlockStatement>() || !arm.as<BlockStatement>().blockSymbol)
-      return statement(arm);
-    const auto &block = arm.as<BlockStatement>();
-    const auto *syntax = block.blockSymbol->getSyntax();
-    const auto &body =
-      syntax && syntax->kind == syntax::SyntaxKind::SequentialBlockStatement
-        ? arm
-        : block.body;
-    verilog_statementt result{ID_block};
-    for(auto i = start; i < exprs.bindings.size(); ++i)
-    {
-      auto &[var, value] = exprs.bindings[i];
-      result.operands().push_back(capture(value, var->location));
-    }
-    result.operands().push_back(statement(body));
-    return result;
-  };
-  // Capture each nontrivial predicate once for both the assertion and
-  // the first-match statement. A default arm satisfies coverage only.
-  verilog_statementt prefix{ID_block};
-  const auto capture_once = [&](exprt &value)
-  {
-    if(value.id() != ID_symbol && !value.is_constant())
-      prefix.operands().push_back(capture(value, at));
-  };
-  using Q = UniquePriorityCheck;
-  const auto checking = [&](Q check)
-  { return check != Q::None && ctx.design.check_qualifiers; };
-  const auto qualifier = [&](Q check, const char *kind)
-  {
-    if(check == Q::None)
-      return;
-    const std::string name = check == Q::Unique    ? "unique"
-                             : check == Q::Unique0 ? "unique0"
-                                                   : "priority";
-    if(!checking(check))
-    {
-      ctx.recovery.omissions.emplace(
-        at, name + " " + kind + " violation checks omitted");
-      return;
-    }
-    if(
-      procedure.subroutine &&
-      !ctx.design.pure_functions.contains(procedure.subroutine))
-      ctx.gap(at, "qualifier assertion in an impure subroutine");
-
-    exprt::operandst matches;
-    bool fallback = false;
-    if(result.id() == ID_if)
-    {
-      exprt *arm = &result;
-      const auto *source = &s.as<ConditionalStatement>();
-      for(;;)
-      {
-        for(const auto &test : source->conditions)
-          if(has_effect(*test.expr, false, &ctx.design))
-            ctx.gap(at, "effectful qualified if condition");
-        auto &test = arm->operands().front();
-        capture_once(test);
-        matches.push_back(test);
-        if(arm->operands().size() != 3)
-          break;
-        arm = &arm->operands().back();
-        source = source->ifFalse->as_if<ConditionalStatement>();
-        if(!source || arm->id() != ID_if)
-        {
-          fallback = true;
-          break;
-        }
-      }
-    }
-    else
-    {
-      auto &items = result.operands();
-      auto &selector = items.front();
-      capture_once(selector);
-      for(size_t i = 1; i < items.size(); ++i)
-      {
-        auto &labels = items[i].operands().front();
-        if(labels.id() == ID_default)
-        {
-          fallback = true;
-          continue;
-        }
-        // Comma-separated labels are one branch. Wildcard and pattern
-        // cases have already been reduced to predicates against true.
-        exprt::operandst tests;
-        for(auto &label : labels.operands())
-        {
-          capture_once(label);
-          tests.push_back(equal_exprt{
-            typecast_exprt::conditional_cast(selector, label.type()), label});
-        }
-        matches.push_back(disjunction(tests));
-      }
-    }
-    const auto label = name + (result.id() == ID_if ? "_if_" : "_case_");
-    if(check != Q::Priority && matches.size() > 1)
-      prefix.operands().push_back(sva.diagnostic_assertion(
-        at,
-        label + "no_overlap",
-        onehot0_exprt{
-          concatenation_exprt{matches, unsignedbv_typet{matches.size()}}}));
-    if(check != Q::Unique0 && !fallback)
-      prefix.operands().push_back(
-        sva.diagnostic_assertion(at, label + "match", disjunction(matches)));
-  };
+  if(const auto *cond = s.as_if<ConditionalStatement>())
+    return branchingt{*this, s}.lower(*cond);
+  if(const auto *cases = s.as_if<PatternCaseStatement>())
+    return branchingt{*this, s}.lower(*cases);
+  if(const auto *cases = s.as_if<CaseStatement>())
+    return branchingt{*this, s}.lower(*cases);
   if(const auto *stmts = s.as_if<StatementList>())
   {
     result.id(ID_block);
     for(const auto *stmt : stmts->list)
       result.operands().push_back(statement(*stmt, interface_scope));
-  }
-  else if(const auto *cond = s.as_if<ConditionalStatement>())
-  {
-    if(auto it = ctx.design.live_calls.find(procedure.subroutine);
-       it != ctx.design.live_calls.end() && it->second == cond)
-      return verilog_statementt{ID_skip};
-    if(
-      cond->check != UniquePriorityCheck::None && !ctx.semantics.four_state &&
-      !ctx.semantics.multi_clock)
-      ctx.recovery.widen(at, "qualified if statement");
-    const bool matching = std::any_of(
-      cond->conditions.begin(),
-      cond->conditions.end(),
-      [](const auto &c) { return c.pattern != nullptr; });
-    if(!matching && cond->conditions.size() != 1)
-      ctx.gap(at, "multiple conditions without pattern");
-    const auto start = exprs.bindings.size();
-    auto restore = ScopeGuard([&] { exprs.bindings.resize(start); });
-    if(cond->ifFalse && open_assertion(cond->ifTrue))
-      ctx.gap(at, "ambiguous assertion else");
-    const auto &test = *cond->conditions.front().expr;
-    const auto constant = matching || ctx.semantics.four_state
-                            ? std::nullopt
-                            : exprs.integer_constant(test);
-    if(
-      constant == 0 && !cond->ifFalse && procedure.process &&
-      procedure.process->procedureKind == ProceduralBlockKind::Initial &&
-      !has_effect(test, false) && !ctx.design.check_qualifiers)
-    {
-      qualifier(cond->check, "if");
-      return verilog_statementt{ID_skip};
-    }
-    const auto branch = [&](const Statement &body, bool selected)
-    {
-      const bool saved = procedure.unevaluated_branch;
-      procedure.unevaluated_branch |= !selected;
-      auto result = statement(body);
-      procedure.unevaluated_branch = saved;
-      return result;
-    };
-
-    const auto entry = procedure.unwritten_locals;
-    result.id(ID_if);
-    result.operands() = {
-      matching ? exprs.matches(cond->conditions)
-               : boolean(exprs.expression(test), ctx.semantics.four_state),
-      matching ? matched_body(cond->ifTrue, start)
-               : branch(cond->ifTrue, !constant || *constant != 0)};
-    auto then_unwritten = std::move(procedure.unwritten_locals);
-    procedure.unwritten_locals = entry;
-    if(cond->ifFalse)
-      result.operands().push_back(
-        branch(*cond->ifFalse, !constant || *constant == 0));
-    procedure.unwritten_locals.merge(then_unwritten);
-    qualifier(cond->check, "if");
-  }
-  else if(const auto *cases = s.as_if<PatternCaseStatement>())
-  {
-    if(
-      cases->condition != CaseStatementCondition::Normal ||
-      has_effect(cases->expr, false))
-      ctx.gap(at, "wildcard or effectful pattern case");
-    auto value = exprs.expression(cases->expr);
-    if(checking(cases->check))
-      capture_once(value);
-    result.id(ID_verilog_case);
-    result.operands().push_back(true_exprt{});
-    const auto entry = procedure.unwritten_locals;
-    auto unwritten = cases->defaultCase ? decltype(entry){} : entry;
-    for(const auto &group : cases->items)
-    {
-      const auto start = exprs.bindings.size();
-      auto restore = ScopeGuard([&] { exprs.bindings.resize(start); });
-      auto test = exprs.match(*group.pattern, value);
-      if(group.filter)
-      {
-        if(has_effect(*group.filter, false))
-          ctx.gap(at, "effectful pattern filter");
-        test = and_exprt{test, boolean(exprs.expression(*group.filter))};
-      }
-      exprt labels;
-      labels.operands().push_back(std::move(test));
-      exprt item{ID_case_item};
-      item.operands() = {std::move(labels), matched_body(*group.stmt, start)};
-      result.operands().push_back(std::move(item));
-      unwritten.merge(procedure.unwritten_locals);
-      procedure.unwritten_locals = entry;
-    }
-    if(cases->defaultCase)
-    {
-      exprt item{ID_case_item};
-      item.operands() = {exprt{ID_default}, statement(*cases->defaultCase)};
-      result.operands().push_back(std::move(item));
-      unwritten.merge(procedure.unwritten_locals);
-    }
-    procedure.unwritten_locals = std::move(unwritten);
-    qualifier(cases->check, "case matches");
-  }
-  else if(const auto *cases = s.as_if<CaseStatement>())
-  {
-    if(
-      cases->check != UniquePriorityCheck::None && !ctx.semantics.four_state &&
-      !ctx.semantics.multi_clock)
-      ctx.recovery.widen(at, "qualified case statement");
-    const bool predicate_labels =
-      ctx.semantics.four_state ||
-      cases->condition != CaseStatementCondition::Normal;
-    if(predicate_labels && !ctx.semantics.four_state)
-      ctx.recovery.widen(at, "wildcard case statement");
-    auto selector = exprs.expression(cases->expr);
-    if(!ctx.semantics.four_state && is_four_valued(selector))
-      ctx.gap(at, "four-state case selector");
-    if(const auto kind = exprs.aggregate_kind(cases->expr, selector))
-      ctx.gap(at, id2string(*kind) + " case selector");
-
-    // Compare predicates against true, evaluating the selector once.
-    // Repeating a dynamic invalid read would give each label its own X.
-    if(predicate_labels)
-      capture_once(selector);
-    result.id(ID_verilog_case);
-    result.operands().push_back(
-      predicate_labels ? true_exprt{} : std::move(selector));
-
-    // Slang keeps the default separately. Keep its source position in the
-    // typed module items, including when it precedes a matching group.
-    const auto *syntax =
-      s.syntax ? s.syntax->as_if<syntax::CaseStatementSyntax>() : nullptr;
-    if(!syntax)
-      ctx.gap(at, "case statement without source items");
-    auto group = cases->items.begin();
-    bool vector_label = false;
-    const auto entry = procedure.unwritten_locals;
-    auto unwritten = cases->defaultCase ? decltype(entry){} : entry;
-    const auto add_item = [&](exprt values, const Statement &body)
-    {
-      exprt item{ID_case_item};
-      item.operands() = {std::move(values), statement(body)};
-      unwritten.merge(procedure.unwritten_locals);
-      procedure.unwritten_locals = entry;
-      result.operands().push_back(std::move(item));
-    };
-    for(const auto *item : syntax->items)
-    {
-      if(
-        item->kind == syntax::SyntaxKind::DefaultCaseItem && cases->defaultCase)
-        add_item(exprt{ID_default}, *cases->defaultCase);
-      else if(
-        item->kind == syntax::SyntaxKind::StandardCaseItem &&
-        group != cases->items.end())
-      {
-        exprt values;
-        // RTL substitutes all labels in reverse order, even after a match.
-        // Retrying through native would execute the same unsafe calls.
-        for(const auto *label : group->expressions)
-        {
-          if(has_effect(*label, false))
-            throw ebmc_errort{}.with_exit_code(2).with_location(
-              location(ctx.sources, label->sourceRange.start()))
-              << "slang frontend: effectful case label not supported";
-          if(predicate_labels)
-          {
-            auto match = exprs.membership(
-              cases->expr, {&label, 1}, cases->condition, &selector);
-            if(ctx.semantics.four_state)
-              match = boolean(std::move(match), true);
-            values.operands().push_back(std::move(match));
-            continue;
-          }
-          auto value = exprs.expression(*label);
-          if(is_four_valued(value))
-            ctx.gap(label->sourceRange.start(), "four-state case label");
-          if(const auto kind = exprs.aggregate_kind(*label, value))
-            ctx.gap(
-              label->sourceRange.start(), id2string(*kind) + " case label");
-          // A one-bit vector label can cause slang to cast the label to
-          // the scalar selector. Native instead widens the selector.
-          if(
-            result.operands().front().type().id() == ID_bool &&
-            value.id() == ID_typecast && value.type().id() == ID_bool &&
-            value.operands().front().type() == unsignedbv_typet{1})
-          {
-            value = exprt{value.operands().front()};
-            vector_label = true;
-          }
-          values.operands().push_back(std::move(value));
-        }
-        add_item(std::move(values), *group->stmt);
-        ++group;
-      }
-      else
-        ctx.gap(at, "mismatched case items");
-    }
-    if(group != cases->items.end())
-      ctx.gap(at, "mismatched case items");
-    if(vector_label)
-    {
-      const unsignedbv_typet one{1};
-      auto &operand = result.operands().front();
-      operand = typecast_exprt{operand, one};
-      for(std::size_t i = 1; i < result.operands().size(); ++i)
-        for(auto &label : result.operands()[i].operands().front().operands())
-          label = typecast_exprt::conditional_cast(label, one);
-    }
-    procedure.unwritten_locals = std::move(unwritten);
-    qualifier(cases->check, "case");
   }
   else if(const auto *st = s.as_if<ExpressionStatement>())
   {
@@ -1016,15 +1108,494 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   }
   else
     ctx.gap(at, "statement " + std::string(toString(s.kind)));
-  if(!prefix.operands().empty())
-  {
-    result.add_source_location() = location(ctx.sources, at);
-    prefix.operands().push_back(std::move(result));
-    result = std::move(prefix);
-  }
   result.add_source_location() = location(ctx.sources, at);
   return result;
 }
+
+namespace
+{
+// Symbols a node names: read and written are tracked separately, so a write
+// never hides a read. Names in an assignment target (indices included)
+// count as both.
+struct uset
+{
+  bool read = false, written = false;
+};
+using refst = std::map<const Symbol *, uset>;
+
+bool is_update(const UnaryExpression &u)
+{
+  using U = UnaryOperator;
+  return u.op == U::Preincrement || u.op == U::Postincrement ||
+         u.op == U::Predecrement || u.op == U::Postdecrement;
+}
+
+template <typename T>
+refst refs(const T &node)
+{
+  refst out;
+  const auto target = [&](const Expression &lhs)
+  {
+    lhs.visit(makeVisitor(
+      [&](auto &, const NamedValueExpression &n)
+      { out[&n.symbol].read = out[&n.symbol].written = true; },
+      [&](auto &, const HierarchicalValueExpression &h)
+      { out[&h.symbol].read = out[&h.symbol].written = true; }));
+  };
+  node.visit(makeVisitor(
+    [&](auto &v, const AssignmentExpression &a)
+    {
+      target(a.left());
+      a.right().visit(v);
+    },
+    [&](auto &v, const UnaryExpression &u)
+    {
+      if(is_update(u))
+        target(u.operand());
+      v.visitDefault(u);
+    },
+    [&](auto &v, const ProceduralAssignStatement &f)
+    {
+      target(f.assignment);
+      v.visitDefault(f);
+    },
+    [&](auto &, const NamedValueExpression &n) { out[&n.symbol].read = true; },
+    [&](auto &, const HierarchicalValueExpression &h)
+    { out[&h.symbol].read = out[&h.symbol].written = true; }));
+  return out;
+}
+
+bool is_variable(const Symbol &x)
+{
+  return x.kind == SymbolKind::Variable || x.kind == SymbolKind::Net ||
+         x.kind == SymbolKind::Port;
+}
+
+bool edge_only(const ProceduralBlockSymbol &p)
+{
+  const auto *timed = p.getBody().as_if<TimedStatement>();
+  if(!timed)
+    return false;
+  const auto edge = [](const TimingControl &t)
+  {
+    const auto *e = t.as_if<SignalEventControl>();
+    return e && e->edge != EdgeKind::None;
+  };
+  if(const auto *list = timed->timing.as_if<EventListControl>())
+    return std::all_of(
+      list->events.begin(),
+      list->events.end(),
+      [&](const TimingControl *t) { return edge(*t); });
+  return edge(timed->timing);
+}
+
+// `#0 v = CONST;` with CONST reading no variable and calling nothing.
+const TimedStatement *zero_init(const Statement &s)
+{
+  const auto *timed = s.as_if<TimedStatement>();
+  const auto *delay = timed ? timed->timing.as_if<DelayControl>() : nullptr;
+  if(!delay)
+    return nullptr;
+  const auto *zero =
+    delay->expr.unwrapImplicitConversions().as_if<IntegerLiteral>();
+  if(!zero)
+    return nullptr;
+  const SVInt value = zero->getValue();
+  if(value.hasUnknown() || value.getActiveBits() != 0)
+    return nullptr;
+  const auto *expr = timed->stmt.as_if<ExpressionStatement>();
+  const auto *assign =
+    expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
+  if(!assign || assign->isCompound() || assign->timingControl)
+    return nullptr;
+  const auto *target = assign->left().as_if<NamedValueExpression>();
+  if(!target || target->symbol.kind != SymbolKind::Variable)
+    return nullptr;
+  bool constant = true;
+  assign->right().visit(makeVisitor(
+    [&](auto &, const NamedValueExpression &n)
+    {
+      constant &= n.symbol.kind == SymbolKind::Parameter ||
+                  n.symbol.kind == SymbolKind::EnumValue;
+    },
+    [&](auto &, const HierarchicalValueExpression &) { constant = false; },
+    [&](auto &, const CallExpression &) { constant = false; }));
+  return constant ? timed : nullptr;
+}
+
+// A time-0 one-shot (another initial block, a variable initializer) may
+// only write whole variables with values that read no variable: a plain
+// destination is skipped, any other named variable (an index included),
+// update, force or call rejects.
+template <typename T>
+bool constant_only(const T &node)
+{
+  bool ok = true;
+  node.visit(makeVisitor(
+    [&](auto &v, const AssignmentExpression &a)
+    {
+      if(a.isCompound() || !a.left().as_if<NamedValueExpression>())
+        ok = false;
+      a.right().visit(v);
+    },
+    [&](auto &v, const UnaryExpression &u)
+    {
+      ok &= !is_update(u);
+      v.visitDefault(u);
+    },
+    [&](auto &, const ProceduralAssignStatement &) { ok = false; },
+    [&](auto &, const NamedValueExpression &n)
+    { ok &= !is_variable(n.symbol); },
+    [&](auto &, const HierarchicalValueExpression &) { ok = false; },
+    [&](auto &, const CallExpression &) { ok = false; }));
+  return ok;
+}
+
+// The variable that a `#0 v = CONST;` statement writes
+const Symbol &zero_target(const TimedStatement &timed)
+{
+  return timed.stmt.as<ExpressionStatement>()
+    .expr.as<AssignmentExpression>()
+    .left()
+    .as<NamedValueExpression>()
+    .symbol;
+}
+
+// An input, inout or ref port: driven from outside its module.
+bool external(const Symbol &a)
+{
+  const auto *scope = a.getParentScope();
+  const auto *body =
+    scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
+  if(body)
+    for(const auto *q : body->getPortList())
+      if(const auto *port = q->as_if<PortSymbol>();
+         port && port->internalSymbol == &a &&
+         port->direction != ArgumentDirection::Out)
+        return true;
+  return false;
+}
+
+// What code of a design runs at time 0, and which symbols it may observe
+struct zero_delay_checkt : ASTVisitor<zero_delay_checkt, VisitFlags::AllGood>
+{
+  const InstanceSymbol &top;
+  bool design_ok = true;
+  std::set<const Symbol *> rejected;
+  std::vector<std::pair<
+    const ProceduralBlockSymbol *,
+    std::vector<const TimedStatement *>>>
+    blocks;
+  // Child input port symbol -> the connected symbol in the parent.
+  std::map<const Symbol *, const Symbol *> connected;
+  // Plain port connections, each a continuous alias (IEEE 1800-2017
+  // 23.3.3): a parent symbol -> the child input ports it drives, and a child
+  // output port -> the parent symbols it drives.
+  std::map<const Symbol *, std::vector<const Symbol *>> drives_input,
+    drives_parent;
+  // Port drivers of each parent symbol, and symbols an edge-only process
+  // writes: an alias may have neither a second driver nor such a write.
+  std::map<const Symbol *, std::size_t> port_drivers;
+  std::set<const Symbol *> edge_written;
+  // Symbols with a driver inside the design other than a plain input
+  // connection (continuous assign, gate or switch terminal, output or inout
+  // actual): never an event origin.
+  std::set<const Symbol *> driven;
+  std::vector<const TimingControl *> events;
+
+  explicit zero_delay_checkt(const InstanceSymbol &top) : top(top)
+  {
+  }
+
+  template <typename T>
+  void reject(const T &node)
+  {
+    for(const auto &[x, use] : refs(node))
+      rejected.insert(x);
+  }
+  template <typename T>
+  void reject_written(const T &node)
+  {
+    for(const auto &[x, use] : refs(node))
+      if(use.written)
+        rejected.insert(x);
+  }
+  void event(const TimingControl &);
+  void connection(const InstanceSymbol &, const PortConnection &);
+  void initial(const ProceduralBlockSymbol &);
+  bool top_input(const Symbol *) const;
+  bool edge_of_top_input(const TimingControl &) const;
+  bool undisturbed(
+    const Symbol &,
+    const std::map<const Symbol *, std::size_t> &writes);
+
+  void handle(const GenerateBlockSymbol &block)
+  {
+    if(!block.isUninstantiated)
+      visitDefault(block);
+  }
+  void handle(const InstanceSymbol &instance)
+  {
+    for(const auto *c : instance.getPortConnections())
+      connection(instance, *c);
+    visitDefault(instance);
+  }
+  void handle(const PrimitiveInstanceSymbol &primitive)
+  {
+    // A gate or switch terminal is a further driver or reader.
+    for(const auto *e : primitive.getPortConnections())
+      if(e)
+        for(const auto &[x, use] : refs(*e))
+        {
+          rejected.insert(x);
+          driven.insert(x);
+        }
+    visitDefault(primitive);
+  }
+  void handle(const TimedStatement &t)
+  {
+    event(t.timing);
+    visitDefault(t);
+  }
+  void handle(const ClockingAssertionExpr &c)
+  {
+    event(c.clocking);
+    visitDefault(c);
+  }
+  void handle(const ClockingEventExpression &c)
+  {
+    event(c.timingControl);
+    visitDefault(c);
+  }
+  void handle(const ClockingBlockSymbol &c)
+  {
+    event(c.getEvent());
+    visitDefault(c);
+  }
+  void handle(const CallExpression &call)
+  {
+    if(!call.isSystemCall())
+      for(const auto *arg : call.arguments())
+        reject(*arg);
+    visitDefault(call);
+  }
+  void handle(const HierarchicalValueExpression &h)
+  {
+    rejected.insert(&h.symbol);
+    visitDefault(h);
+  }
+  void handle(const SubroutineSymbol &sub)
+  {
+    reject(sub.getBody());
+  }
+  void handle(const VariableSymbol &var)
+  {
+    if(const auto *init = var.getInitializer())
+    {
+      reject(*init);
+      design_ok &= constant_only(*init);
+    }
+    visitDefault(var);
+  }
+  void handle(const NetSymbol &net)
+  {
+    // A net initializer is a continuous assignment: reads are allowed.
+    if(const auto *init = net.getInitializer())
+      reject_written(*init);
+    visitDefault(net);
+  }
+  void handle(const ContinuousAssignSymbol &c)
+  {
+    if(const auto *a = c.getAssignment().as_if<AssignmentExpression>())
+      for(const auto &[x, use] : refs(*a))
+        if(use.written)
+        {
+          rejected.insert(x);
+          driven.insert(x);
+        }
+    visitDefault(c);
+  }
+  void handle(const ProceduralBlockSymbol &);
+};
+
+void zero_delay_checkt::event(const TimingControl &t)
+{
+  if(const auto *list = t.as_if<EventListControl>())
+    for(const auto *e : list->events)
+      event(*e);
+  else if(!t.as_if<DelayControl>() && !t.as_if<ImplicitEventControl>())
+    events.push_back(&t);
+}
+
+void zero_delay_checkt::connection(
+  const InstanceSymbol &instance,
+  const PortConnection &c)
+{
+  const auto *e = c.getExpression();
+  const auto *port = c.port.as_if<PortSymbol>();
+  const bool in = port && port->direction == ArgumentDirection::In;
+  const bool out = port && port->direction == ArgumentDirection::Out;
+  if(!e)
+  {
+    // An unconnected child output has no plain parent actual.
+    if(&instance != &top && out && port->internalSymbol)
+      rejected.insert(port->internalSymbol);
+    return;
+  }
+  const Expression *actual = e;
+  if(const auto *a = e->as_if<AssignmentExpression>(); a && out)
+    actual = &a->left();
+  const auto *n =
+    actual->unwrapImplicitConversions().as_if<NamedValueExpression>();
+  if(n && port && port->internalSymbol && (in || out))
+  {
+    if(in)
+    {
+      connected[port->internalSymbol] = &n->symbol;
+      drives_input[&n->symbol].push_back(port->internalSymbol);
+    }
+    else
+    {
+      drives_parent[port->internalSymbol].push_back(&n->symbol);
+      ++port_drivers[&n->symbol];
+    }
+    return;
+  }
+  // Any other connection (an expression, inout, ref, interface)
+  // rejects everything it names, and the port itself.
+  for(const auto &[x, use] : refs(*e))
+  {
+    rejected.insert(x);
+    if(!in)
+      driven.insert(x);
+  }
+  if(port && port->internalSymbol)
+    rejected.insert(port->internalSymbol);
+}
+
+void zero_delay_checkt::initial(const ProceduralBlockSymbol &p)
+{
+  const auto &body = p.getBody();
+  std::vector<const Statement *> list{&body};
+  if(const auto *block = body.as_if<BlockStatement>();
+     block && !block->blockSymbol &&
+     block->blockKind == StatementBlockKind::Sequential)
+  {
+    list = {&block->body};
+    if(const auto *items = block->body.as_if<StatementList>())
+      list.assign(items->list.begin(), items->list.end());
+  }
+  std::vector<const TimedStatement *> inits;
+  for(const auto *statement : list)
+    if(const auto *init = zero_init(*statement))
+      inits.push_back(init);
+  if(!inits.empty() && inits.size() == list.size())
+    blocks.emplace_back(&p, std::move(inits));
+  else
+  {
+    reject(body);
+    design_ok &= constant_only(body);
+  }
+}
+
+void zero_delay_checkt::handle(const ProceduralBlockSymbol &p)
+{
+  const auto &body = p.getBody();
+  const auto kind = p.procedureKind;
+  if(kind == ProceduralBlockKind::Initial)
+    initial(p);
+  else if(
+    !p.isFromAssertion &&
+    (edge_only(p) && (kind == ProceduralBlockKind::Always ||
+                      kind == ProceduralBlockKind::AlwaysFF)))
+  {
+    // Edge-only processes act on transitions: any use is allowed.
+    for(const auto &[x, use] : refs(body))
+      if(use.written)
+        edge_written.insert(x);
+  }
+  else if(
+    !p.isFromAssertion &&
+    (kind == ProceduralBlockKind::AlwaysComb ||
+     kind == ProceduralBlockKind::AlwaysLatch ||
+     (kind == ProceduralBlockKind::Always && body.as_if<TimedStatement>() &&
+      body.as<TimedStatement>().timing.as_if<ImplicitEventControl>())))
+    reject_written(body);
+  else
+    reject(body);
+  visitDefault(p);
+}
+
+bool zero_delay_checkt::top_input(const Symbol *x) const
+{
+  for(std::size_t depth = 0; x && depth < 64; ++depth)
+  {
+    // No hop may be driven inside the design (a coerced input port).
+    if(driven.count(x) || port_drivers.count(x))
+      return false;
+    for(const auto *port : top.body.getPortList())
+      if(const auto *p = port->as_if<PortSymbol>();
+         p && p->internalSymbol == x && p->direction == ArgumentDirection::In)
+        return true;
+    const auto it = connected.find(x);
+    x = it == connected.end() ? nullptr : it->second;
+  }
+  return false;
+}
+
+bool zero_delay_checkt::edge_of_top_input(const TimingControl &t) const
+{
+  const auto *e = t.as_if<SignalEventControl>();
+  const auto *n =
+    e ? e->expr.unwrapImplicitConversions().as_if<NamedValueExpression>()
+      : nullptr;
+  return e && !e->iffCondition &&
+         (e->edge == EdgeKind::PosEdge || e->edge == EdgeKind::NegEdge) && n &&
+         top_input(&n->symbol);
+}
+
+// Whether no time-0 code can tell the write of `x` from an initial value.
+// Each variable is written by one `#0` statement in the whole design.
+bool zero_delay_checkt::undisturbed(
+  const Symbol &x,
+  const std::map<const Symbol *, std::size_t> &writes)
+{
+  const auto *scope = x.getParentScope();
+  const auto *body =
+    scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
+  // x itself may be an output port (not input, inout or ref).
+  bool ok = body &&
+            body->getDefinition().definitionKind == DefinitionKind::Module &&
+            !external(x) && writes.at(&x) == 1 && !port_drivers.count(&x) &&
+            !x.as<VariableSymbol>().getInitializer();
+  // The alias closure through plain port connections: every symbol in it
+  // obeys the same rules as x (no write but x's own #0, no initializer).
+  std::set<const Symbol *> seen{&x};
+  std::vector<const Symbol *> work{&x};
+  while(!work.empty())
+  {
+    const auto *a = work.back();
+    work.pop_back();
+    ok &= !rejected.count(a);
+    if(a != &x)
+    {
+      const auto *var = a->as_if<VariableSymbol>();
+      const auto *net = a->as_if<NetSymbol>();
+      ok &= (var && !var->getInitializer()) || (net && !net->getInitializer());
+      // Exactly one driver: the port connection that made it an alias.
+      ok &= !writes.count(a) && !edge_written.count(a) &&
+            port_drivers[a] + external(*a) == 1;
+    }
+    for(const auto *next : drives_input[a])
+      if(seen.insert(next).second)
+        work.push_back(next);
+    for(const auto *next : drives_parent[a])
+      if(seen.insert(next).second)
+        work.push_back(next);
+  }
+  return ok;
+}
+} // namespace
 
 // `#0 v = CONST;` statements, from initial blocks made only of such
 // statements, run in the inactive region of time 0. They lower as plain
@@ -1043,455 +1614,26 @@ void design_indext::index_zero_delay(
   const InstanceSymbol &top,
   const Compilation &compilation)
 {
-  // Symbols a node names: read and written are tracked separately, so a write
-  // never hides a read. Names in an assignment target (indices included)
-  // count as both.
-  struct uset
-  {
-    bool read = false, written = false;
-  };
-  using Refs = std::map<const Symbol *, uset>;
-  const auto refs = [](const auto &node)
-  {
-    Refs out;
-    const auto target = [&](const Expression &lhs)
-    {
-      lhs.visit(makeVisitor(
-        [&](auto &, const NamedValueExpression &n)
-        { out[&n.symbol].read = out[&n.symbol].written = true; },
-        [&](auto &, const HierarchicalValueExpression &h)
-        { out[&h.symbol].read = out[&h.symbol].written = true; }));
-    };
-    node.visit(makeVisitor(
-      [&](auto &v, const AssignmentExpression &a)
-      {
-        target(a.left());
-        a.right().visit(v);
-      },
-      [&](auto &v, const UnaryExpression &u)
-      {
-        using U = UnaryOperator;
-        if(
-          u.op == U::Preincrement || u.op == U::Postincrement ||
-          u.op == U::Predecrement || u.op == U::Postdecrement)
-          target(u.operand());
-        v.visitDefault(u);
-      },
-      [&](auto &v, const ProceduralAssignStatement &f)
-      {
-        target(f.assignment);
-        v.visitDefault(f);
-      },
-      [&](auto &, const NamedValueExpression &n) { out[&n.symbol].read = true; },
-      [&](auto &, const HierarchicalValueExpression &h)
-      { out[&h.symbol].read = out[&h.symbol].written = true; }));
-    return out;
-  };
-  const auto is_variable = [](const Symbol &x)
-  {
-    return x.kind == SymbolKind::Variable || x.kind == SymbolKind::Net ||
-           x.kind == SymbolKind::Port;
-  };
-  bool design_ok = true;
-  std::set<const Symbol *> rejected;
-  std::vector<std::pair<const ProceduralBlockSymbol *,
-                        std::vector<const TimedStatement *>>>
-    blocks;
-  // Child input port symbol -> the connected symbol in the parent.
-  std::map<const Symbol *, const Symbol *> connected;
-  // Plain port connections, each a continuous alias (IEEE 1800-2017
-  // 23.3.3): a parent symbol -> the child input ports it drives, and a child
-  // output port -> the parent symbols it drives.
-  std::map<const Symbol *, std::vector<const Symbol *>> drives_input,
-    drives_parent;
-  // Port drivers of each parent symbol, and symbols an edge-only process
-  // writes: an alias may have neither a second driver nor such a write.
-  std::map<const Symbol *, std::size_t> port_drivers;
-  std::set<const Symbol *> edge_written;
-  // Symbols with a driver inside the design other than a plain input
-  // connection (continuous assign, gate or switch terminal, output or inout
-  // actual): never an event origin.
-  std::set<const Symbol *> driven;
-  const auto edge_only = [](const ProceduralBlockSymbol &p)
-  {
-    const auto *timed = p.getBody().as_if<TimedStatement>();
-    if(!timed)
-      return false;
-    const auto edge = [](const TimingControl &t)
-    {
-      const auto *e = t.as_if<SignalEventControl>();
-      return e && e->edge != EdgeKind::None;
-    };
-    if(const auto *list = timed->timing.as_if<EventListControl>())
-      return std::all_of(
-        list->events.begin(), list->events.end(),
-        [&](const TimingControl *t) { return edge(*t); });
-    return edge(timed->timing);
-  };
-  // `#0 v = CONST;` with CONST reading no variable and calling nothing.
-  const auto zero_init = [&](const Statement &s) -> const TimedStatement *
-  {
-    const auto *timed = s.as_if<TimedStatement>();
-    const auto *delay = timed ? timed->timing.as_if<DelayControl>() : nullptr;
-    if(!delay)
-      return nullptr;
-    const auto *zero =
-      delay->expr.unwrapImplicitConversions().as_if<IntegerLiteral>();
-    if(!zero)
-      return nullptr;
-    const SVInt value = zero->getValue();
-    if(value.hasUnknown() || value.getActiveBits() != 0)
-      return nullptr;
-    const auto *expr = timed->stmt.as_if<ExpressionStatement>();
-    const auto *assign =
-      expr ? expr->expr.as_if<AssignmentExpression>() : nullptr;
-    if(!assign || assign->isCompound() || assign->timingControl)
-      return nullptr;
-    const auto *target = assign->left().as_if<NamedValueExpression>();
-    if(!target || target->symbol.kind != SymbolKind::Variable)
-      return nullptr;
-    bool constant = true;
-    assign->right().visit(makeVisitor(
-      [&](auto &, const NamedValueExpression &n)
-      {
-        constant &= n.symbol.kind == SymbolKind::Parameter ||
-                     n.symbol.kind == SymbolKind::EnumValue;
-      },
-      [&](auto &, const HierarchicalValueExpression &) { constant = false; },
-      [&](auto &, const CallExpression &) { constant = false; }));
-    return constant ? timed : nullptr;
-  };
-  // A time-0 one-shot (another initial block, a variable initializer) may
-  // only write whole variables with values that read no variable: a plain
-  // destination is skipped, any other named variable (an index included),
-  // update, force or call rejects.
-  const auto constant_only = [&](const auto &node)
-  {
-    bool ok = true;
-    node.visit(makeVisitor(
-      [&](auto &v, const AssignmentExpression &a)
-      {
-        if(a.isCompound() || !a.left().as_if<NamedValueExpression>())
-          ok = false;
-        a.right().visit(v);
-      },
-      [&](auto &v, const UnaryExpression &u)
-      {
-        using U = UnaryOperator;
-        if(
-          u.op == U::Preincrement || u.op == U::Postincrement ||
-          u.op == U::Predecrement || u.op == U::Postdecrement)
-          ok = false;
-        v.visitDefault(u);
-      },
-      [&](auto &, const ProceduralAssignStatement &) { ok = false; },
-      [&](auto &, const NamedValueExpression &n)
-      { ok &= !is_variable(n.symbol); },
-      [&](auto &, const HierarchicalValueExpression &) { ok = false; },
-      [&](auto &, const CallExpression &) { ok = false; }));
-    return ok;
-  };
-  std::vector<const TimingControl *> events;
-  const std::function<void(const TimingControl &)> event =
-    [&](const TimingControl &t)
-  {
-    if(const auto *list = t.as_if<EventListControl>())
-      for(const auto *e : list->events)
-        event(*e);
-    else if(!t.as_if<DelayControl>() && !t.as_if<ImplicitEventControl>())
-      events.push_back(&t);
-  };
-  top.visit(makeVisitor(
-    [&](auto &v, const GenerateBlockSymbol &block)
-    {
-      if(!block.isUninstantiated)
-        v.visitDefault(block);
-    },
-    [&](auto &v, const InstanceSymbol &instance)
-    {
-      for(const auto *c : instance.getPortConnections())
-      {
-        const auto *e = c->getExpression();
-        const auto *port = c->port.as_if<PortSymbol>();
-        const bool in = port && port->direction == ArgumentDirection::In;
-        const bool out = port && port->direction == ArgumentDirection::Out;
-        if(!e)
-        {
-          // An unconnected child output has no plain parent actual.
-          if(&instance != &top && out && port->internalSymbol)
-            rejected.insert(port->internalSymbol);
-          continue;
-        }
-        const Expression *actual = e;
-        if(const auto *a = e->as_if<AssignmentExpression>(); a && out)
-          actual = &a->left();
-        const auto *n =
-          actual->unwrapImplicitConversions().as_if<NamedValueExpression>();
-        if(n && port && port->internalSymbol && (in || out))
-        {
-          if(in)
-          {
-            connected[port->internalSymbol] = &n->symbol;
-            drives_input[&n->symbol].push_back(port->internalSymbol);
-          }
-          else
-          {
-            drives_parent[port->internalSymbol].push_back(&n->symbol);
-            ++port_drivers[&n->symbol];
-          }
-          continue;
-        }
-        // Any other connection (an expression, inout, ref, interface)
-        // rejects everything it names, and the port itself.
-        for(const auto &[x, use] : refs(*e))
-        {
-          rejected.insert(x);
-          if(!in)
-            driven.insert(x);
-        }
-        if(port && port->internalSymbol)
-          rejected.insert(port->internalSymbol);
-      }
-      v.visitDefault(instance);
-    },
-    [&](auto &v, const PrimitiveInstanceSymbol &primitive)
-    {
-      // A gate or switch terminal is a further driver or reader.
-      for(const auto *e : primitive.getPortConnections())
-        if(e)
-          for(const auto &[x, use] : refs(*e))
-          {
-            rejected.insert(x);
-            driven.insert(x);
-          }
-      v.visitDefault(primitive);
-    },
-    [&](auto &v, const TimedStatement &t)
-    {
-      event(t.timing);
-      v.visitDefault(t);
-    },
-    [&](auto &v, const ClockingAssertionExpr &c)
-    {
-      event(c.clocking);
-      v.visitDefault(c);
-    },
-    [&](auto &v, const ClockingEventExpression &c)
-    {
-      event(c.timingControl);
-      v.visitDefault(c);
-    },
-    [&](auto &v, const ClockingBlockSymbol &c)
-    {
-      event(c.getEvent());
-      v.visitDefault(c);
-    },
-    [&](auto &v, const CallExpression &call)
-    {
-      if(!call.isSystemCall())
-        for(const auto *arg : call.arguments())
-          for(const auto &[x, use] : refs(*arg))
-            rejected.insert(x);
-      v.visitDefault(call);
-    },
-    [&](auto &v, const HierarchicalValueExpression &h)
-    {
-      rejected.insert(&h.symbol);
-      v.visitDefault(h);
-    },
-    [&](auto &, const SubroutineSymbol &sub)
-    {
-      for(const auto &[x, use] : refs(sub.getBody()))
-        rejected.insert(x);
-    },
-    [&](auto &v, const VariableSymbol &var)
-    {
-      if(const auto *init = var.getInitializer())
-      {
-        for(const auto &[x, use] : refs(*init))
-          rejected.insert(x);
-        design_ok &= constant_only(*init);
-      }
-      v.visitDefault(var);
-    },
-    [&](auto &v, const NetSymbol &net)
-    {
-      // A net initializer is a continuous assignment: reads are allowed.
-      if(const auto *init = net.getInitializer())
-        for(const auto &[x, use] : refs(*init))
-          if(use.written)
-            rejected.insert(x);
-      v.visitDefault(net);
-    },
-    [&](auto &v, const ContinuousAssignSymbol &c)
-    {
-      if(const auto *a = c.getAssignment().as_if<AssignmentExpression>())
-        for(const auto &[x, use] : refs(*a))
-          if(use.written)
-          {
-            rejected.insert(x);
-            driven.insert(x);
-          }
-      v.visitDefault(c);
-    },
-    [&](auto &v, const ProceduralBlockSymbol &p)
-    {
-      const auto &body = p.getBody();
-      const auto kind = p.procedureKind;
-      if(kind == ProceduralBlockKind::Initial)
-      {
-        std::vector<const Statement *> list{&body};
-        if(const auto *block = body.as_if<BlockStatement>();
-           block && !block->blockSymbol &&
-           block->blockKind == StatementBlockKind::Sequential)
-        {
-          list = {&block->body};
-          if(const auto *items = block->body.as_if<StatementList>())
-            list.assign(items->list.begin(), items->list.end());
-        }
-        std::vector<const TimedStatement *> inits;
-        for(const auto *statement : list)
-          if(const auto *init = zero_init(*statement))
-            inits.push_back(init);
-        if(!inits.empty() && inits.size() == list.size())
-          blocks.emplace_back(&p, std::move(inits));
-        else
-        {
-          for(const auto &[x, use] : refs(body))
-            rejected.insert(x);
-          design_ok &= constant_only(body);
-        }
-      }
-      else if(
-        !p.isFromAssertion &&
-        (edge_only(p) && (kind == ProceduralBlockKind::Always ||
-                          kind == ProceduralBlockKind::AlwaysFF)))
-      {
-        // Edge-only processes act on transitions: any use is allowed.
-        for(const auto &[x, use] : refs(body))
-          if(use.written)
-            edge_written.insert(x);
-      }
-      else if(
-        !p.isFromAssertion &&
-        (kind == ProceduralBlockKind::AlwaysComb ||
-         kind == ProceduralBlockKind::AlwaysLatch ||
-         (kind == ProceduralBlockKind::Always &&
-          body.as_if<TimedStatement>() &&
-          body.as<TimedStatement>().timing.as_if<ImplicitEventControl>())))
-      {
-        for(const auto &[x, use] : refs(body))
-          if(use.written)
-            rejected.insert(x);
-      }
-      else
-        for(const auto &[x, use] : refs(body))
-          rejected.insert(x);
-      v.visitDefault(p);
-    }));
+  zero_delay_checkt check{top};
+  top.visit(check);
   // Slang keeps a default disable only on the compilation, not as a member.
   for(const auto &[scope, condition] : compilation.getDefaultDisableMap())
     if(condition)
-      for(const auto &[x, use] : refs(*condition))
-        rejected.insert(x);
+      check.reject(*condition);
   // Every event control: a plain edge of a top-level input port.
-  const auto top_input = [&](const Symbol *x)
-  {
-    for(std::size_t depth = 0; x && depth < 64; ++depth)
-    {
-      // No hop may be driven inside the design (a coerced input port).
-      if(driven.count(x) || port_drivers.count(x))
-        return false;
-      for(const auto *port : top.body.getPortList())
-        if(const auto *p = port->as_if<PortSymbol>();
-           p && p->internalSymbol == x && p->direction == ArgumentDirection::In)
-          return true;
-      const auto it = connected.find(x);
-      x = it == connected.end() ? nullptr : it->second;
-    }
-    return false;
-  };
-  for(const auto *t : events)
-  {
-    const auto *e = t->as_if<SignalEventControl>();
-    const auto *n = e ? e->expr.unwrapImplicitConversions()
-                          .as_if<NamedValueExpression>()
-                      : nullptr;
-    design_ok &= e && !e->iffCondition &&
-                 (e->edge == EdgeKind::PosEdge ||
-                  e->edge == EdgeKind::NegEdge) &&
-                 n && top_input(&n->symbol);
-  }
-  if(!design_ok)
+  for(const auto *t : check.events)
+    check.design_ok &= check.edge_of_top_input(*t);
+  if(!check.design_ok)
     return;
-  // An input, inout or ref port: driven from outside its module.
-  const auto external = [](const Symbol &a)
-  {
-    const auto *scope = a.getParentScope();
-    const auto *body =
-      scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
-    if(body)
-      for(const auto *q : body->getPortList())
-        if(const auto *port = q->as_if<PortSymbol>();
-           port && port->internalSymbol == &a &&
-           port->direction != ArgumentDirection::Out)
-          return true;
-    return false;
-  };
-  // Each v is written by one `#0` statement in the whole design.
   std::map<const Symbol *, std::size_t> writes;
-  for(const auto &[block, inits] : blocks)
+  for(const auto &[block, inits] : check.blocks)
     for(const auto *timed : inits)
-      ++writes[&timed->stmt.as<ExpressionStatement>()
-                  .expr.as<AssignmentExpression>()
-                  .left()
-                  .as<NamedValueExpression>()
-                  .symbol];
-  for(const auto &[block, inits] : blocks)
+      ++writes[&zero_target(*timed)];
+  for(const auto &[block, inits] : check.blocks)
   {
     bool ok = true;
     for(const auto *timed : inits)
-    {
-      const auto &x = timed->stmt.as<ExpressionStatement>()
-                        .expr.as<AssignmentExpression>()
-                        .left()
-                        .as<NamedValueExpression>()
-                        .symbol;
-      const auto *scope = x.getParentScope();
-      const auto *body =
-        scope ? scope->asSymbol().as_if<InstanceBodySymbol>() : nullptr;
-      // v itself may be an output port (not input, inout or ref).
-      ok &= body &&
-            body->getDefinition().definitionKind == DefinitionKind::Module &&
-            !external(x) && writes[&x] == 1 && !port_drivers.count(&x) &&
-            !x.as<VariableSymbol>().getInitializer();
-      // The alias closure through plain port connections: every symbol in it
-      // obeys the same rules as v (no write but v's own #0, no initializer).
-      std::set<const Symbol *> seen{&x};
-      std::vector<const Symbol *> work{&x};
-      while(!work.empty())
-      {
-        const auto *a = work.back();
-        work.pop_back();
-        ok &= !rejected.count(a);
-        if(a != &x)
-        {
-          const auto *var = a->as_if<VariableSymbol>();
-          const auto *net = a->as_if<NetSymbol>();
-          ok &= (var && !var->getInitializer()) ||
-                (net && !net->getInitializer());
-          // Exactly one driver: the port connection that made it an alias.
-          ok &= !writes.count(a) && !edge_written.count(a) &&
-                port_drivers[a] + external(*a) == 1;
-        }
-        for(const auto *next : drives_input[a])
-          if(seen.insert(next).second)
-            work.push_back(next);
-        for(const auto *next : drives_parent[a])
-          if(seen.insert(next).second)
-            work.push_back(next);
-      }
-    }
+      ok &= check.undisturbed(zero_target(*timed), writes);
     if(ok)
       zero_delay.insert(inits.begin(), inits.end());
   }
@@ -1664,8 +1806,8 @@ const Symbol *edge_signal(const TimingControl &timing)
 const Symbol *reset_test(const Expression &e, bool active_high)
 {
   if(const auto *u = e.as_if<UnaryExpression>();
-     u && (u->op == UnaryOperator::LogicalNot ||
-           u->op == UnaryOperator::BitwiseNot))
+     u &&
+     (u->op == UnaryOperator::LogicalNot || u->op == UnaryOperator::BitwiseNot))
     return reset_test(u->operand(), !active_high);
   if(const auto *b = e.as_if<BinaryExpression>();
      b && (b->op == BinaryOperator::Equality ||

@@ -61,6 +61,9 @@ private:
   verilog_statementt
   while_loop(const Statement &, const Expression &, const Statement &);
   verilog_statementt for_loop(const ForLoopStatement &loop);
+  verilog_statementt synthetic_block(const BlockStatement &, bool);
+  verilog_statementt sequential_block(const BlockStatement &, bool);
+  struct branchingt;
   verilog_statementt
   statement(const Statement &s, bool interface_scope = false);
   exprt event_term(const TimingControl &timing) const;
@@ -109,11 +112,20 @@ class loweringt
   void declare_package(const PackageSymbol &, design_indext &);
   void declare_unit_types(const InstanceSymbol &top, design_indext &);
   bool plain_nonansi_output(std::string_view name) const;
+  void set_net_type(const NetSymbol &, const PortSymbol *, symbolt &);
+  void declare_port(
+    const ValueSymbol &,
+    const PortSymbol &,
+    symbolt &,
+    module_typet::portst &) const;
+  void set_parameter_value(const ParameterSymbol &, symbolt &) const;
+  void declare_udp_one(const ValueSymbol &, const symbolt &);
   void
   declare(const ValueSymbol &s, const PortSymbol *port, declaration_passt &);
   std::map<const ProceduralBlockSymbol *, std::map<irep_idt, irep_idt>> latches;
   std::map<const ValueSymbol *, irep_idt> latch_storage;
   void declare_latch(const ProceduralBlockSymbol &);
+  struct reset_collectort;
   void declare_reset(const ProceduralBlockSymbol &, design_indext &);
   void parameter_item(const ParameterSymbol &parameter);
   void declaration(
@@ -130,6 +142,15 @@ class loweringt
   irep_idt module_name(const InstanceSymbol &instance) const;
   void select_module(const InstanceSymbol &instance);
   void check_generate_loop(const GenerateBlockArraySymbol &loop) const;
+  // Instances of one statement share a module item.
+  using instance_groupst = std::map<const syntax::SyntaxNode *, std::size_t>;
+  void checker_instance(const CheckerInstanceSymbol &, declaration_passt *);
+  void generate_loop(const GenerateBlockArraySymbol &, declaration_passt *);
+  bool nested_member(const Symbol &, const Scope &, declaration_passt *);
+  void declare_member(const Symbol &, declaration_passt &);
+  void multi_port(const MultiPortSymbol &);
+  void continuous_assign(const ContinuousAssignSymbol &);
+  void module_item(const Symbol &, const Scope &, instance_groupst &);
   void members(const Scope &scope, declaration_passt *declarations);
   void scoped_items(
     const Scope &scope,
@@ -143,12 +164,9 @@ class loweringt
     const syntax::HierarchyInstantiationSyntax &syntax,
     const InstanceSymbol &instance,
     verilog_instt &inst);
-  void instance_item(
-    const InstanceSymbol &child,
-    std::map<const syntax::SyntaxNode *, std::size_t> &groups);
-  void primitive_item(
-    const PrimitiveInstanceSymbol &gate,
-    std::map<const syntax::SyntaxNode *, std::size_t> &groups);
+  void instance_item(const InstanceSymbol &child, instance_groupst &groups);
+  void
+  primitive_item(const PrimitiveInstanceSymbol &gate, instance_groupst &groups);
   void lower_module(const InstanceSymbol &instance, module_typet mt);
   std::vector<modulet> build_index(
     design_indext &,

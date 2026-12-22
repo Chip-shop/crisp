@@ -29,6 +29,10 @@ namespace slang_to_ebmc
 using namespace slang;
 using namespace slang::ast;
 
+// --------------------------------------------------------------------------
+// Gaps: constructs without a lowering
+// --------------------------------------------------------------------------
+
 // Native EBMC can check a design with unsupported syntax. It drops the edge
 // of every process, so it must never retry a clock, reset or sampling gap.
 enum class gap_kindt
@@ -45,6 +49,13 @@ struct lowering_gapt
 };
 
 source_locationt location(const SourceManager &sources, SourceLocation loc);
+
+// --------------------------------------------------------------------------
+// Checks before the lowering
+// --------------------------------------------------------------------------
+
+// What the binding checks may assume: an elaborated design, one whose
+// elaboration is incomplete, or one that native EBMC will elaborate again.
 enum class assertion_checkt
 {
   elaborated,
@@ -78,6 +89,11 @@ struct temporal_hazardt
   }
 };
 
+// --------------------------------------------------------------------------
+// Clocks and resets
+// --------------------------------------------------------------------------
+
+// An always process with asynchronous resets
 struct async_resett
 {
   const Symbol *clock;
@@ -143,6 +159,10 @@ std::pair<const ValueSymbol *, const Expression *>
 loop_initializer(const ForLoopStatement &);
 clock_auditt audit_clock_domains(Compilation &compilation);
 
+// --------------------------------------------------------------------------
+// Temporal hazards and assertion bindings
+// --------------------------------------------------------------------------
+
 // On a retry, native decides abort exactness; the other hazards stay.
 temporal_hazardt temporal_hazard(
   const AssertionExpr &,
@@ -160,11 +180,17 @@ struct temporal_retryt
   unsafe(const syntax::SyntaxNode &, const std::set<std::string_view> &) const;
 };
 
+// Reject named assertions that native EBMC or the lowering would misread.
 void check_assertion_bindings(
   Compilation &compilation,
   const SourceManager &sources,
   assertion_checkt mode,
   messaget &message);
+
+// --------------------------------------------------------------------------
+// Expression helpers
+// --------------------------------------------------------------------------
+
 exprt node(irep_idt id, typet type, exprt::operandst operands);
 exprt boolean(exprt value, bool four_state = false);
 
@@ -182,6 +208,10 @@ bool has_effect(
   bool match,
   const design_indext *design = nullptr,
   bool allow_samples = false);
+
+// --------------------------------------------------------------------------
+// State of the lowering, from the whole design to one property
+// --------------------------------------------------------------------------
 
 // Recovery spans the whole design, including module changes.
 struct recovery_statet
@@ -213,6 +243,7 @@ struct recovery_statet
   unsupported_property(symbolt &symbol, AssertionKind kind, lowering_gapt gap);
 };
 
+// The design, its options and the symbol table under construction
 struct lowering_contextt
 {
   const SourceManager &sources;
@@ -224,6 +255,7 @@ struct lowering_contextt
   std::map<const Symbol *, irep_idt> identifiers{};
   symbol_tablet symbols{};
   std::map<irep_idt, symbol_exprt> udp_ones{};
+  // The register behind a variable with an asynchronous reset
   struct reset_targett
   {
     const ProceduralBlockSymbol *owner;
@@ -247,6 +279,7 @@ struct lowering_contextt
   void check_attributes(const Symbol &s) const;
 };
 
+// The scope that names are declared and looked up in
 struct module_scopet
 {
   std::string prefix;
@@ -285,6 +318,7 @@ struct module_contextt
   bool reset_domain(const design_indext &design, const Symbol *clock) const;
 };
 
+// Where an assertion statement occurs
 enum class assertion_sitet
 {
   module,
@@ -294,6 +328,7 @@ enum class assertion_sitet
   restricted
 };
 
+// The process or subroutine being lowered
 struct procedure_statet
 {
   const ProceduralBlockSymbol *process = nullptr;
