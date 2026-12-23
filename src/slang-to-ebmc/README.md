@@ -89,6 +89,10 @@ A change to the lowering must keep these:
 - **One frame per cycle requires one clock.** Every sampling event is proven to be the same edge
   of one top-level input, except for the asynchronous resets above. Otherwise the design uses
   event slots, or is rejected.
+- **`disable iff` reads the values after the clock edge** (1800-2017 16.12), but the body those
+  before it. One frame per cycle holds both only for `steady_inputs`: parameters, constants and
+  inputs of the top. A condition on a register, or on a net it drives, is a gap there; event
+  slots (`--slang-clock-mode multi`) check it.
 - **Declare, then lower.** `build_index()` declares all symbols and completes `design_indext`.
   The lowering reads the index through a const reference.
 - **Slang decides types and widths.** Conversions come from the elaborated tree.

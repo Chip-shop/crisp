@@ -53,6 +53,11 @@ struct design_indext
   std::map<irep_idt, clock_domaint> process_clocks;
   std::map<const Symbol *, const Symbol *> input_origins;
   std::set<const Symbol *> top_inputs;
+  // Signals that something inside the design writes.
+  std::set<const Symbol *> driven;
+  // Inputs that no clock tick changes: undriven top-level inputs, and ports
+  // connected to an expression of only constants and other steady inputs.
+  std::set<const Symbol *> steady_inputs;
   std::set<const Symbol *> unavailable_defaults;
   std::set<const Symbol *> assertion_clocks;
   std::map<const ProceduralBlockSymbol *, const TimingControl *> timed_initials;

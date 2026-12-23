@@ -139,7 +139,9 @@ Other modes and BMC with an omitted depth keep cycle semantics.
 
 Set `multi-clock off` to require a single clock. Set `multi-clock on` to
 force event slots even for one clock, for example to check a reset pulse
-between edges. Either model supports `four-state on` (default `off`).
+between edges, or a `disable iff` that reads a register: with cycles, the
+`slang` front end reports such an assertion as unsupported. Either model
+supports `four-state on` (default `off`).
 
 ```text
 [options]

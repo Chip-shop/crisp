@@ -1,4 +1,3 @@
-// The child property remains unsupported locally.
 module child(input clk, rst, a, output reg b);
   always_ff @(posedge clk or posedge rst) if (rst) b <= 0; else b <= a;
   p: assert property(@(posedge clk) b |-> a);
