@@ -237,9 +237,10 @@ static void check_bound_assertions(
           if(formal->name != instance.syntax->getFirstToken().valueText())
             continue;
           const auto *arg = std::get_if<const Expression *>(&actual);
-          const auto *call = arg && *arg
-                               ? (*arg)->as_if<AssertionInstanceExpression>()
-                               : nullptr;
+          const auto *call =
+            arg && *arg
+              ? (*arg)->template as_if<AssertionInstanceExpression>()
+              : nullptr;
           if(call && &call->symbol == &instance.symbol)
             at = call->sourceRange.start();
         }
