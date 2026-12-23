@@ -88,6 +88,7 @@ void merge(Task& task, const Task& common) {
     inherit(task.frontend, common.frontend);
     inherit(task.multi_clock, common.multi_clock);
     inherit(task.four_state, common.four_state);
+    inherit(task.certify, common.certify);
     inherit(task.clock_gate_contract, common.clock_gate_contract);
     inherit(task.depth, common.depth);
     inherit(task.thread, common.thread);
@@ -168,6 +169,8 @@ void check_options(Task& task) {
         if (task.veval.value != ToolUse::off)
             conflict(source, task.veval.source, "clock-gate-contract requires veval off");
     }
+    if (task.certify.value && task.veval.value != ToolUse::off)
+        conflict(task.certify.source, task.veval.source, "certify on requires veval off");
     const auto mode = task.mode.value;
     // level word uses EBMC's word-level SMT, which only BMC and k-induction
     // have; mode auto currently runs BDDs.

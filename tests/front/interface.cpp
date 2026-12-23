@@ -391,7 +391,8 @@ const InvalidCase invalid[] = {
     {"89-multi-reset", SLANG_BMC "multi-clock on\n[design]\nreset rst high\n", 7, "conflicts with reset"},
     {"90-four-value", "[options]\nfour-state only\n", 2, "expected off, on"},
     {"91-multi-value", SLANG_BMC "multi-clock single\n", 5, "expected auto, on, off"},
-    {"92-multi-kind", "[options]\nfrontend slang\nmode kind\nmulti-clock on\n", 4, "multi-clock requires mode bmc"}
+    {"92-multi-kind", "[options]\nfrontend slang\nmode kind\nmulti-clock on\n", 4, "multi-clock requires mode bmc"},
+    {"93-certify-veval", "[options]\ncertify on\nveval on\n", 3, "certify on requires veval off"}
 };
 #undef SLANG_BMC
 #undef MODEL

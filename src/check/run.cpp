@@ -342,6 +342,14 @@ Wait local_check(ResidentChild& resident, const front::Task& local, const fs::pa
     return run_worker(local, dir, deadline, events, operation);
 }
 
+// A program that certify on runs: the file that VARIABLE names, or else the one in PATH. Empty if there is none.
+std::string certify_tool(const char* variable, const char* program) {
+    const char* file = std::getenv(variable);
+    if (!file) return find_on_path(program);
+    const auto path = fs::absolute(file);
+    return ::access(path.c_str(), X_OK) == 0 && fs::is_regular_file(path) ? path.string() : "";
+}
+
 void check_options(const front::Task& task) {
     if (!task.params.empty()) {
         const auto& param = task.params.front();
@@ -370,6 +378,14 @@ void check_options(const front::Task& task) {
     }
     if (task.smart.value == front::ToolUse::only)
         throw std::runtime_error("smart only is not supported");
+    if (task.certify.value) {
+        const auto& source = task.certify.source.value();
+        for (const auto& [variable, program] : {std::pair{"CRISP_VMC_CHECK", "vmc-check"}, {"CRISP_CADICAL", "cadical"}})
+            if (certify_tool(variable, program).empty())
+                throw std::runtime_error(source.file.string() + ":" + std::to_string(source.line) +
+                                         ": [options] certify on: " + program + " not found; set " + variable +
+                                         " or add its directory to PATH, or write certify off");
+    }
 }
 
 struct Property {
@@ -990,6 +1006,76 @@ private:
     std::list<Running> running_;
 };
 
+// certify on: a proved or refuted property. A proof has steps, a counterexample has none.
+struct Claim {
+    std::string property;
+    std::vector<ProofStep> steps;
+};
+
+// Write a certificate of each claim to crisp-out/<task>/cert/<property> and run vmc-check on it there. Only its
+// answer counts: a rejected certificate is an error, and a claim without one leaves the task incomplete.
+void certify(const front::Task& task, const std::vector<Claim>& claims, const fs::path& scratch, Deadline deadline,
+             const std::string& timeout, TaskProgress& progress, Summary& summary) {
+    const auto vmc_check = certify_tool("CRISP_VMC_CHECK", "vmc-check");
+    std::vector<Property> lines;
+    for (const auto& claim : claims) lines.push_back({claim.property, "none", {}, "not applicable"});
+    auto local = task;
+    local.thread.value = std::max<std::uint64_t>(1, task.thread.value / claims.size());
+    // ram limits the address space, and Lean's runtime reserves about 4 GiB of it for vmc-check without using it.
+    if (local.ram_mib) local.ram_mib->value += 8 * 1024;
+    // The engine that found the verdict does not matter here.
+    if (task.mode.value == front::Mode::compose) local.mode.value = front::Mode::pdr;
+    WorkerPool pool(task.thread.value);
+    for (std::size_t i = 0; i < claims.size(); ++i) {
+        local.properties = {{claims[i].property, task.certify.source}};
+        const auto dir = scratch / ("certify" + std::to_string(i));
+        ObligationInputs inputs;
+        inputs.certification = {claims[i].steps, vmc_check, certify_tool("CRISP_CADICAL", "cadical"),
+                                certify_tool("CRISP_ABC", "yosys-abc")};
+        pool.add({local, dir, deadline, EngineRun::certify, inputs,
+                  [&, dir, i](const Wait& wait, const TaskEvents&, double) {
+            auto& line = lines[i];
+            const auto last_line = [](const fs::path& file) {
+                std::ifstream in(file);
+                std::string last;
+                for (std::string next; std::getline(in, next);) if (!next.empty()) last = next;
+                return last;
+            };
+            const auto failed = [](const Wait& wait) { return !WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0; };
+            if (wait.timed_out || failed(wait)) {
+                line.detail = wait.timed_out ? timeout : last_line(dir / "diagnostics.log");
+                return;
+            }
+            const auto cert = task_output_dir(task) / "cert" / file_name(claims[i].property);
+            fs::create_directories(cert.parent_path());
+            fs::rename(dir / "cert", cert);
+            const bool proof = !claims[i].steps.empty();
+            std::vector<std::string> args{vmc_check, proof ? "compose" : "cex"};
+            if (proof) args.push_back((cert / "manifest.json").string());
+            else args.insert(args.end(), {(cert / "top.aag").string(), (cert / "witness").string()});
+            const auto log = dir / "vmc-check.log";
+            const auto checked = run_tool(local, args, deadline, [&] {
+                if (!std::freopen(log.c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
+                    throw os_error("redirect vmc-check");
+            });
+            const auto answer = last_line(log);
+            line.detail = cert.string();
+            if (!failed(checked) && answer == (proof ? "VERIFIED SAFE" : "VERIFIED UNSAFE")) line.status = answer;
+            else if (answer.rfind("REJECTED", 0) == 0) {
+                line.status = "REJECTED";
+                line.detail += answer.substr(8);
+            } else line.detail = checked.timed_out ? timeout : "vmc-check failed: " + answer;
+        }});
+    }
+    pool.run();
+    for (const auto& line : lines) {
+        std::cout << "  certificate  " << line.name << "  " << line.status << "  " << line.detail << '\n';
+        progress.record("certificate", line);
+        if (line.status == "none") summary.incomplete = true;
+        if (line.status == "REJECTED") summary.error = true;
+    }
+}
+
 // One engine run of an obligation: the obligation itself, one of its for
 // instances, or a control.
 struct ObligationRun {
@@ -1057,6 +1143,8 @@ public:
                       "; report " + report.string();
         progress_.record("final", goal);
         print_line(goal, summary, start, proof ? "proved (composed)" : "");
+        if (proof && task_.certify.value)
+            certify(task_, {{goal.name, proof_steps(*proof)}}, scratch_, deadline_, timeout_, progress_, summary);
     }
 
 private:
@@ -1245,6 +1333,28 @@ private:
                     if (outcomes_[j].obligation->name.value == use.value) found.insert(j);
         }
         return {found.begin(), found.end()};
+    }
+
+    // certify on: the runs behind the verdict, in file order, which ends with the goal's.
+    std::vector<ProofStep> proof_steps(std::size_t proof) const {
+        std::vector<ProofStep> steps;
+        std::map<std::string, std::vector<std::size_t>> steps_of; // by obligation
+        for (const auto i : ancestry(proof)) {
+            const auto& o = *outcomes_[i].obligation;
+            std::vector<std::size_t> uses;
+            for (const auto& use : o.uses) {
+                const auto& used = steps_of.at(use.value);
+                uses.insert(uses.end(), used.begin(), used.end());
+            }
+            for (const auto& run : outcomes_[i].runs) {
+                if (i == proof && run.property != task_.goal->value) continue;
+                const auto n = std::to_string(steps_of[o.name.value].size());
+                steps_of[o.name.value].push_back(steps.size());
+                steps.push_back({o.name.value + (o.for_each ? "." + n : ""), run.property, run.cuts, uses,
+                                 o.depth ? o.depth->value : 1});
+            }
+        }
+        return steps;
     }
 
     // Rules 2 and 5: proved only from a kind or pdr proof of exactly the goal
@@ -1551,6 +1661,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
     Scratch scratch(output.parent_path(), ".crisp-ebmc.XXXXXX");
     std::string events;
     own_children();
+    if (task.certify.value) fs::remove_all(output / "cert"); // certificates of an earlier run
     if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
         !front::model_task(task) && !check_rtl(task, scratch.path, deadline)) {
         summary.error = true;
@@ -1633,6 +1744,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             if (!announced.count(line.name)) properties.push_back({line.name, "pending", {}});
     }
     if (properties.empty() && !failed && local.decided.empty()) none_checked(wait.timed_out);
+    std::vector<Claim> claims;
     for (std::size_t i = 0; i < properties.size(); ++i) {
         auto& p = properties[i];
         // Discovery alone carries no assertion result.
@@ -1695,12 +1807,21 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         }
         if (reported) progress.record("final", p);
         print_line(p, summary, start);
+        if (task.certify.value && p.status == "passed") {
+            summary.incomplete = true;
+            std::cout << "  certificate  " << p.name << "  none  a bounded result has no certificate\n";
+        }
+        if (task.certify.value && (p.status == "proved" || p.status == "refuted"))
+            claims.push_back({p.name, {}});
+        if (task.certify.value && p.status == "proved")
+            claims.back().steps = {{"proof", p.name, {}, {}, task.depth ? task.depth->value : 1}};
     }
     if (diagnostics) {
         std::ifstream log(scratch.path / "diagnostics.log");
         if (log.peek() != std::ifstream::traits_type::eof()) std::cerr << log.rdbuf();
         else if (failed && !rejected) std::cerr << "crisp: EBMC failed during verification\n";
     }
+    if (!claims.empty()) certify(task, claims, scratch.path, deadline, timeout, progress, summary);
     finish_local_vacuity(local, deadline, progress);
     for (const auto& line : local.lines)
         if (local.decided.count(line.name)) print_line(line, summary, start);

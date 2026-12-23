@@ -94,6 +94,41 @@ Obligations that do not depend on each other run at the same time, as many as
 `[resource] thread` allows; each may use the memory that `ram` gives. `timeout`
 covers the whole composition.
 
+### Certificates (`certify on`)
+
+With `certify on` in `[options]` (default `off`), Crisp writes a certificate of each `proved` or `refuted`
+property to `crisp-out/<task>/cert/<property>/` and runs `vmc-check` on it, a checker verified in Lean 4:
+
+```text
+  certificate  top.p_goal  VERIFIED SAFE  crisp-out/proof/cert/top.p_goal
+```
+
+| Result | Meaning |
+|---|---|
+| `VERIFIED SAFE`, `VERIFIED UNSAFE` | `vmc-check` accepted the proof or the counterexample |
+| `REJECTED` | `vmc-check` refused the certificate; exit status 2 |
+| `none` | no certificate, with the reason; exit status 3 unless a property is refuted |
+
+The design is `top.aag`, an AIGER file whose bad state is the violated property. Check a proof again with
+`vmc-check compose manifest.json` and a counterexample with `vmc-check cex top.aag witness`. A composed proof
+gets one certificate for the goal, with one circuit per obligation.
+
+The certificate covers `top.aag`, not the translation from Verilog to it. Assumptions are constraints of
+that file, and so are the drivers of cut nets; `vmc-check` does not test whether they contradict each other.
+
+Crisp needs these programs, from `PATH` or from the file that the variable names:
+
+| Program | Variable | Use |
+|---|---|---|
+| `vmc-check` | `CRISP_VMC_CHECK` | the checker |
+| `cadical` | `CRISP_CADICAL` | CaDiCaL, for the LRAT proofs; Lean 4 includes it |
+| `yosys-abc` | `CRISP_ABC` | optional: ABC, for an invariant when k-induction up to `depth` (without one, 1) fails |
+
+Crisp searches for this evidence itself, since EBMC does not export its invariants. `timeout` covers this
+search too, and `ram` is 8 GiB larger for it, because Lean reserves address space. Bounded results, properties
+that are not safety properties after Crisp's conversion, event slots and four-state values have no certificate.
+`certify on` requires `veval off`.
+
 ## RTL checks (`rtl-mode`)
 
 `rtl-mode relaxed` is the default. With `frontend native`, Crisp proceeds directly

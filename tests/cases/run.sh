@@ -1372,6 +1372,67 @@ for fixture in 1:counter:ic3 0:buechi:pdr 1:buechi:free_pdr 0:properties:pdr 1:r
     done
 done
 
+# certify on: without its tools the task does not start.
+CRISP_VMC_CHECK=$work/none run 2 certify
+has 'certify.salt:7: [options] certify on: vmc-check not found; set CRISP_VMC_CHECK or add its directory to PATH' err
+# With them, the verified checker decides a certificate of each verdict. A wrong certificate, or none, is reported.
+vmc_check=$(command -v "${CRISP_VMC_CHECK:-vmc-check}") || vmc_check=
+cadical=$(command -v "${CRISP_CADICAL:-cadical}") || cadical=
+if [[ -z $vmc_check || -z $cadical ]]; then
+    echo 'tests/cases/run.sh: SKIPPED the certify on tests: set CRISP_VMC_CHECK and CRISP_CADICAL' >&2
+else
+    # A changed copy of the certificate in $cert, made by a command, must be rejected.
+    tampered() {
+        rm -rf tampered
+        cp -r "$cert" tampered
+        (cd tampered && eval "$1")
+        if "$vmc_check" "${@:2}" >out 2>err; then
+            cat out >&2
+            echo "vmc-check accepted a certificate after: $1" >&2
+            exit 1
+        fi
+        has REJECTED
+    }
+    run 1 certify verdicts
+    has '  certificate  certify.p_low  VERIFIED UNSAFE  crisp-out/certify_verdicts/cert/certify.p_low'
+    # A property that only an invariant from ABC proves.
+    if command -v "${CRISP_ABC:-yosys-abc}" >/dev/null; then
+        [[ -s crisp-out/certify_verdicts/cert/certify.p_even/proof/inv.aig ]]
+        has '  certificate  certify.p_even  VERIFIED SAFE  crisp-out/certify_verdicts/cert/certify.p_even'
+    fi
+    cert=crisp-out/certify_verdicts/cert/certify.p_low
+    [[ $("$vmc_check" cex "$cert/top.aag" "$cert/witness") == 'VERIFIED UNSAFE' ]]
+    tampered "sed -i '4,\$s/1/0/g' witness" cex tampered/top.aag tampered/witness
+    CRISP_ABC=$work/none run 1 certify verdicts
+    has '  certificate  certify.p_even  none  certify.p_even is not 1-inductive, and yosys-abc, which finds invariants, is not'
+    [[ ! -e crisp-out/certify_verdicts/cert/certify.p_even ]]
+    run 3 certify bounded
+    has '  certificate  certify.p_low  none  a bounded result has no certificate'
+
+    run 0 certify-compose
+    cert=crisp-out/certify-compose/cert/certify.p_sum
+    has "  certificate  certify.p_sum  VERIFIED SAFE  $cert"
+    [[ $("$vmc_check" compose "$cert/manifest.json") == 'VERIFIED SAFE' ]]
+    [[ $("$vmc_check" kind "$cert/first/circuit.aig" "$cert/first") == 'VERIFIED SAFE' ]]
+    tampered "printf 'c\\na comment\\n' >> top.aag" compose tampered/manifest.json
+    # The hashes only detect damage. The proofs decide without them, too.
+    unhashed="sed -i '/sha256/,\$d; /lift/s/,\$/}/' manifest.json;"
+    rm -rf unhashed
+    cp -r "$cert" unhashed
+    (cd unhashed && eval "$unhashed")
+    [[ $("$vmc_check" compose unhashed/manifest.json) == 'VERIFIED SAFE' ]]
+    tampered "$unhashed : > first/kstep.lrat" compose tampered/manifest.json
+    tampered "$unhashed cp second/circuit.aig first/circuit.aig" compose tampered/manifest.json
+    tampered "$unhashed sed -i 's/\"hop\": 2/\"hop\": 0/' manifest.json" compose tampered/manifest.json
+    tampered "$unhashed sed -i '0,/\"inputs\": \[14, 20,/s//\"inputs\": [20, 14,/' manifest.json" compose tampered/manifest.json
+    # Crisp reports the answer of vmc-check, here on empty proofs.
+    printf '#!/bin/sh\n: > "$4"\nexit 20\n' > no-proof
+    chmod +x no-proof
+    CRISP_CADICAL=$work/no-proof run 2 certify-compose
+    has '  certify.p_sum  proved (composed)  '
+    has '  certificate  certify.p_sum  REJECTED  crisp-out/certify-compose/cert/certify.p_sum: '
+fi
+
 # Spec 50: BTOR2 and AIGER models run directly, with EBMC's property names and
 # verdicts (as ebmc FILE --k-induction --bound 5), and no vacuity check.
 run 1 model btor

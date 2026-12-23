@@ -44,6 +44,7 @@ void print_task(const Task& task) {
     if (task.frontend.value == Frontend::slang || task.multi_clock.source)
         std::cout << ", multi-clock " << spelling(task.multi_clock.value);
     if (task.four_state.value) std::cout << ", four-state on";
+    if (task.certify.value) std::cout << ", certify on";
     if (task.clock_gate_contract) {
         const auto& contract = task.clock_gate_contract->value;
         std::cout << ", clock-gate-contract " << contract.file.string();

@@ -1,0 +1,24 @@
+# certify on: vmc-check decides a certificate of each verdict.
+[tasks]
+verdicts
+bounded
+
+[options]
+certify on
+verdicts: mode pdr
+verdicts: properties certify.p_even
+verdicts: properties certify.p_low
+bounded: mode bmc
+bounded: depth 1
+bounded: properties certify.p_low
+
+[files]
+certify.sv
+
+[design]
+top certify
+clock clk
+reset rst high
+
+[resource]
+timeout 10

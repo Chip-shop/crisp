@@ -25,14 +25,29 @@ using Deadline = std::chrono::steady_clock::time_point;
 // lower runs veval's lowering (spec 25) instead of the engine. instances
 // lists the elaborated instances an obligation's for PATTERN selects (spec 47).
 // control reports the verdict of a composed proof's control, with no witness.
-// trigger is vacuity on the SAT backend.
-enum class EngineRun { validate_reset, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, instances, control };
+// trigger is vacuity on the SAT backend. certify writes a certificate of a verdict to SCRATCH/cert.
+enum class EngineRun {
+    validate_reset, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, instances, control, certify
+};
+
+// certify on: one check of a proof, and what it needs to be certified.
+struct ProofStep {
+    std::string id, property;      // id: the name of its directory
+    std::vector<std::string> cuts;
+    std::vector<std::size_t> uses; // the earlier steps whose properties it assumes
+    std::uint64_t depth = 1;       // the largest k-induction to try before an invariant
+};
+struct Certification {
+    std::vector<ProofStep> steps;  // the last one proves the goal; none for a counterexample
+    std::string vmc_check, cadical, abc; // abc: empty if it is not installed
+};
 
 // The extra inputs of one obligation of a composed proof (spec 47).
 struct ObligationInputs {
     std::vector<std::string> assume; // proved lemmas: these assertions become assumptions (rule 4)
     std::vector<std::string> cuts;   // nets to free, passed verbatim to EBMC's cutpoints (E47)
     std::string for_each;            // EngineRun::instances: the instance PATTERN, relative to the top
+    Certification certification{};   // EngineRun::certify
 };
 
 // Relaxed Slang can miss distinct clocks in sibling instances. Explicit
@@ -63,8 +78,9 @@ void run_shallow_bmc(Deadline, const std::function<void(const Witness&)>& search
 // The wildcards of properties PATTERN (spec 20).
 using front::pattern_matches;
 
-// The directories of PATH, searched as by execvp.
-bool on_path(const std::string& program);
+// The directories of PATH, searched as by execvp: the program's file, or empty.
+std::string find_on_path(const std::string& program);
+inline bool on_path(const std::string& program) { return !find_on_path(program).empty(); }
 
 // The detail of a task the engine stopped before any check because the
 // environment lacks a tool the task needs. Formatted like check_options.

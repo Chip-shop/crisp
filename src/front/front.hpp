@@ -93,6 +93,8 @@ struct Task {
     Setting<Frontend> frontend{Frontend::native, {}};
     Setting<MultiClock> multi_clock{MultiClock::automatic, {}};
     Setting<bool> four_state{false, {}};
+    // Write a certificate of each verdict and have the verified checker vmc-check decide it.
+    Setting<bool> certify{false, {}};
     std::optional<Setting<ClockGateContract>> clock_gate_contract;
     std::optional<Setting<std::uint64_t>> depth;
     // [options] properties PATTERN, merged in file order; empty selects all assertions.
