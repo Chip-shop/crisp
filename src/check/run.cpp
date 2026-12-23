@@ -494,18 +494,25 @@ public:
     }
 };
 
-std::string file_name(const std::string& name) {
+// The file or directory called name, with suffix. A longer one than the 255 bytes a file system accepts keeps its start
+// and the hash of the whole name; no short name contains the "%~" between them.
+std::string file_name(const std::string& name, const std::string& suffix = {}) {
     std::string file;
     for (char c : name) {
         if (c == '/') file += "%2F";
         else if (c == '%') file += "%25";
         else file += c;
     }
-    return file;
+    constexpr std::size_t limit = 255;
+    if (file.size() + suffix.size() > limit) {
+        const auto tail = "%~" + sha256(name);
+        file = file.substr(0, limit - tail.size() - suffix.size()) + tail;
+    }
+    return file + suffix;
 }
 
 fs::path wave_path(const front::Task& task, const std::string& name) {
-    return task_output_dir(task) / (file_name(name) + ".vcd");
+    return task_output_dir(task) / file_name(name, ".vcd");
 }
 
 // Rename publishes a complete trace and replaces an existing file atomically.
@@ -800,7 +807,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
             decided[job.property] = {job.property, "passed",
                                      "passed in " + job.instance + " (veval), " + detail + context};
         } else if (status == "refuted") {
-            const auto wave = task_output_dir(task) / "veval" / file_name(job.property) / (file_name(job.instance) + ".vcd");
+            const auto wave = task_output_dir(task) / "veval" / file_name(job.property) / file_name(job.instance, ".vcd");
             if (!detail.empty()) {
                 detail = "local counterexample in " + job.instance + " (" + detail + ")" + context;
                 notes[job.property].push_back(detail);
@@ -1042,9 +1049,8 @@ private:
         }
         if (result.status == "refuted") {
             // An obligation's counterexample is its own evidence; it never refutes the goal (rule 5).
-            auto name = file_name(label);
-            if (!instance.empty()) name += "." + file_name(instance);
-            const auto wave = task_output_dir(task_) / "obligations" / (name + ".vcd");
+            const auto name = instance.empty() ? label : label + "." + instance;
+            const auto wave = task_output_dir(task_) / "obligations" / file_name(name, ".vcd");
             if (result.detail.empty() && publish_file(dir / "0.vcd", wave, deadline_)) result.detail = wave.string();
         }
         return result;
@@ -1509,7 +1515,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
                 }
                 if (lasso_json_enabled()) {
                     const auto from = scratch.path / (std::to_string(i) + ".witness.json");
-                    const auto name = file_name(p.name) + "." + progress.artifact_tag() + ".witness.json";
+                    const auto name = file_name(p.name, "." + progress.artifact_tag() + ".witness.json");
                     const auto certificate = dest.parent_path() / name;
                     try {
                         if (fs::is_regular_file(from)) {

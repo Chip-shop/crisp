@@ -22,7 +22,8 @@ number of parallel build jobs (default 4), for example `make JOBS=2`.
 The token proof exits with status 0 and reports `token_formal.p_no_conflict` as
 `proved`. Crisp prints the path of the per-run TSV under
 `crisp-out/token_prove/`. Counterexample waveforms, when available, are VCDs
-in the corresponding task output directory.
+in the corresponding task output directory. The file name is the property name;
+one that is too long is cut, and ends in `%~` and a hash of the whole name.
 
 Crisp takes a `.salt` file and optional task names. Use the `[files]` section
 for sources, `[design]` for the top module, `[options]` for the verification

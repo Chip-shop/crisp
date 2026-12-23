@@ -1382,6 +1382,14 @@ for case in 'btor count_full stuck_set' 'aag output0 output1'; do
     has "$proved  proved"
 done
 
+# A name longer than a file name may be gives one file per name, which starts with the name and ends in its hash.
+run 1 long-name whole
+[[ $(grep -c ' refuted .* crisp-out/long-name_whole/long_top\.p_long_name_.*%~[0-9a-f]\{64\}\.vcd' out) == 2 ]]
+for wave in crisp-out/long-name_whole/*.vcd; do valid_vcd "$wave"; done
+[[ $(ls crisp-out/long-name_whole/*.vcd | wc -l) == 2 ]]
+run 3 long-name local
+valid_vcd crisp-out/long-name_local/veval/*/*.vcd
+
 # Spec 55 M3: opt-in frontend slang, keeping native as the omitted-key default.
 for fe_task in default_fe native_fe slang_relaxed; do
     run 1 frontend-slang "$fe_task"
