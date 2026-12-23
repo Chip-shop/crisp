@@ -1327,7 +1327,7 @@ run 3 compose-bmc
 has ' --coi-seed ' crisp-out/compose-bmc/compose-report.md
 has ' --coi ' crisp-out/compose-bmc/compose-report.md
 compose_verdicts() {
-    cut -f1-4,6 "$(progress_file)"
+    cut -f1-4,6 "$(progress_file)" | sort
 }
 for fixture in compose:0 compose-bmc:3 compose-other:3 compose-cut:3 compose-dup:0 compose-for:0; do
     run "${fixture#*:}" "${fixture%:*}"
