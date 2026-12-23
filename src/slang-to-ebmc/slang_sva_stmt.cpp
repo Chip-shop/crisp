@@ -409,6 +409,9 @@ exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
     if(ref && ctx.design.top_inputs.contains(&ref->symbol))
       return boolean(exprs.expression(*ref), ctx.semantics.four_state);
   }
+  auto &samples = assertions.samples;
+  samples.unsampled = true;
+  const ScopeGuard restore([&] { samples.unsampled = false; });
   return boolean(exprs.expression(e), ctx.semantics.four_state);
 }
 

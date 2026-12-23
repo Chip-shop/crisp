@@ -647,6 +647,9 @@ exprt expr_lowerert::current_sample(const CallExpression &call) const
     sample.set(ID_function, "$sampled");
     return sample;
   }
+  // The sample of zero ticks ago keeps the value before the clock edge.
+  if(samples.unsampled)
+    return verilog_past_exprt{value, from_integer(0, integer_typet{})};
   return value;
 }
 

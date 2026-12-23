@@ -10,6 +10,7 @@
 #include <util/arith_tools.h>
 #include <util/bitvector_types.h>
 #include <verilog/expr2verilog_class.h>
+#include <verilog/verilog_expr.h>
 #include <verilog/verilog_types.h>
 
 namespace veval::frontend {
@@ -169,6 +170,9 @@ private:
             const auto& bits = to_extractbits_expr(e);
             return select(bits.src(), bits.index(), to_bitvector_type(bits.type()).get_width(), false);
         }
+        // The slang front end writes $sampled in a disable condition as $past of zero ticks.
+        if (id == ID_verilog_past && to_verilog_past_expr(e).ticks() == 0)
+            return {Precedence::MAX, "$sampled(" + convert(to_verilog_past_expr(e).what()) + ')'};
         if (id == ID_implies) return convert_sva_binary("implies", to_binary_expr(e));
         if (id == ID_symbol && e.get_bool("#veval_sva_local"))
             return {Precedence::MAX, id2string(e.get("#veval_sva_local_name"))};
