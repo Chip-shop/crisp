@@ -1,0 +1,14 @@
+CORE
+signedness-cast.sv
+--frontend slang-strict -D FLAT --top main --bound 4
+^\[main\.p_bound\] .*: PROVED up to bound 4$
+^\[main\.p_signed\] .*: PROVED up to bound 4$
+^\[main\.p_named\] .*: PROVED up to bound 4$
+^\[main\.p_sequence\] .*: PROVED up to bound 4$
+^\[main\.p_always\] .*: PROVED up to bound 4$
+^\[main\.p_bad\] .*: REFUTED$
+^\[main\.c_negative\] .*: PROVED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend:

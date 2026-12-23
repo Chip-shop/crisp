@@ -761,6 +761,8 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
        (system_function(s->left->getFirstToken().rawText()) ==
           system_functiont::sampled ||
         system_function(s->left->getFirstToken().rawText()) ==
+          system_functiont::signedness_cast ||
+        system_function(s->left->getFirstToken().rawText()) ==
           system_functiont::bit_vector))))
     return written_call(*s);
   ctx.gap(at, "named assertion body");
