@@ -1162,6 +1162,10 @@ for task in disable disable_native; do
     [[ $(grep -c 'p_wrong  unknown .*local counterexample in disable_top\.u_child ' out) == 1 ]]
     [[ $(grep -c 'x_[a-z]*  unknown .*XZ-CONSTRUCT' out) == 2 ]]
 done
+run 3 veval sampled
+has 'sampled_top.p_ok  proved'
+has 'sampled_top.p_wrong  unknown'
+has 'veval: local counterexample in sampled_top.u_child '
 # $rose lowers to a bit-0 select: the local spec reads a scalar as itself and keeps v[0] on a vector. On slang, a sampled
 # value in a module with an instance is not supported yet: p_rose may be proved or unknown as UNSUPPORTED, nothing else.
 for task in rose_native rose_vector_native; do

@@ -31,6 +31,7 @@ localparam
 localparam_native
 disable
 disable_native
+sampled
 rose
 rose_native
 rose_vector
@@ -82,6 +83,7 @@ localparam: veval-localparam.sv
 localparam_native: veval-localparam.sv
 disable: veval-disable.sv
 disable_native: veval-disable.sv
+sampled: veval-sampled.sv
 rose: veval-rose.sv
 rose_native: veval-rose.sv
 rose_vector: veval-rose.sv
@@ -142,6 +144,7 @@ localparam: top localparam_top
 localparam_native: top localparam_top
 disable: top disable_top
 disable_native: top disable_top
+sampled: top sampled_top
 rose: top rose_top
 rose_native: top rose_top
 rose_vector: top rose_top
@@ -180,6 +183,7 @@ unreadable: rtl-mode relaxed
 drivers: frontend slang
 localparam: frontend slang
 disable: frontend slang
+sampled: frontend slang
 rose: frontend slang
 rose_vector: frontend slang
 unfinished: mode bmc

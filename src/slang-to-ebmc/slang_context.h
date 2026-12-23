@@ -367,6 +367,7 @@ struct sampling_statet
   const Symbol *active = nullptr;
   const exprt *edge = nullptr;
   bool control = false; // Abort or disable condition.
+  bool unsampled = false; // EBMC reads registers after the clock edge.
   bool shared = false;
   bool monitor = false;
   // Earliest frame after an attempt's start for each sampled call.

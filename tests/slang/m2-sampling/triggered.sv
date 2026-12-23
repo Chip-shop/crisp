@@ -11,6 +11,7 @@ module main(input bit clk, a, b);
   sampled: assert property (@(posedge clk) $sampled(a && b) == (a && b));
   nested: assert property (@(posedge clk) $past($sampled(a)) == last);
   disabled: assert property (@(posedge clk) disable iff ($sampled(last)) !last);
+  wrong_disabled: assert property (@(posedge clk) disable iff ($sampled(last)) last);
   range_ok: assert property (@(posedge clk) pair.triggered == ((last || older) && b));
   startup: assert property (@(posedge clk) delay.triggered == (seen && b));
   repeat_ok: assert property (@(posedge clk) twice.triggered == (last && a));
