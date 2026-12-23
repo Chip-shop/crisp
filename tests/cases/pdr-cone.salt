@@ -1,0 +1,14 @@
+# mode pdr on the cone of each property: the memories do not reach EBMC's IC3.
+[options]
+mode pdr
+
+[files]
+pdr-cone.sv
+
+[design]
+top pdr_cone
+clock clk
+reset rst_n low
+
+[resource]
+timeout 60

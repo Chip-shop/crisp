@@ -1349,6 +1349,29 @@ if grep -Eq -- ' --coi(-seed)? ' crisp-out/compose_proved/compose-report.md; the
     exit 1
 fi
 
+# mode pdr reduces the design to the cone of each property as well. Without the cone, this one times out.
+mkdir -p cone-runs
+CRISP_DUMP_DIR=$work/cone-runs run 1 pdr-cone
+[[ $(grep -l '^options: .* --new-ic3 .*--coi-seed ' cone-runs/*) ]]
+has_vacuity pdr_cone.p_credit proved triggered
+has_vacuity pdr_cone.p_three refuted triggered
+valid_vcd crisp-out/pdr-cone/pdr_cone.p_three.vcd
+# Parity: the same rows with and without the cone, with assumptions, several properties,
+# temporal properties, vacuity and veval's local checks.
+for fixture in 1:counter:ic3 0:buechi:pdr 1:buechi:free_pdr 0:properties:pdr 1:reset-low:pdr 0:vacuity:pdr \
+               0:vacuity-buechi:local_pdr 1:terminal-obligation:eight_allowed_pdr; do
+    IFS=: read -r expected design task <<< "$fixture"
+    for cone in seed plain off; do
+        CRISP_COMPOSE_COI=$cone run "$expected" "$design" "$task"
+        compose_verdicts > "verdicts-$cone"
+        if ! cmp -s verdicts-seed "verdicts-$cone"; then
+            diff verdicts-seed "verdicts-$cone" >&2
+            echo "$design $task: verdicts differ between --coi-seed and CRISP_COMPOSE_COI=$cone" >&2
+            exit 1
+        fi
+    done
+done
+
 # Spec 50: BTOR2 and AIGER models run directly, with EBMC's property names and
 # verdicts (as ebmc FILE --k-induction --bound 5), and no vacuity check.
 run 1 model btor
