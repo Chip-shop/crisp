@@ -1149,8 +1149,12 @@ has '1 task, 0 proved, 0 passed, 0 refuted, 2 unknown'
 run 0 veval unconnected
 has 'proved in unreset_top.u_child (veval); checked without reset: no input of unreset_top.u_child is connected to rst'
 # Body parameters are local (1800-2017 6.20.1): the local spec passes W only, which slang accepts.
-run 0 veval localparam
-has 'proved in localparam_top.u_child (veval)'
+# The other overrides stay, so the two mutants keep their local counterexamples.
+for task in localparam localparam_native; do
+    run 3 veval "$task"
+    has 'localparam_top.u_child.p_child  proved'
+    [[ $(grep -Ec 'p_(inv|type)  unknown .*local counterexample in localparam_top\.u_child ' out) == 2 ]]
+done
 # $rose lowers to a bit-0 select: the local spec reads a scalar as itself and keeps v[0] on a vector. On slang, a sampled
 # value in a module with an instance is not supported yet: p_rose may be proved or unknown as UNSUPPORTED, nothing else.
 for task in rose_native rose_vector_native; do

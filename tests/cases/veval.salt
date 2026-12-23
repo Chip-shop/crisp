@@ -28,6 +28,7 @@ aliases
 aliases_no_reset
 resident
 localparam
+localparam_native
 rose
 rose_native
 rose_vector
@@ -76,6 +77,7 @@ aliases: veval-reset.sv
 aliases_no_reset: veval-reset.sv
 resident: veval-resident.sv
 localparam: veval-localparam.sv
+localparam_native: veval-localparam.sv
 rose: veval-rose.sv
 rose_native: veval-rose.sv
 rose_vector: veval-rose.sv
@@ -133,6 +135,7 @@ aliases_no_reset: top alias_top
 aliases: reset board_rst high
 resident: top resident_top
 localparam: top localparam_top
+localparam_native: top localparam_top
 rose: top rose_top
 rose_native: top rose_top
 rose_vector: top rose_top

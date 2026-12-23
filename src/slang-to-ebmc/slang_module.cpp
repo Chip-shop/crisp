@@ -970,15 +970,43 @@ void loweringt::declaration_item(const ValueSymbol &s)
        ctx.design.redeclarations.count(s.getSyntax())));
 }
 
+// A parameter whose declaration has no native record, by name only. veval has
+// to know which parameters an instance can override (1800-2017 6.20.1). The
+// items also hold the localparams of generate blocks, by their bare names, so
+// #localparam marks the ones of the module itself.
+void loweringt::parameter_kind(std::string_view name, bool local)
+{
+  if(current.names.scope->asSymbol().kind != SymbolKind::InstanceBody)
+    return;
+  verilog_declaratort d;
+  d.id(ID_parameter);
+  d.type() = typet{ID_nil};
+  d.set(ID_base_name, std::string(name));
+  d.value().make_nil();
+  verilog_module_itemt item{local ? ID_local_parameter_decl : ID_parameter_decl};
+  item.type() = typet{local ? ID_nil : ID_type};
+  if(local)
+    item.set(ID_C_localparam, true);
+  item.add_to_operands(std::move(d));
+  current.items.module_items().push_back(std::move(item));
+}
+
 void loweringt::parameter_item(const ParameterSymbol &parameter)
 {
-  if(parameter.isPortParam() || parameter.isFromGenvar())
+  if(parameter.isFromGenvar())
     return;
+  const auto record_local = [&]
+  {
+    if(parameter.isLocalParam())
+      parameter_kind(parameter.name, true);
+  };
+  if(parameter.isPortParam())
+    return record_local();
   const auto &type = *parameter.getDeclaredType();
   const auto *written = type.getTypeSyntax();
   const auto *init = type.getInitializerSyntax();
   if(!written || !init)
-    return;
+    return record_local();
   auto raw = types.declaration_type(written);
   auto value =
     parameter.isOverridden()
@@ -987,7 +1015,7 @@ void loweringt::parameter_item(const ParameterSymbol &parameter)
                                .value}
       : types.written_constant(*init);
   if(!value || !raw)
-    return;
+    return record_local();
   verilog_declaratort d;
   d.id(ID_parameter);
   d.type() = typet{ID_nil};
@@ -999,6 +1027,10 @@ void loweringt::parameter_item(const ParameterSymbol &parameter)
     verilog_module_itemt item{
       parameter.isLocalParam() ? ID_local_parameter_decl : ID_parameter_decl};
     item.type() = std::move(*raw);
+    if(
+      parameter.isLocalParam() &&
+      current.names.scope->asSymbol().kind == SymbolKind::InstanceBody)
+      item.set(ID_C_localparam, true);
     items.push_back(std::move(item));
     current.last_declaration = written;
   }
@@ -1968,6 +2000,8 @@ bool loweringt::nested_member(
   {
     if(declarations)
       declare_type_parameter(*p, declarations->builder);
+    else if(!p->isLocalParam())
+      parameter_kind(p->name, false);
   }
   else if(s.kind == SymbolKind::ForwardingTypedef)
   {
@@ -2109,6 +2143,7 @@ void loweringt::module_item(
   }
   case SymbolKind::Parameter:
     if(
+      s.as<ParameterSymbol>().isPortParam() ||
       scope.asSymbol().kind != SymbolKind::InstanceBody ||
       !current.names.module_source ||
       !current.names.module_source->header->ports ||

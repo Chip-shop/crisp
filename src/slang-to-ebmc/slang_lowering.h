@@ -128,6 +128,7 @@ class loweringt
   struct reset_collectort;
   void declare_reset(const ProceduralBlockSymbol &, design_indext &);
   void parameter_item(const ParameterSymbol &parameter);
+  void parameter_kind(std::string_view name, bool local);
   void declaration(
     const symbolt &symbol,
     const irep_idt &kind,
