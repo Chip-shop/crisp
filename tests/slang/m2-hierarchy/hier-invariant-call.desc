@@ -1,0 +1,10 @@
+CORE
+hier-invariant-call.sv
+--frontend slang-strict --top main --bound 4
+^\[main\.p_good\] .*: PROVED up to bound 4$
+^\[main\.p_guarded\] .*: PROVED up to bound 4$
+^\[main\.p_wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+slang frontend:

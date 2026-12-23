@@ -632,14 +632,19 @@ bool is_property(const AssertionExpr &a)
 }
 } // namespace
 
-const SimpleAssertionExpr *state_predicate(const AssertionExpr &body)
+const SimpleAssertionExpr *
+state_predicate(const AssertionExpr &body, const design_indext *design)
 {
   auto *s = body.as_if<SimpleAssertionExpr>();
   if(!s || s->repetition)
     return nullptr;
   bool pure = true;
   s->expr.visit(makeVisitor(
-    [&](auto &, const CallExpression &) { pure = false; },
+    [&](auto &visitor, const CallExpression &call)
+    {
+      pure &= design && design->pure_call(call);
+      visitor.visitDefault(call);
+    },
     [&](auto &, const AssertionInstanceExpression &) { pure = false; }));
   return pure ? s : nullptr;
 }

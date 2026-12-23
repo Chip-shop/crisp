@@ -1,0 +1,8 @@
+CORE
+hier-invariant-call.sv
+--frontend slang -D SAMPLED --top main --bound 4
+^\[main\.p_good\] .*: PROVED up to bound 4$
+^\[main\.p_sampled\] .*: UNSUPPORTED: non-Boolean invariant$
+^EXIT=10$
+^SIGNAL=0$
+--

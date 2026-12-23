@@ -64,7 +64,10 @@ enum class assertion_checkt
 };
 const ConcurrentAssertionStatement *
 module_assertion(const ProceduralBlockSymbol &);
-const SimpleAssertionExpr *state_predicate(const AssertionExpr &);
+// A Boolean over the current state, without calls. A caller with a complete
+// function index may also allow proven pure calls.
+const SimpleAssertionExpr *
+state_predicate(const AssertionExpr &, const design_indext *design = nullptr);
 bool declared_disable(const AssertionExpr &);
 bool parameterized_assertion(const syntax::SyntaxNode &);
 // Dominance order: none < cost < unsafe. Any unsafe hazard overrides a
