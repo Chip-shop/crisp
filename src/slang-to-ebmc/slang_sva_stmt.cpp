@@ -1618,6 +1618,12 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
       }
       return;
     }
+    if(function == system_functiont::signedness_cast)
+    {
+      // Like a conversion, a cast follows its operand.
+      visitDefault(c);
+      return;
+    }
     if(function == system_functiont::bit_vector)
     {
       // Keep the hierarchy guard against observing projected X/Z bits.
@@ -1912,6 +1918,7 @@ void sva_lowerert::check_property_calls(propertyt &p)
       const auto name = call.getSubroutineName();
       const auto function = system_function(name);
       if(
+        function == system_functiont::signedness_cast ||
         function == system_functiont::bit_vector ||
         function == system_functiont::enum_method)
         return visitor.visitDefault(call);
