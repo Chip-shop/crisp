@@ -8,6 +8,7 @@ module main(input wire clk, input logic [3:0] a);
   delay: assert property (@(posedge clk) ##1 $past(w) <= t);
   next_q: assert property (@(posedge clk) 1 |=> q == $past(a));
   next_bad: assert property (@(posedge clk) 1 |=> q != $past(a));
+  onehot: assert property (@(posedge clk) $onehot(a) |=> $onehot($past(a)));
   deep: assert property (@(posedge clk) ##2 $past(t, 2) + 4'd2 >= t);
   deep_bad: assert property (@(posedge clk) ##2 $past(t, 2) + 4'd1 >= t);
   seq: assert property (@(posedge clk) t == 4'd1 ##1 t == 4'd2 |=> $past(t, 2) == 4'd1);

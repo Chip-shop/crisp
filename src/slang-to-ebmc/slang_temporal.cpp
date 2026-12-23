@@ -942,8 +942,14 @@ int64_t history_walk(
   const auto record = [&](const Expression &e)
   {
     e.visit(makeVisitor(
-      [&](auto &, const CallExpression &call)
+      [&](auto &visitor, const CallExpression &call)
       {
+        // The operand, which may be a $past, is read at the same frame.
+        const auto function = system_function(call.getSubroutineName());
+        if(
+          function == system_functiont::signedness_cast ||
+          function == system_functiont::bit_vector)
+          return visitor.visitDefault(call);
         // A frame before the attempt's start counts as 0, which denies.
         const auto f = uint32_t(std::clamp<int64_t>(o, 0, UINT32_MAX));
         if(call.isSystemCall())
