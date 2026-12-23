@@ -93,7 +93,7 @@ void find_shallow_matches(cmdlinet smt, const transition_systemt& system, const 
     if (!smt.isset("minisat")) smt.set("yices");
     auto container = ebmc_solver_factory(smt)(ns, messages);
     auto& solver = container.decision_procedure();
-    // An obligation's cone: EBMC's plain one, on which a match extends to the whole design.
+    // A cone is EBMC's plain one here, on which a match extends to the whole design.
     if (smt.isset("coi") || smt.isset("coi-seed")) {
         exprt::operandst seeds;
         for (const auto& p : assumptions.properties) seeds.push_back(p.normalized_expr);

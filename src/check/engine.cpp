@@ -217,10 +217,12 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     // Spec 47: an obligation checks one property of the whole design, often with
     // cut nets; EBMC reduces the model to the cone of that property and of every
     // assumption, which includes the injected lemmas (ebmc/k_induction.cpp).
+    // mode pdr checks one property at a time and reduces the model the same way.
     // New IC3 and k-induction take --coi-seed (E49b), which also drops the general
     // constraints not connected to that cone and certifies refutations on the full model.
-    // CRISP_COMPOSE_COI=plain|off is a hidden switch for the make-test parity case only.
-    if (!task.obligations.empty()) {
+    // CRISP_COMPOSE_COI=plain|off is a hidden switch for the make-test parity cases only.
+    // EBMC takes --coi-seed only on Verilog input.
+    if (!task.obligations.empty() || (task.mode.value == Mode::pdr && !front::model_task(task))) {
         const char* switch_value = std::getenv("CRISP_COMPOSE_COI");
         const std::string cone = switch_value ? switch_value : "";
         const bool seed = task.mode.value == Mode::pdr || task.mode.value == Mode::kind;
@@ -437,7 +439,7 @@ struct Resident {
 
 namespace {
 // Spec 52: the options of command_line(), for one check on the session.
-resident_check_requestt resident_request(const front::Task& task) {
+resident_check_requestt resident_request(const front::Task& task, const cmdlinet& cmd) {
     using enginet = resident_check_requestt::enginet;
     const auto mode = task.mode.value;
     const bool bounded = mode == Mode::bmc || mode == Mode::kind;
@@ -448,6 +450,8 @@ resident_check_requestt resident_request(const front::Task& task) {
     if (bounded && task.level.value == front::Level::word) request.solver = "yices";
     // Crisp lowers kind and pdr properties through Spot itself (vacuity.cpp check()).
     request.buechi = mode == Mode::kind || mode == Mode::pdr;
+    request.coi = cmd.isset("coi");
+    request.coi_seed = cmd.isset("coi-seed");
     for (const auto& pattern : task.properties) request.properties.push_back(pattern.value);
     return request;
 }
@@ -519,7 +523,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     };
     const auto undriven_overrides = overrides(task);
     // Spec 52: the session's design, its reset applied when it opened.
-    const auto request = resident ? resident_request(task) : resident_check_requestt{};
+    const auto request = resident ? resident_request(task, cmd) : resident_check_requestt{};
     std::optional<resident_modelt> built;
     if (resident) built = answer(resident->session->model(request, messages));
     auto system = built ? std::optional{std::move(built->model)}
