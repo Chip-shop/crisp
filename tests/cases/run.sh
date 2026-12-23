@@ -1155,6 +1155,13 @@ for task in localparam localparam_native; do
     has 'localparam_top.u_child.p_child  proved'
     [[ $(grep -Ec 'p_(inv|type)  unknown .*local counterexample in localparam_top\.u_child ' out) == 2 ]]
 done
+# disable iff (rst_ni !== '0) is an ordinary predicate; X and Z matter elsewhere.
+for task in disable disable_native; do
+    run 3 veval "$task"
+    [[ $(grep -c 'p_[a-z]*  proved .*proved in disable_top\.u_child (veval)' out) == 4 ]]
+    [[ $(grep -c 'p_wrong  unknown .*local counterexample in disable_top\.u_child ' out) == 1 ]]
+    [[ $(grep -c 'x_[a-z]*  unknown .*XZ-CONSTRUCT' out) == 2 ]]
+done
 # $rose lowers to a bit-0 select: the local spec reads a scalar as itself and keeps v[0] on a vector. On slang, a sampled
 # value in a module with an instance is not supported yet: p_rose may be proved or unknown as UNSUPPORTED, nothing else.
 for task in rose_native rose_vector_native; do
