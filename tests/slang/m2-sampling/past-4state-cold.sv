@@ -10,6 +10,8 @@ module main(input wire clk, input logic r);
   ante: assert property (@(posedge clk) $past(t) == 4'd0 |=> t != 4'd0);
   fusion: assert property (@(posedge clk) (t == 4'd0) [*0:1] ##1 $past(t) <= t);
   abort_cond: assert property (@(posedge clk) accept_on ($past(r)) t != 4'd15);
+  cast: assert property (@(posedge clk) $unsigned($past(t)) <= t);
+  onehot: assert property (@(posedge clk) $onehot0($past(t)) |-> 1);
   // An empty antecedent match: |=> starts at the attempt's first frame.
   empty_next: assert property (@(posedge clk) 1[*0] |=> $past(t) <= t);
   // empty ##2 s is ##1 s: frame 1 < depth 2.

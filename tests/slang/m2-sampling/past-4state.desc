@@ -4,6 +4,7 @@ past-4state.sv
 ^\[main\.delay\] .*: PROVED up to bound 8$
 ^\[main\.next_q\] .*: PROVED up to bound 8$
 ^\[main\.next_bad\] .*: REFUTED$
+^\[main\.onehot\] .*: PROVED up to bound 8$
 ^\[main\.deep\] .*: PROVED up to bound 8$
 ^\[main\.deep_bad\] .*: REFUTED$
 ^\[main\.seq\] .*: PROVED up to bound 8$
