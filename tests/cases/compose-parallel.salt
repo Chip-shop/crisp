@@ -1,0 +1,31 @@
+# Each hard obligation takes all the time there is. With two threads both run;
+# with one the second never starts.
+[tasks]
+two
+one
+
+[options]
+mode compose
+goal unfinished_top.p_hard
+
+[obligation first]
+mode kind
+depth 1
+property unfinished_top.p_hard
+
+[obligation second]
+mode kind
+depth 2
+property unfinished_top.p_hard
+
+[files]
+veval-unfinished.sv
+
+[design]
+top unfinished_top
+clock clk
+
+[resource]
+timeout 2s
+two: thread 2
+one: thread 1

@@ -129,12 +129,20 @@ int end_group(pid_t pid) {
     return reap(pid);
 }
 
+bool has_exited(pid_t pid) {
+    siginfo_t info{};
+    while (::waitid(P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0)
+        if (errno != EINTR) throw os_error("wait for a child process");
+    return info.si_pid == pid;
+}
+
 Wait wait_group(pid_t pid, Clock::time_point deadline, const Progress& progress) {
     return wait_leader(pid, deadline, progress, end_group);
 }
 
 #ifndef __APPLE__
 pid_t fork_session() { return fork_group(); }
+int end_session(pid_t pid) { return end_group(pid); }
 Wait wait_session(pid_t pid, Clock::time_point deadline, const Progress& progress) {
     return wait_group(pid, deadline, progress);
 }
@@ -177,7 +185,7 @@ pid_t fork_session() {
     return pid;
 }
 
-static int end_session(pid_t pid) {
+int end_session(pid_t pid) {
     const auto limit = Clock::now() + std::chrono::seconds(5);
     do {
         std::size_t active = 0;

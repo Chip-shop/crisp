@@ -32,6 +32,9 @@ pid_t fork_session();
 pid_t fork_group();
 // SIGKILL and reap a group, or what fork_session started. Returns the wait status.
 int end_group(pid_t pid);
+int end_session(pid_t pid);
+// Whether the leader has exited. It stays unreaped until its group or session is ended.
+bool has_exited(pid_t pid);
 
 struct Wait {
     int status = 0;

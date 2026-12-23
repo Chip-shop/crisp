@@ -1,0 +1,23 @@
+# The goal's trigger is unreachable, which takes the lemma to show.
+[options]
+mode compose
+goal compose.p_never
+
+[obligation same]
+mode kind
+depth 1
+property compose.p_same
+
+[obligation close]
+mode kind
+depth 1
+use same
+property compose.p_never
+
+[files]
+compose.sv
+
+[design]
+top compose
+clock clk
+reset rst high

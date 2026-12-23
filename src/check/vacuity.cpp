@@ -10,6 +10,7 @@
 #include <ebmc/property_checker.h>
 #include <temporal-logic/normalize_property.h>
 #include <temporal-logic/rewrite_sva_sequence.h>
+#include <trans-word-level/cone_of_influence.h>
 #include <trans-word-level/lasso.h>
 #include <trans-word-level/unwind.h>
 #include <util/exception_utils.h>
@@ -89,9 +90,16 @@ void find_shallow_matches(cmdlinet smt, const transition_systemt& system, const 
     instrument_past(model, assumptions);
     if (has_past(model, assumptions)) return;
     const namespacet ns(model.symbol_table);
-    smt.set("yices");
+    if (!smt.isset("minisat")) smt.set("yices");
     auto container = ebmc_solver_factory(smt)(ns, messages);
     auto& solver = container.decision_procedure();
+    // An obligation's cone: EBMC's plain one, on which a match extends to the whole design.
+    if (smt.isset("coi") || smt.isset("coi-seed")) {
+        exprt::operandst seeds;
+        for (const auto& p : assumptions.properties) seeds.push_back(p.normalized_expr);
+        for (const auto& id : pending) seeds.push_back(probes.at(id).normalized_expr);
+        model.trans_expr = cone_of_influence(model.trans_expr, seeds).trans;
+    }
     unwind(model.trans_expr, messages, solver, frames, ns);
     for (const auto& p : assumptions.properties) {
         const auto& expr = p.normalized_expr;
@@ -219,6 +227,16 @@ std::optional<exprt> local_implication(exprt original) {
     return original;
 }
 
+cmdlinet without_certification(cmdlinet cmd) {
+    cmd.set("finite-prefix");
+    // EBMC takes --coi-seed only with strict witness certification; keep the plain cone.
+    if (cmd.isset("coi-seed")) {
+        cmd.set("coi-seed", false);
+        cmd.set("coi");
+    }
+    return cmd;
+}
+
 bool has_antecedent(const exprt& original) {
     exprt::operandst disabled;
     return implication(original, disabled) != nullptr;
@@ -327,14 +345,7 @@ void check_antecedents(const cmdlinet& cmd, const transition_systemt& system, co
             throw std::runtime_error("duplicate antecedent symbol: " + id2string(probe.identifier));
         queries.properties.push_back(probe);
     }
-    auto auxiliary = cmd;
-    auxiliary.set("finite-prefix");
-    // EBMC takes --coi-seed only with strict witness certification; this search keeps the plain cone.
-    if (auxiliary.isset("coi-seed")) {
-        auxiliary.set("coi-seed", false);
-        auxiliary.set("coi");
-    }
-    auto exact = check(auxiliary, model, queries, task, messages);
+    auto exact = check(without_certification(cmd), model, queries, task, messages);
     for (const auto& p : exact.properties)
         if (p.is_assumption() && !p.is_assumed()) throw std::runtime_error(p.status_as_string());
     for (const auto& p : exact.properties) {

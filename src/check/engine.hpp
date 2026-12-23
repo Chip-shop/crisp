@@ -24,7 +24,9 @@ using Deadline = std::chrono::steady_clock::time_point;
 
 // lower runs veval's lowering (spec 25) instead of the engine. instances
 // lists the elaborated instances an obligation's for PATTERN selects (spec 47).
-enum class EngineRun { validate_reset, solve, solve_with_lasso, solve_primary, vacuity, lower, instances };
+// control reports the verdict of a composed proof's control, with no witness.
+// trigger is vacuity on the SAT backend.
+enum class EngineRun { validate_reset, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, instances, control };
 
 // The extra inputs of one obligation of a composed proof (spec 47).
 struct ObligationInputs {
