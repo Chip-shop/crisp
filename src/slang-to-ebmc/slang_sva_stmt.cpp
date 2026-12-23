@@ -1801,13 +1801,14 @@ void sva_lowerert::check_property_form(propertyt &p) const
     !p.checked() || !u || u->op != UnaryAssertionOperator::Always || u->range)
     ctx.gap(p.at, p.description());
   // The generated wrapper can also carry a same-tick implication.
-  if(!state_predicate(u->expr))
+  const auto *design = &ctx.design;
+  if(!state_predicate(u->expr, design))
   {
     auto *b = u->expr.as_if<BinaryAssertionExpr>();
     if(
       !p.clock || !b ||
       b->op != BinaryAssertionOperator::OverlappedImplication ||
-      !state_predicate(b->left) || !state_predicate(b->right))
+      !state_predicate(b->left, design) || !state_predicate(b->right, design))
       ctx.gap(p.at, "non-Boolean invariant");
   }
   if(
