@@ -22,6 +22,18 @@
 namespace veval::sva {
 namespace {
 
+// Whether e is `a === c' or `a !== c' with a literal c free of X and Z. An X in
+// a then makes a differ from c, as some two-valued a does, so ordinary equality
+// covers the comparison.
+bool comparesWithKnownLiteral(const exprt& e) {
+    if (e.id() != ID_verilog_case_equality && e.id() != ID_verilog_case_inequality) return false;
+    return std::any_of(e.operands().begin(), e.operands().end(), [](const exprt& op) {
+        const auto& literal = skip_typecast(op);
+        return (literal.is_constant() || literal.id() == ID_verilog_unbased_unsized_literal) &&
+               id2string(literal.get(ID_value)).find_first_of("xXzZ?") == std::string::npos;
+    });
+}
+
 // What a written condition uses that its lowered form no longer shows, also in
 // the named properties and the functions it calls.
 struct SourceScan {
@@ -30,8 +42,13 @@ struct SourceScan {
     bool samplingArguments = false;
     std::set<irep_idt> functions;
 
-    void visit(const exprt& e) {
-        if (xzOperator.empty()) xzOperator = xzConstruct(exprt{e.id()});
+    void visit(const exprt& e, bool isAbort = false) {
+        if (e.id() == ID_sva_disable_iff) {
+            visit(to_sva_disable_iff_expr(e).condition(), true);
+            visit(to_sva_disable_iff_expr(e).property());
+            return;
+        }
+        if (xzOperator.empty() && !(isAbort && comparesWithKnownLiteral(e))) xzOperator = xzConstruct(exprt{e.id()});
         if (e.id() == ID_sva_sequence_property_instance)
             visit(to_sva_sequence_property_instance_expr(e).declaration().cond());
         if (e.id() == ID_function_call) {
@@ -44,7 +61,7 @@ struct SourceScan {
                 if (const auto* function = source.lookup(id)) visit(function->value);
             }
         }
-        for (const auto& op : e.operands()) visit(op);
+        for (const auto& op : e.operands()) visit(op, isAbort);
     }
 };
 
