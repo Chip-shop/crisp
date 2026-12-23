@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "certify.hpp"
 #include "vacuity.hpp"
 #include "wave.hpp"
 #include "witness.hpp"
@@ -11,11 +12,16 @@
 #include <ebmc/ebmc_version.h>
 #include <ebmc/format_hooks.h>
 #include <ebmc/hwmcc_witness.h>
+#include <ebmc/instrument_buechi.h>
+#include <ebmc/netlist.h>
+#include <ebmc/output_aiger.h>
 #include <ebmc/property_checker.h>
 #include <ebmc/resident_session.h>
 #include <ebmc/witness_lasso.h>
 #include <langapi/mode.h>
+#include <solvers/prop/literal_expr.h>
 #include <temporal-logic/temporal_logic.h>
+#include <trans-netlist/netlist.h>
 #include <util/arith_tools.h>
 #include <util/config.h>
 #include <util/exception_utils.h>
@@ -52,15 +58,16 @@ namespace crisp::check {
 // EBMC's property lowering and checker consult the registry too, not only resident sessions.
 [[maybe_unused]] static const bool slang_registered = (slang_register_frontend(), true);
 
-bool on_path(const std::string& program) {
+std::string find_on_path(const std::string& program) {
     const char* path = std::getenv("PATH");
     std::string_view list = path ? path : "";
     while (true) {
         const auto end = list.find(':');
         const auto dir = list.substr(0, end);
         const auto file = (dir.empty() ? std::filesystem::path(".") : std::filesystem::path(dir)) / program;
-        if (::access(file.c_str(), X_OK) == 0 && std::filesystem::is_regular_file(file)) return true;
-        if (end == list.npos) return false;
+        if (::access(file.c_str(), X_OK) == 0 && std::filesystem::is_regular_file(file))
+            return std::filesystem::absolute(file).string();
+        if (end == list.npos) return {};
         list.remove_prefix(end + 1);
     }
 }
@@ -325,6 +332,11 @@ public:
 
 struct UndrivenError {};
 
+void assume(Property& p) {
+    p.original_expr = sva_assume_exprt{p.original_expr};
+    p.assumed();
+}
+
 // Spec 47 rule 4: a proved lemma holds on every chip trace, so the using
 // obligation assumes it. EBMC keeps an assertion's condition as its value and
 // an assumption's as sva_assume(condition), with the same normalized form.
@@ -346,8 +358,7 @@ std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::
             missing.push_back(name + ": " + found->status_as_string());
             continue;
         }
-        found->original_expr = sva_assume_exprt{found->original_expr};
-        found->assumed();
+        assume(*found);
     }
     return missing;
 }
@@ -359,7 +370,7 @@ std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::
 // sent as "cut-error" with EBMC's message, an input error (exit 2). Returns
 // false when the obligation cannot be checked.
 bool apply_cuts(transition_systemt& system, const front::Task& task, const std::vector<std::string>& patterns,
-                Reporter reporter, message_handlert& messages) {
+                Reporter reporter, message_handlert& messages, std::vector<cutpointt>* applied = nullptr) {
     if (patterns.empty()) return true;
     // The .salt clock and reset of every top-level module, by canonical name.
     std::vector<std::string> protected_names;
@@ -373,8 +384,9 @@ bool apply_cuts(transition_systemt& system, const front::Task& task, const std::
             if (signal) protected_names.push_back(id2string(symbol.base_name) + "." + *signal);
     }
     try {
-        for (const auto& cut : apply_cutpoints(system, patterns, protected_names, messages))
-            reporter.send(0, "cut", cut.to_string());
+        const auto cuts = apply_cutpoints(system, patterns, protected_names, messages);
+        for (const auto& cut : cuts) reporter.send(0, "cut", cut.to_string());
+        if (applied) *applied = cuts;
     } catch (const cutpoint_errort& error) {
         reporter.send(0, "cut-error", error.message);
         return false;
@@ -492,6 +504,117 @@ void check_resident(resident_sessiont& session, const resident_check_requestt& r
     for (auto& p : batch.properties) if (!p.is_assumption() && !p.is_disabled()) report(model, batch, p);
 }
 
+exprt::operandst conjuncts(const exprt& expr) {
+    if (expr.id() != ID_and) return {expr};
+    exprt::operandst result;
+    for (const auto& op : expr.operands())
+        for (auto& conjunct : conjuncts(op)) result.push_back(std::move(conjunct));
+    return result;
+}
+
+// certify on: write the design as an AIGER file and let certify.cpp add the evidence for the verdict. All circuits of
+// a proof are parts of this one netlist. A cut net that is not a register is an input here, and its driver a
+// constraint of its own, which the steps that cut the net leave out.
+void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& system, Verilog& language,
+             const Certification& plan, const fs::path& scratch, Reporter reporter, message_handlert& messages) {
+    if (system.slot_trace || task.four_state.value)
+        throw std::runtime_error("event slots and four-state values have no certificate");
+    const auto& steps = plan.steps;
+    const auto& goal = steps.empty() ? task.properties.front().value : steps.back().property;
+    std::vector<std::vector<cutpointt>> cuts;
+    std::map<irep_idt, exprt::operandst> drivers; // of the cut nets
+    for (const auto& step : steps) {
+        auto trial = system;
+        trial.main_symbol = &trial.symbol_table.lookup_ref(system.main_symbol->name);
+        if (!apply_cuts(trial, task, step.cuts, reporter, messages, &cuts.emplace_back()))
+            throw std::runtime_error("cannot apply the cuts of " + step.id);
+    }
+    // The connection of a child's input port is its driver, not a constraint on a free input.
+    for (const auto& port : system.verilog_bound_input_ports)
+        system.symbol_table.get_writeable_ref(port).is_input = false;
+    for (const auto& records : cuts)
+        for (const auto& cut : records) {
+            if (cut.kind == cutpointt::kindt::STATE || drivers.count(cut.identifier)) continue;
+            auto before = system.trans_expr.invar();
+            apply_cutpoints(system, {cut.name}, {}, messages);
+            auto& driver = drivers[cut.identifier];
+            const auto kept = conjuncts(system.trans_expr.invar());
+            auto next = kept.begin();
+            for (const auto& conjunct : conjuncts(before))
+                if (next != kept.end() && *next == conjunct) ++next;
+                else driver.push_back(conjunct);
+        }
+    if (task.reset) language.apply_reset(task, system);
+    auto properties = ebmc_propertiest::from_command_line(cmd, system, messages);
+    std::set<std::string> targets{goal};
+    for (const auto& step : steps) targets.insert(step.property);
+    properties.properties.remove_if([&](const Property& p) {
+        return p.is_exists_path() || (!p.is_assumption() && !targets.count(id2string(p.name)));
+    });
+    for (auto& p : properties.properties) {
+        if (front::model_task(task) || !needs_buechi(p.normalized_expr)) continue;
+        ebmc_propertiest single;
+        single.properties.push_back(p);
+        instrument_buechi(system, single, true, messages);
+        p = single.properties.front();
+    }
+    for (const auto& [net, driver] : drivers) {
+        Property p;
+        p.identifier = p.name = "crisp::driver::" + id2string(net);
+        p.normalized_expr = p.original_expr = sva_always_exprt{conjunction(driver)};
+        assume(p);
+        properties.properties.push_back(std::move(p));
+    }
+    finite_arrays(system, properties);
+    const auto netlist = make_netlist(system, properties, cmd, messages);
+
+    // output_aiger numbers netlist variable v as AIGER variable v + 1.
+    const auto aiger_literal = [](literalt l) {
+        return l.is_constant() ? unsigned(l.is_true()) : 2 * (l.var_no() + 1) + l.sign();
+    };
+    std::map<std::string, unsigned> holds; // by property
+    for (auto& p : properties.properties) {
+        if (p.is_assumption()) continue;
+        if (p.is_unsupported() || p.is_failure())
+            throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
+        const auto& expr = netlist.properties.at(p.identifier);
+        if (expr && (expr->id() == ID_sva_always || expr->id() == ID_G || expr->id() == ID_AG) &&
+            to_unary_expr(*expr).op().id() == ID_literal)
+            holds[id2string(p.name)] = aiger_literal(to_literal_expr(to_unary_expr(*expr).op()).get_literal());
+        else throw std::runtime_error(id2string(p.name) + " is not a safety property");
+        if (id2string(p.name) != goal) p.disable();
+    }
+    const fs::path dir = "cert"; // in this worker's own directory
+    fs::create_directories(dir);
+    output_aiger(netlist, properties, (dir / "top.aag").string());
+    const auto top = read_top(dir);
+    if (steps.empty()) {
+        write_counterexample(*top, dir, messages);
+    } else {
+        std::set<unsigned> defined;
+        const auto bits = [&](const irep_idt& net, std::set<unsigned>& to) {
+            for (const auto& bit : netlist.var_map.map.at(net).bits) to.insert(aiger_literal(bit.current));
+        };
+        for (const auto v : netlist.var_map.nondets) defined.insert(aiger_literal(literalt{v, false}));
+        for (const auto v : netlist.var_map.inputs) // convert::inputN is a bit that EBMC left to a constraint
+            if (id2string(netlist.var_map.reverse_map.at(v).id).rfind("convert::input", 0) == 0)
+                defined.insert(aiger_literal(literalt{v, false}));
+        for (const auto& driver : drivers) bits(driver.first, defined);
+        std::vector<StepCircuit> circuits;
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            StepCircuit circuit;
+            circuit.bad = holds.at(steps[i].property) ^ 1;
+            for (const auto use : steps[i].uses) circuit.lemmas.push_back(holds.at(steps[use].property));
+            for (const auto& cut : cuts[i])
+                if (cut.kind == cutpointt::kindt::STATE) bits(cut.identifier, circuit.free);
+                else circuit.dropped.insert("crisp::driver::" + id2string(cut.identifier));
+            circuits.push_back(std::move(circuit));
+        }
+        write_proof(*top, circuits, defined, plan, dir, task.thread.value);
+    }
+    fs::rename(dir, scratch / "cert");
+}
+
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
            const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident) {
     std::string shown;
@@ -547,6 +670,10 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             if (dot != std::string::npos && pattern_matches(obligation.for_each, name.substr(dot + 1)))
                 reporter.send(0, "instance", name);
         }
+        return;
+    }
+    if (operation == EngineRun::certify) {
+        certify(cmd, task, *system, language, obligation.certification, scratch, reporter, messages);
         return;
     }
     if (!apply_cuts(*system, task, obligation.cuts, reporter, messages)) return;

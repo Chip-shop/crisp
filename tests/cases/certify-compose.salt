@@ -1,0 +1,39 @@
+# certify on: one certificate of the whole composed proof. The cell that is not under test is cut away.
+[options]
+mode compose
+certify on
+goal certify.p_sum
+
+[obligation first]
+mode kind
+depth 4
+cut u1.count_o
+cut u1.lane_o
+property certify.u0.p_cell
+
+[obligation second]
+mode kind
+depth 4
+cut u0.count_o
+cut u0.lane_o
+property certify.u1.p_cell
+
+[obligation sum]
+mode kind
+depth 1
+use first second
+cut u0.count_q
+cut u0.lane_o
+cut u1.lane_o
+property certify.p_sum
+
+[files]
+certify.sv
+
+[design]
+top certify
+clock clk
+reset rst high
+
+[resource]
+timeout 10

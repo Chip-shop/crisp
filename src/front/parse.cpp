@@ -218,6 +218,7 @@ void read_setting(const SettingLine& line, Task& scope) {
         else if (key == "frontend") line.set(scope.frontend, choice<Frontend>(line, frontend_names));
         else if (key == "multi-clock") line.set(scope.multi_clock, choice<MultiClock>(line, multi_clock_names));
         else if (key == "four-state") line.set(scope.four_state, choice<bool>(line, switch_names));
+        else if (key == "certify") line.set(scope.certify, choice<bool>(line, switch_names));
         else if (key == "clock-gate-contract") {
             const auto& w = line.words;
             if (w.size() != 2 && (w.size() != 3 || w[2] != "start-reset"))
@@ -235,7 +236,7 @@ void read_setting(const SettingLine& line, Task& scope) {
             line.set(scope.goal, line.words[1]);
         }
         else line.fail("unknown key; expected mode, level, smart, veval, depth, undriven, properties, "
-                       "rtl-mode, frontend, multi-clock, four-state, clock-gate-contract, goal");
+                       "rtl-mode, frontend, multi-clock, four-state, clock-gate-contract, goal, certify");
     } else {
         read_design(line, scope);
     }
