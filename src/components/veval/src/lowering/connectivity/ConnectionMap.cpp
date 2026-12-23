@@ -1,6 +1,7 @@
 #include "ConnectionMap.h"
 
 #include "frontend/rtl/ElaboratedDesign.h"
+#include "util/verilog/ExpressionPrinter.h"
 
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
@@ -18,12 +19,24 @@
 #include <functional>
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <unordered_set>
 
 namespace veval {
 namespace lowering {
 
 namespace {
+// What a #(...) override passes to give the parameter its value, if veval can write it.
+std::optional<std::string> parameterText(const symbolt& symbol, frontend::VerilogTypePrinter& types) {
+    if (symbol.is_type) {
+        const auto type = types.spelling(symbol.type);
+        return type && type->suffix.empty() ? std::optional(type->prefix) : std::nullopt;
+    }
+    if (symbol.value == true || symbol.value == false) return symbol.value == true ? "1" : "0"; // one bit
+    const auto value = numeric_cast<mp_integer>(symbol.value);
+    return value ? std::optional(integer2string(*value)) : std::nullopt;
+}
+
 std::size_t packedWidth(const typet& t) {
     if (t.id() == ID_bool) return 1;
     return can_cast_type<bitvector_typet>(t) ? to_bitvector_type(t).get_width() : 0;
@@ -251,12 +264,13 @@ std::vector<InstanceEdge> connectionMap(
         for (const auto& identifier : symbolNames) {
             const auto& symbol = symbolTable.lookup_ref(identifier);
             if (symbol.type.id() == ID_verilog_module_instance) continue;
-            // Localparams and enum names cannot appear in a #(...) override.
-            if (!symbol.is_macro || symbol.is_file_local) continue;
-            if (!numeric_cast<mp_integer>(symbol.value).has_value()) continue;
+            // Localparams, enum names and typedefs cannot appear in a #(...) override.
+            if (!symbol.is_macro || symbol.is_file_local || (symbol.is_type && !symbol.is_parameter)) continue;
             names.push_back(frontend::displayName(id2string(identifier)));
         }
         std::sort(names.begin(), names.end());
+        const namespacet ns(symbolTable);
+        frontend::VerilogTypePrinter types(ns);
 
         for (auto& edge : result) {
             const auto prefix = edge.instance + '.';
@@ -272,9 +286,11 @@ std::vector<InstanceEdge> connectionMap(
                     symbolTable.lookup("Verilog::$root." + *it);
                 if (symbol == nullptr) continue;
 
-                edge.parameters.emplace_back(
-                    member,
-                    integer2string(*numeric_cast<mp_integer>(symbol->value)));
+                // Without its value here, the local check would be about another circuit.
+                if (auto value = parameterText(*symbol, types))
+                    edge.parameters.emplace_back(member, std::move(*value));
+                else
+                    edge.productPortError = "parameter " + member + " has a value that the local wrapper cannot state";
             }
         }
     }

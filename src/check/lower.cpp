@@ -97,6 +97,20 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
 
     const auto lowered = lowering::lowerDesign(design, set);
     const auto& edges = lowered.edges;
+    // Say why an assertion that arrives somewhere is checked nowhere.
+    std::map<std::string, std::string> refused;
+    for (const auto& landing : lowered.landings)
+        if (!landing.isAssumption) {
+            const auto [known, isNew] = refused.emplace(landing.property, landing.refusal);
+            if (!isNew && landing.refusal.empty()) known->second.clear();
+        }
+    index = 0;
+    for (const auto& property : set.properties) {
+        if (property.isAssumption) continue;
+        if (const auto found = refused.find(property.name); found != refused.end() && !found->second.empty())
+            reporter.send(index, "unlowered", "no landing: " + found->second);
+        ++index;
+    }
 
     // One clock may have several names: aliases, and a child's input port
     // connected straight to the parent's signal.

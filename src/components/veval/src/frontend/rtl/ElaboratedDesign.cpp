@@ -44,35 +44,43 @@ void releaseIrep(irept& root, std::vector<irept>& pending) {
         for (auto& entry : node.get_named_sub()) pending.push_back(std::move(entry.second));
     }
 }
-// 1800-2017 6.20.1: a body localparam, or a body parameter of a module with a
-// nonempty parameter port list, cannot be overridden. Mark them file-local, as
-// enum names are, so that local specs do not pass them in #(...).
-// Known limit (the AST hides both): port-list localparams, body parameters under #().
-void markLocalParameters(const symbol_tablet& source, symbol_tablet& symbols) {
-    // Slang records its own answer in the items of each elaborated module; the
-    // native front end keeps the module as it was parsed.
-    std::map<irep_idt, std::set<irep_idt>> parsed;
-    const auto collect = [](const exprt::operandst& items, bool portList, std::set<irep_idt>& names) {
-        for (const auto& item : items)
-            if (item.id() == ID_local_parameter_decl || (portList && item.id() == ID_parameter_decl))
-                for (const auto& declarator : item.operands()) names.insert(declarator.get(ID_base_name));
+// 1800-2017 6.20.1: a localparam, or a body parameter of a module with a
+// parameter port list, cannot be overridden. Mark those values file-local, as
+// enum names are, so that local specs do not pass them in #(...). A type
+// parameter looks like a typedef: mark the ones that a spec has to pass with
+// is_parameter. The native front end keeps the module as it was parsed, where
+// localparam and #localparam show what is local. Slang records its own answer
+// as #localparam in the items of each elaborated module.
+void markParameters(const symbol_tablet& source, symbol_tablet& symbols) {
+    struct Names { std::set<irep_idt> local, types; };
+    const auto collect = [](const exprt& item, bool isLocal, Names& names) {
+        if (!isLocal && ((item.id() != ID_parameter_decl && item.id() != ID_decl) || item.type().id() != ID_type)) return;
+        for (const auto& declarator : item.operands())
+            (isLocal ? names.local : names.types).insert(declarator.get(ID_base_name));
     };
+    std::map<irep_idt, Names> parsed;
     for (const auto& [name, symbol] : source.symbols) {
         if (symbol.type.id() != ID_module_source) continue;
         const auto& module = to_verilog_module_source(symbol.type.find(ID_module_source));
-        collect(reinterpret_cast<const exprt::operandst&>(module.module_items()),
-                !module.parameter_port_decls().empty(), parsed[symbol.base_name]);
+        auto& names = parsed[symbol.base_name];
+        for (const auto& item : module.parameter_port_decls()) collect(item, item.get_bool(ID_C_localparam), names);
+        for (const auto& item : module.module_items())
+            collect(item, item.id() == ID_local_parameter_decl || item.get_bool(ID_C_localparam), names);
     }
     for (const auto& [name, symbol] : source.symbols) {
         if (symbol.type.id() != ID_verilog_module_instance) continue;
         const auto* module = source.lookup(symbol.value.get(ID_module));
         if (module == nullptr) continue;
-        auto names = parsed[module->base_name];
-        if (names.empty()) collect(module->value.operands(), false, names);
+        Names names;
+        if (const auto found = parsed.find(module->base_name); found != parsed.end()) names = found->second;
+        else for (const auto& item : module->value.operands()) collect(item, item.get_bool(ID_C_localparam), names);
         const auto prefix = "Verilog::$root." + displayName(id2string(name)) + '.';
-        for (const auto& parameter : names)
+        for (const auto& parameter : names.local)
             if (auto* found = symbols.get_writeable(prefix + id2string(parameter)); found && found->is_macro)
                 found->is_file_local = true;
+        for (const auto& parameter : names.types)
+            if (auto* found = symbols.get_writeable(prefix + id2string(parameter)); found && found->is_type)
+                found->is_parameter = true;
     }
 }
 
@@ -96,7 +104,7 @@ public:
             if (auto* lowered = symbols.get_writeable(name); lowered && !lowered->is_property)
                 lowered->type = symbol.type;
         restorePortEquations(*system);
-        markLocalParameters(source->symbol_table, symbols);
+        markParameters(source->symbol_table, symbols);
         sva::readSourceProperties(source->symbol_table, *system);
         return system;
     }

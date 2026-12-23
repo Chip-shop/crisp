@@ -68,8 +68,8 @@ struct InstanceEdge {
     std::string module;
     std::vector<PortBinding> bindings;
 
-    // Actual parameter values as decimal strings, for standalone elaboration.
-    // Excludes localparams, which cannot appear in a #(...) override.
+    // Actual parameter values as decimal strings, and types, for standalone
+    // elaboration. Excludes localparams, which cannot appear in a #(...) override.
     std::vector<std::pair<std::string, std::string>> parameters;
 
     // Declared port names; bindings may also contain internal assignments.
