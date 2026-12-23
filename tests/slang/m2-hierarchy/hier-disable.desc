@@ -1,0 +1,15 @@
+CORE
+hier-disable.sv
+--frontend slang --top main --bound 5
+^\[main\.l\.plain\] .*: PROVED up to bound 5$
+^\[main\.l\.wrong\] .*: REFUTED$
+^\[main\.l\.tied\] .*: PROVED up to bound 5$
+^\[main\.l\.tied_wrong\] .*: REFUTED$
+^\[main\.l\.state\] .*: UNSUPPORTED: state-dependent disable iff$
+^\[main\.up\] .*: PROVED up to bound 5$
+^\[main\.up_wrong\] .*: REFUTED$
+^\[main\.up_state\] .*: UNSUPPORTED: hierarchical disable iff$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

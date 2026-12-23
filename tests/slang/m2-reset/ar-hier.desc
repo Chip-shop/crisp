@@ -1,8 +1,7 @@
 CORE
 ar-hier.sv
 --frontend slang --top main --bound 5
-slang frontend: unsupported property Assert$
-^\[main\.c\.p\] .*: UNSUPPORTED: property Assert$
+^\[main\.c\.p\] .*: REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
 --

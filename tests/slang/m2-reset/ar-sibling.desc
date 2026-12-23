@@ -1,8 +1,8 @@
 CORE
 ar-top.sv
 --frontend slang --top main -D SIBLING --bound 5
-slang frontend: unsupported property Assert$
-^\[main\.s\.p\] .*: UNSUPPORTED: property Assert$
+slang frontend: unsupported non-two-state sample$
+^\[main\.s\.p\] .*: UNSUPPORTED: non-two-state sample$
 ^EXIT=10$
 ^SIGNAL=0$
 --

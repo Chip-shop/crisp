@@ -38,7 +38,6 @@ void design_indext::index_top_inputs(const InstanceSymbol &top)
   if(top_inputs.empty())
     return;
 
-  std::set<const Symbol *> driven;
   std::map<const Symbol *, const Symbol *> parent_input;
   const auto mark_refs = [&](const Expression &expr)
   {
@@ -114,9 +113,29 @@ void design_indext::index_port(
   const InstanceSymbol &instance,
   const PortSymbol &port)
 {
+  const auto *input = port.internalSymbol;
+  if(top_inputs.count(input))
+    steady_inputs.insert(input);
+  else if(
+    port.direction == ArgumentDirection::In && input && !driven.count(input) &&
+    !instance.isTopLevel())
+    if(const auto *binding = instance.getPortConnection(port))
+      if(const auto *actual = binding->getExpression())
+      {
+        bool steady = true;
+        actual->visit(makeVisitor(
+          [&](auto &, const NamedValueExpression &ref)
+          {
+            steady &= ref.symbol.kind == SymbolKind::Parameter ||
+                      steady_inputs.count(&ref.symbol);
+          },
+          [&](auto &, const HierarchicalValueExpression &) { steady = false; },
+          [&](auto &, const CallExpression &) { steady = false; }));
+        if(steady)
+          steady_inputs.insert(input);
+      }
   // Follow only direct scalar input connections. Derived signals and
   // width changes cannot establish a common sampling edge.
-  const auto *input = port.internalSymbol;
   if(
     port.direction == ArgumentDirection::In &&
     port.getType().getBitWidth() == 1)

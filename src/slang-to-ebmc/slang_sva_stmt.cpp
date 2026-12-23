@@ -361,6 +361,14 @@ exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
 {
   // The RTL builder evaluates disable and the property in the same state.
   // A register written in the NBA region can change before disable is tested.
+  const auto steady = [&](const Symbol &symbol)
+  {
+    const auto it = ctx.identifiers.find(&symbol);
+    if(it == ctx.identifiers.end() || !ctx.design.steady_inputs.count(&symbol))
+      return false;
+    const auto &input = ctx.symbols.lookup_ref(it->second);
+    return input.is_input && !input.is_output;
+  };
   e.visit(makeVisitor(
     [&](auto &, const NamedValueExpression &ref)
     {
@@ -369,14 +377,18 @@ exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
       auto it = ctx.identifiers.find(&ref.symbol);
       if(
         (!current.names.top && !bound_input) ||
-        (bound_input && !ctx.design.input_origins.count(&ref.symbol)) ||
+        (bound_input && !ctx.design.input_origins.count(&ref.symbol) &&
+         !steady(ref.symbol)) ||
         it == ctx.identifiers.end() ||
         !ctx.symbols.lookup_ref(it->second).is_input ||
         ctx.symbols.lookup_ref(it->second).is_output)
         ctx.gap(ref.sourceRange.start(), "state-dependent disable iff");
     },
     [&](auto &, const HierarchicalValueExpression &ref)
-    { ctx.gap(ref.sourceRange.start(), "hierarchical disable iff"); },
+    {
+      if(!steady(ref.symbol))
+        ctx.gap(ref.sourceRange.start(), "hierarchical disable iff");
+    },
     [&](auto &visitor, const CallExpression &expr)
     {
       if(!expr.isSystemCall())
@@ -1274,7 +1286,9 @@ struct sva_lowerert::propertyt
   bool checker_clock = false; // in a checker, on the clock of all processes
   bool flat = false;          // clocked and never disabled, in a flat design
   bool shared_cover = false;  // a cover on the clock of all processes
-  bool bound_input = false;   // the disable condition reads bound inputs
+  // On the clock of all processes, with a disable condition that reads bound
+  // inputs or, in a child, with none.
+  bool bound_input = false;
   // The body as a single expression. In a dual, not strong(expression), the
   // operand is that expression.
   const SimpleAssertionExpr *simple = body.as_if<SimpleAssertionExpr>();
@@ -1743,7 +1757,8 @@ void sva_lowerert::check_property_scope(propertyt &p) const
   }
   // The clock proof follows direct input bindings through the entire
   // hierarchy. Check the reset's own input origin in disable_condition.
-  p.bound_input = !flat_scope && p.module_level && p.disable && p.timing &&
+  p.bound_input = !flat_scope && p.module_level &&
+                  (p.disable || !current.names.top) && p.timing &&
                   !p.fallback && shared_clock(p.clock);
   if(
     !flat_scope && !ctx.design.process_clocks.empty() &&

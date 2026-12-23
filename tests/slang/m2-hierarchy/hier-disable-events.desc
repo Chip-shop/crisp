@@ -1,0 +1,9 @@
+CORE
+hier-disable.sv
+--frontend slang --slang-clock-mode multi --top main --bound 5
+^\[main\.l\.state\] .*: REFUTED$
+^\[main\.up_state\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+UNSUPPORTED
