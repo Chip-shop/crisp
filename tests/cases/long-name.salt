@@ -1,0 +1,15 @@
+[tasks]
+whole
+local
+
+[files]
+long-name.sv
+
+[design]
+top long_top
+clock clk
+
+[options]
+mode bmc
+depth 3
+local: veval only
