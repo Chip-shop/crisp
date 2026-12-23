@@ -492,6 +492,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
            const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident) {
     std::string shown;
     auto cmd = command_line(task, &shown);
+    if (operation == EngineRun::control) cmd = without_certification(cmd);
+    if (operation == EngineRun::trigger) cmd.set("minisat");
     if (task.obligations.empty() && !obligation.cuts.empty())
         throw std::logic_error("cutpoints outside a composed proof");
     for (const auto& cut : obligation.cuts) shown += " --cutpoint " + cut;
@@ -594,7 +596,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     const auto publish_vacuity = [&](const irep_idt& id, const std::string& value) {
         reporter.send(ids.at(id), "vacuity", value);
     };
-    if (operation == EngineRun::vacuity) {
+    if (operation == EngineRun::vacuity || operation == EngineRun::trigger) {
         Targets selected;
         for (const auto& entry : ids) selected.insert(entry.first);
         check_antecedents(cmd, *system, properties, selected, task, deadline, messages, publish_vacuity);
@@ -634,6 +636,10 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             p.copy_results_from(result.properties.back());
         }
         const auto index = ids.at(p.identifier);
+        if (operation == EngineRun::control && refuted(p)) {
+            reporter.send(index, "refuted", "witness not certified");
+            return;
+        }
         // Spec 50: a model property EBMC cannot check, such as justice under
         // kind, is reported as unsupported, an unknown verdict.
         if (p.is_failure() || (p.is_unsupported() && !model_input)) {
@@ -707,7 +713,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         check_assertions(cmd, *system, properties, task, messages, report, observe_lasso);
     }
     complete();
-    if (operation != EngineRun::solve_primary)
+    if (operation != EngineRun::solve_primary && operation != EngineRun::control)
         check_antecedents(cmd, *system, properties, proved, task, deadline, messages, publish_vacuity);
 }
 } // namespace

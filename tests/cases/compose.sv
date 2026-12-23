@@ -13,5 +13,7 @@ module compose(input logic clk, input logic rst);
         end
     p_same: assert property (@(posedge clk) disable iff (rst) a == b);
     p_goal: assert property (@(posedge clk) disable iff (rst) a == 4'd3 |-> b == 4'd3);
+    // Only the lemma shows that this never triggers.
+    p_never: assert property (@(posedge clk) disable iff (rst) a == 4'd3 && b == 4'd4 |-> a == b);
     p_other: assert property (@(posedge clk) disable iff (rst) b <= 4'd15);
 endmodule

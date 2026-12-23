@@ -14,6 +14,8 @@ namespace crisp::check {
 // Keep the implication printable as SVA when veval transports an assertion.
 std::optional<exprt> local_implication(exprt original);
 bool has_antecedent(const exprt&);
+// The options of a check whose counterexamples need no certified witness.
+cmdlinet without_certification(cmdlinet);
 using ReportOriginal = std::function<void(const transition_systemt&, const ebmc_propertiest&, ebmc_propertiest::propertyt&)>;
 using ReportVacuity = std::function<void(const irep_idt&, const std::string&)>;
 void check_assertions(const cmdlinet&, const transition_systemt&, const ebmc_propertiest&, const front::Task&,

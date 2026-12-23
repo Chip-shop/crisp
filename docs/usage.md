@@ -90,6 +90,10 @@ obligation it depends on through `use` is proved. Otherwise it is `unknown`
 and names the first failing obligation; a refuted obligation never refutes
 the goal. `mode compose` requires `smart off` and `veval off`.
 
+Obligations that do not depend on each other run at the same time, as many as
+`[resource] thread` allows; each may use the memory that `ram` gives. `timeout`
+covers the whole composition.
+
 ## RTL checks (`rtl-mode`)
 
 `rtl-mode relaxed` is the default. With `frontend native`, Crisp proceeds directly

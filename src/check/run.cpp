@@ -14,6 +14,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
@@ -22,6 +23,8 @@
 #include <sstream>
 #include <string_view>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -112,24 +115,58 @@ void enter_worker(const front::Task& task, const fs::path& scratch, const fs::pa
     ::_exit(status);
 }
 
+// One engine run in a child process. The supervising process removes TMPDIR and
+// any relative solver dumps after reaping the group, even when the worker
+// cannot run its destructors.
+class Worker {
+public:
+    Worker(const front::Task& task, const fs::path& scratch, Deadline deadline, EngineRun operation,
+           const std::set<std::string>& skip, const ObligationInputs& obligation)
+        : tmp_(scratch, "tmp.XXXXXX"), deadline_(deadline) {
+        std::cout.flush();
+        std::cerr.flush();
+        pid_ = fork_session();
+        if (pid_ == 0) {
+            pipe_.close_end(0);
+            worker(task, scratch, tmp_.path, {pipe_.fd[1]}, operation, deadline, skip, obligation);
+        }
+        pipe_.close_end(1);
+    }
+    Worker(const Worker&) = delete;
+    Worker& operator=(const Worker&) = delete;
+    ~Worker() {
+        if (pid_ > 0) try { end_session(pid_); } catch (const std::exception&) {}
+    }
+
+    Wait wait(std::string& events) {
+        const auto wait = wait_session(std::exchange(pid_, -1), deadline_, [&] { pipe_.drain(events); });
+        pipe_.drain(events);
+        return wait;
+    }
+
+    // Collect new events; the result once the run has ended or its deadline has passed.
+    std::optional<Wait> poll(std::string& events) {
+        const bool exited = has_exited(pid_);
+        pipe_.drain(events);
+        if (!exited && Clock::now() < deadline_) return std::nullopt;
+        Wait wait;
+        wait.timed_out = !exited;
+        wait.status = end_session(std::exchange(pid_, -1));
+        pipe_.drain(events);
+        return wait;
+    }
+
+private:
+    Scratch tmp_;
+    Pipe pipe_;
+    Deadline deadline_;
+    pid_t pid_ = -1;
+};
+
 Wait run_worker(const front::Task& task, const fs::path& scratch,
                 Clock::time_point deadline, std::string& events, EngineRun operation,
                 const std::set<std::string>& skip = {}, const ObligationInputs& obligation = {}) {
-    // The supervising process removes TMPDIR and any relative solver dumps
-    // after reaping the group, even when the worker cannot run its destructors.
-    Scratch tmp(scratch, "tmp.XXXXXX");
-    Pipe pipe;
-    std::cout.flush();
-    std::cerr.flush();
-    const auto pid = fork_session();
-    if (pid == 0) {
-        pipe.close_end(0);
-        worker(task, scratch, tmp.path, {pipe.fd[1]}, operation, deadline, skip, obligation);
-    }
-    pipe.close_end(1);
-    const auto wait = wait_session(pid, deadline, [&] { pipe.drain(events); });
-    pipe.drain(events);
-    return wait;
+    return Worker(task, scratch, deadline, operation, skip, obligation).wait(events);
 }
 
 // Spec 52: veval local checks on a resident EBMC session, one child per
@@ -894,6 +931,65 @@ void print_line(const Property& p, Summary& summary, Clock::time_point start, st
 
 // ---- composed proofs (spec 47) ----
 
+// Engine runs in parallel, at most `limit' at a time, started in the order they were added. One thread starts them
+// all: Linux ends a worker when the thread that forked it ends.
+class WorkerPool {
+public:
+    struct Job {
+        front::Task task;
+        fs::path directory;
+        Deadline deadline;
+        EngineRun operation;
+        ObligationInputs inputs;
+        std::function<void(const Wait&, const TaskEvents&, double seconds)> done; // may add jobs
+    };
+
+    explicit WorkerPool(std::uint64_t limit) : limit_(std::max<std::uint64_t>(1, limit)) {}
+
+    void add(Job job) { waiting_.push_back(std::move(job)); }
+
+    void run() {
+        while (!waiting_.empty() || !running_.empty()) {
+            while (!waiting_.empty() && running_.size() < limit_) start();
+            bool idle = true;
+            for (auto next = running_.begin(); next != running_.end();) {
+                const auto current = next++;
+                const auto wait = current->worker ? current->worker->poll(current->events)
+                                                  : std::optional<Wait>{Wait{0, true}};
+                if (!wait) continue;
+                idle = false;
+                std::list<Running> ended;
+                ended.splice(ended.begin(), running_, current);
+                const std::chrono::duration<double> elapsed = Clock::now() - current->began;
+                current->worker.reset();
+                current->job.done(*wait, read_events(current->events), elapsed.count());
+            }
+            if (idle) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    }
+
+private:
+    struct Running {
+        Job job;
+        Clock::time_point began;
+        std::string events;
+        std::unique_ptr<Worker> worker; // null: the deadline had passed before the start
+    };
+
+    void start() {
+        auto& next = running_.emplace_back(Running{std::move(waiting_.front()), Clock::now(), {}, nullptr});
+        waiting_.pop_front();
+        if (next.began >= next.job.deadline) return;
+        fs::create_directories(next.job.directory);
+        next.worker = std::make_unique<Worker>(next.job.task, next.job.directory, next.job.deadline,
+                                               next.job.operation, std::set<std::string>{}, next.job.inputs);
+    }
+
+    std::size_t limit_;
+    std::deque<Job> waiting_;
+    std::list<Running> running_;
+};
+
 // One engine run of an obligation: the obligation itself, one of its for
 // instances, or a control.
 struct ObligationRun {
@@ -910,6 +1006,7 @@ struct ObligationOutcome {
     std::vector<std::string> lemmas;     // the properties it assumed
     std::string status = "unknown", detail;
     bool error = false;
+    bool begun = false, done = false;
     bool proved() const { return status == "proved"; }
 };
 
@@ -937,19 +1034,17 @@ class Composer {
 public:
     Composer(const front::Task& task, const fs::path& scratch, Clock::time_point deadline, std::string timeout,
              TaskProgress& progress)
-        : task_(task), scratch_(scratch), deadline_(deadline), timeout_(std::move(timeout)), progress_(progress) {}
+        : task_(task), scratch_(scratch), deadline_(deadline), timeout_(std::move(timeout)), progress_(progress),
+          pool_(task.thread.value) {}
 
     void run(Summary& summary, Clock::time_point start) {
         for (const auto& o : task_.obligations) {
-            outcomes_.push_back(check(o));
-            const auto& outcome = outcomes_.back();
-            if (outcome.error) summary.error = true;
-            std::cout << "  obligation " << o.name.value << "  " << outcome.status << "  " << mode_text(o);
-            if (!outcome.detail.empty()) std::cout << "  " << outcome.detail;
-            std::cout << '\n';
-            for (const auto& run : outcome.runs)
-                for (const auto& cut : run.resolved) std::cout << "    cut  " << cut << '\n';
+            outcomes_.emplace_back();
+            outcomes_.back().obligation = &o;
         }
+        begin_ready();
+        pool_.run();
+        for (const auto& outcome : outcomes_) summary.error |= outcome.error;
         Property goal{task_.goal->value, "unknown", {}};
         const auto proof = verdict(goal.detail);
         if (proof) {
@@ -970,7 +1065,9 @@ private:
     Clock::time_point deadline_;
     std::string timeout_;
     TaskProgress& progress_;
-    std::vector<ObligationOutcome> outcomes_;
+    WorkerPool pool_;
+    std::vector<ObligationOutcome> outcomes_; // one per obligation, in file order
+    std::size_t printed_ = 0;                 // the outcomes already printed
     std::vector<std::pair<std::string, ObligationRun>> controls_; // (dropped lemma, rerun)
     std::string vacuity_ = "unchecked";
     std::size_t runs_ = 0;
@@ -981,48 +1078,131 @@ private:
                              [&](const ObligationOutcome& o) { return o.obligation->name.value == name; });
     }
 
-    // The elaborated instances under the top that the for PATTERN selects.
-    std::optional<std::vector<std::string>> instances(const front::Obligation& o, std::string& why) {
-        const auto dir = scratch_ / ("obligation" + std::to_string(runs_++));
-        fs::create_directories(dir);
-        std::string events;
-        ObligationInputs inputs;
-        inputs.for_each = o.for_each->value;
-        const auto wait = run_worker(obligation_task(task_, o, o.property->value), dir, deadline_, events,
-                                     EngineRun::instances, {}, inputs);
-        auto listed = read_events(events);
-        if (wait.timed_out) {
-            why = timeout_ + " listing instances";
-            return std::nullopt;
+    fs::path new_directory() { return scratch_ / ("obligation" + std::to_string(runs_++)); }
+
+    // Start every obligation whose uses are all decided. Independent ones run in parallel (rule 4 assumes only
+    // proved lemmas, so an obligation waits for the ones it uses).
+    void begin_ready() {
+        for (auto& outcome : outcomes_) {
+            const auto& uses = outcome.obligation->uses;
+            if (outcome.begun || !std::all_of(uses.begin(), uses.end(), [&](const auto& use) {
+                    return outcome_of(use.value).done;
+                })) continue;
+            outcome.begun = true;
+            begin(outcome);
         }
-        if (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0) {
-            why = ebmc_failed(dir / "diagnostics.log", o.property->value);
-            return std::nullopt;
-        }
-        return listed.instances;
     }
 
-    ObligationRun run_one(const front::Obligation& o, const std::string& instance,
-                          const std::vector<std::string>& lemmas, const std::string& label) {
+    // Print the decided obligations in file order, then start the ones that waited for this one.
+    void finish(ObligationOutcome& outcome) {
+        outcome.done = true;
+        for (; printed_ < outcomes_.size() && outcomes_[printed_].done; ++printed_) {
+            const auto& next = outcomes_[printed_];
+            std::cout << "  obligation " << next.obligation->name.value << "  " << next.status << "  "
+                      << mode_text(*next.obligation);
+            if (!next.detail.empty()) std::cout << "  " << next.detail;
+            std::cout << '\n';
+            for (const auto& run : next.runs)
+                for (const auto& cut : run.resolved) std::cout << "    cut  " << cut << '\n';
+        }
+        begin_ready();
+    }
+
+    // An obligation that ends without a run of its property.
+    void stop(ObligationOutcome& outcome, std::string detail, bool error = false) {
+        const auto& o = *outcome.obligation;
+        outcome.error = error;
+        outcome.status = error ? "error" : "unknown";
+        outcome.detail = std::move(detail);
+        progress_.record("obligation", {o.property->value, outcome.status, outcome.detail}, o.name.value);
+        finish(outcome);
+    }
+
+    void begin(ObligationOutcome& outcome) {
+        const auto& o = *outcome.obligation;
+        for (const auto& use : o.uses) {
+            const auto& used = outcome_of(use.value);
+            if (!used.proved()) return stop(outcome, "skipped: uses " + use.value + ", which is not proved");
+            // Two used obligations may prove the same property; it is assumed once.
+            for (const auto& lemma : used.properties)
+                if (std::find(outcome.lemmas.begin(), outcome.lemmas.end(), lemma) == outcome.lemmas.end())
+                    outcome.lemmas.push_back(lemma);
+        }
+        if (!o.for_each) return run_instances(outcome, {std::string()});
+        // The elaborated instances under the top that the for PATTERN selects.
+        ObligationInputs inputs;
+        inputs.for_each = o.for_each->value;
+        const auto dir = new_directory();
+        pool_.add({obligation_task(task_, o, o.property->value), dir, deadline_, EngineRun::instances, inputs,
+                   [this, &outcome, &o, dir](const Wait& wait, const TaskEvents& listed, double) {
+            // A pattern that selects nothing, or an engine failure, is an error; a timeout is unknown.
+            if (wait.timed_out) stop(outcome, timeout_ + " listing instances");
+            else if (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0)
+                stop(outcome, ebmc_failed(dir / "diagnostics.log", o.property->value), true);
+            else if (listed.instances.empty())
+                stop(outcome, "for " + o.for_each->value + " matches no instance", true);
+            else run_instances(outcome, listed.instances);
+        }});
+    }
+
+    void run_instances(ObligationOutcome& outcome, const std::vector<std::string>& instances) {
+        const auto& o = *outcome.obligation;
+        outcome.runs.resize(instances.size());
+        for (const auto& instance : instances) outcome.properties.push_back(property_of(o, instance));
+        const auto left = std::make_shared<std::size_t>(instances.size());
+        for (std::size_t i = 0; i < instances.size(); ++i)
+            run_one(o, instances[i], outcome.lemmas, o.name.value, deadline_, [this, &outcome, i, left](ObligationRun run) {
+                const auto& name = outcome.obligation->name.value;
+                progress_.record("obligation", {run.property, run.status, run.detail},
+                                 run.instance.empty() ? name : name + "/" + run.instance);
+                outcome.runs[i] = std::move(run);
+                if (--*left == 0) conclude(outcome);
+            });
+    }
+
+    void conclude(ObligationOutcome& outcome) {
+        for (const auto& run : outcome.runs) outcome.error |= run.status == "error";
+        const auto& failed = first_failed(outcome.runs);
+        outcome.status = failed.status;
+        if (failed.status != "proved")
+            outcome.detail = (failed.instance.empty() ? "" : failed.instance + ": ") + failed.detail;
+        else if (outcome.obligation->for_each) outcome.detail = std::to_string(outcome.runs.size()) + " instances";
+        finish(outcome);
+    }
+
+    // The first run without a proof, or the last one.
+    static const ObligationRun& first_failed(const std::vector<ObligationRun>& runs) {
+        const auto failed = std::find_if(runs.begin(), runs.end(),
+                                         [](const ObligationRun& r) { return r.status != "proved"; });
+        return failed == runs.end() ? runs.back() : *failed;
+    }
+
+    // Under for, property and cut names are relative to each instance (spec 47 rule 7).
+    static std::string property_of(const front::Obligation& o, const std::string& instance) {
+        return instance.empty() ? o.property->value : instance + "." + o.property->value;
+    }
+
+    void run_one(const front::Obligation& o, const std::string& instance, const std::vector<std::string>& lemmas,
+                 const std::string& label, Deadline deadline, std::function<void(ObligationRun)> done,
+                 EngineRun operation = EngineRun::solve_primary) {
         ObligationRun result;
         result.instance = instance;
-        // Under for, property and cut names are relative to each instance (spec 47 rule 7).
-        result.property = instance.empty() ? o.property->value : instance + "." + o.property->value;
+        result.property = property_of(o, instance);
         const auto relative = instance.empty() ? std::string() : instance.substr(instance.find('.') + 1) + ".";
         for (const auto& cut : o.cuts) result.cuts.push_back(relative + cut.value);
-        if (Clock::now() >= deadline_) {
-            result.detail = timeout_;
-            return result;
-        }
-        const auto dir = scratch_ / ("obligation" + std::to_string(runs_++));
-        fs::create_directories(dir);
-        ObligationInputs inputs{lemmas, result.cuts, {}};
-        std::string events;
-        const auto began = Clock::now();
-        const auto wait = run_worker(obligation_task(task_, o, result.property), dir, deadline_, events,
-                                     EngineRun::solve_primary, {}, inputs);
-        result.seconds = std::chrono::duration<double>(Clock::now() - began).count();
-        const auto checked = read_events(events);
+        const auto dir = new_directory();
+        pool_.add({obligation_task(task_, o, result.property), dir, deadline, operation,
+                   {lemmas, result.cuts, {}},
+                   [this, result, label, dir, done = std::move(done)](const Wait& wait, const TaskEvents& checked,
+                                                                    double seconds) mutable {
+            result.seconds = seconds;
+            read_result(result, wait, checked, label, dir);
+            done(std::move(result));
+        }});
+    }
+
+    void read_result(ObligationRun& result, const Wait& wait, const TaskEvents& checked, const std::string& label,
+                     const fs::path& dir) {
         result.ebmc = checked.ebmc;
         result.resolved = checked.cuts;
         if (const auto found = checked.locations.find(0); found != checked.locations.end()) result.location = found->second;
@@ -1049,61 +1229,10 @@ private:
         }
         if (result.status == "refuted") {
             // An obligation's counterexample is its own evidence; it never refutes the goal (rule 5).
-            const auto name = instance.empty() ? label : label + "." + instance;
+            const auto name = result.instance.empty() ? label : label + "." + result.instance;
             const auto wave = task_output_dir(task_) / "obligations" / file_name(name, ".vcd");
             if (result.detail.empty() && publish_file(dir / "0.vcd", wave, deadline_)) result.detail = wave.string();
         }
-        return result;
-    }
-
-    ObligationOutcome check(const front::Obligation& o) {
-        ObligationOutcome outcome;
-        outcome.obligation = &o;
-        const auto& name = o.name.value;
-        for (const auto& use : o.uses) {
-            const auto& used = outcome_of(use.value);
-            if (!used.proved()) {
-                outcome.detail = "skipped: uses " + use.value + ", which is not proved";
-                progress_.record("obligation", {o.property->value, outcome.status, outcome.detail}, name);
-                return outcome;
-            }
-            // Two used obligations may prove the same property; it is assumed once.
-            for (const auto& lemma : used.properties)
-                if (std::find(outcome.lemmas.begin(), outcome.lemmas.end(), lemma) == outcome.lemmas.end())
-                    outcome.lemmas.push_back(lemma);
-        }
-        std::vector<std::string> instances{std::string()};
-        if (o.for_each) {
-            std::string why;
-            const auto listed = this->instances(o, why);
-            if (!listed || listed->empty()) {
-                // A pattern that selects nothing, or an engine failure, is an error; a timeout is unknown.
-                outcome.error = listed || why.rfind("EBMC failed", 0) == 0;
-                outcome.status = outcome.error ? "error" : "unknown";
-                outcome.detail = listed ? "for " + o.for_each->value + " matches no instance" : why;
-                progress_.record("obligation", {o.property->value, outcome.status, outcome.detail}, name);
-                return outcome;
-            }
-            instances = *listed;
-        }
-        for (const auto& instance : instances) {
-            auto run = run_one(o, instance, outcome.lemmas, name);
-            progress_.record("obligation", {run.property, run.status, run.detail},
-                             instance.empty() ? name : name + "/" + instance);
-            if (run.status == "error") outcome.error = true;
-            outcome.properties.push_back(run.property);
-            outcome.runs.push_back(std::move(run));
-        }
-        const auto failed = std::find_if(outcome.runs.begin(), outcome.runs.end(),
-                                         [](const ObligationRun& r) { return r.status != "proved"; });
-        if (failed == outcome.runs.end()) {
-            outcome.status = "proved";
-            outcome.detail = o.for_each ? std::to_string(outcome.runs.size()) + " instances" : "";
-        } else {
-            outcome.status = failed->status;
-            outcome.detail = (failed->instance.empty() ? "" : failed->instance + ": ") + failed->detail;
-        }
-        return outcome;
     }
 
     // The obligation and everything it uses, transitively, in file order.
@@ -1157,44 +1286,64 @@ private:
     void controls(std::size_t proof, Property& goal) {
         const auto& outcome = outcomes_[proof];
         const auto& o = *outcome.obligation;
-        // (a) Rerun the goal obligation once without each obligation it uses
-        // directly. A lemma that another used obligation also proves stays.
-        for (const auto& use : o.uses) {
+        const auto now = Clock::now();
+        // (b) Spec 21 vacuity of the goal on the uncut chip. The lemmas are proved, so every run of the chip satisfies
+        // them. Look for the trigger without them first, on the small cone of the goal alone. If that decides
+        // nothing, search with them in the time left: they can also prove that there is no trigger.
+        find_trigger(outcome, goal.name, EngineRun::trigger,
+                     std::min(now + std::chrono::seconds(30), now + (deadline_ - now) / 4), {});
+        // (a) Rerun the goal obligation once without each obligation it uses directly. A finished proof does not
+        // wait long for this diagnostic.
+        double slowest = 0;
+        for (const auto& run : outcome.runs) slowest = std::max(slowest, run.seconds);
+        const auto limit = 10 + static_cast<int>(4 * slowest);
+        const auto deadline = std::min(deadline_, now + std::chrono::seconds(limit));
+        std::vector<std::vector<ObligationRun>> reruns(o.uses.size());
+        for (std::size_t i = 0; i < o.uses.size(); ++i) {
             std::vector<std::string> kept;
             for (const auto& other : o.uses) {
-                if (other.value == use.value) continue;
+                if (other.value == o.uses[i].value) continue;
                 for (const auto& lemma : outcome_of(other.value).properties)
                     if (std::find(kept.begin(), kept.end(), lemma) == kept.end()) kept.push_back(lemma);
             }
-            ObligationRun rerun;
-            for (const auto& previous : outcome.runs) {
-                rerun = run_one(o, previous.instance, kept, o.name.value + ".without-" + use.value);
-                if (rerun.status != "proved") break;
+            reruns[i] = outcome.runs;
+            // The other used obligations prove the same lemmas: this is the proof above, already done.
+            if (kept.size() == outcome.lemmas.size()) continue;
+            for (auto& rerun : reruns[i]) {
+                rerun.status = "unknown";
+                run_one(o, rerun.instance, kept, o.name.value + ".without-" + o.uses[i].value, deadline,
+                        [&rerun](ObligationRun run) { rerun = std::move(run); }, EngineRun::control);
             }
-            const auto summary = rerun.status == "proved" ? std::string("lemma not needed")
-                                                          : "lemma needed (" + rerun.status + ")";
-            progress_.record("control", {goal.name, rerun.status, "without " + use.value + ": " + summary},
-                             o.name.value);
-            rerun.detail = summary + (rerun.detail.empty() ? "" : "; " + rerun.detail);
-            controls_.emplace_back(use.value, std::move(rerun));
         }
-        // (b) Spec 21 vacuity of the goal on the uncut chip, with the goal obligation's proved lemmas.
-        if (Clock::now() < deadline_) {
-            const auto dir = scratch_ / ("obligation" + std::to_string(runs_++));
-            fs::create_directories(dir);
-            std::string events;
-            ObligationInputs inputs{outcome.lemmas, {}, {}};
-            try {
-                run_worker(obligation_task(task_, o, goal.name), dir, deadline_, events, EngineRun::vacuity, {},
-                           inputs);
-            } catch (const std::exception& error) {
-                std::cerr << "crisp: warning: vacuity query failed for " << goal.name << ": " << error.what() << '\n';
-            }
-            const auto checked = read_events(events);
-            if (checked.properties.size() == 1) vacuity_ = checked.properties.front().vacuity;
+        try {
+            pool_.run();
+        } catch (const std::exception& error) {
+            std::cerr << "crisp: warning: controls failed for " << goal.name << ": " << error.what() << '\n';
+        }
+        for (std::size_t i = 0; i < o.uses.size(); ++i) {
+            auto rerun = first_failed(reruns[i]);
+            const bool undecided = rerun.detail == timeout_;
+            const auto summary = rerun.status == "proved" ? std::string("lemma not needed")
+                                 : undecided ? "undecided, stopped after " + seconds_text(rerun.seconds) + " s"
+                                             : "lemma needed (" + rerun.status + ")";
+            progress_.record("control", {goal.name, rerun.status, "without " + o.uses[i].value + ": " + summary},
+                             o.name.value);
+            rerun.detail = summary + (rerun.detail.empty() || undecided ? "" : "; " + rerun.detail);
+            controls_.emplace_back(o.uses[i].value, std::move(rerun));
         }
         goal.vacuity = vacuity_;
         progress_.record("control", {goal.name, goal.status, "goal vacuity on the uncut chip", vacuity_}, o.name.value);
+    }
+
+    void find_trigger(const ObligationOutcome& outcome, const std::string& goal, EngineRun operation, Deadline deadline,
+                      const std::vector<std::string>& lemmas) {
+        const auto dir = new_directory();
+        pool_.add({obligation_task(task_, *outcome.obligation, goal), dir, deadline, operation, {lemmas, {}, {}},
+                   [this, &outcome, goal, operation](const Wait&, const TaskEvents& checked, double) {
+            if (checked.properties.size() == 1) vacuity_ = checked.properties.front().vacuity;
+            if (vacuity_ == "unchecked" && operation == EngineRun::trigger)
+                find_trigger(outcome, goal, EngineRun::vacuity, deadline_, outcome.lemmas);
+        }});
     }
 
     // `a`, `b`, or `none' for an empty list.
@@ -1408,7 +1557,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         return;
     }
     const auto timeout = "timeout after " + std::to_string(seconds) + " s";
-    // mode compose (spec 47): the obligations, one engine run at a time, then the composed verdict.
+    // mode compose (spec 47): the obligations, up to thread engine runs at a time, then the composed verdict.
     if (task.mode.value == front::Mode::compose) {
         Composer(task, scratch.path, deadline, timeout, progress).run(summary, start);
         return;

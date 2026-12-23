@@ -1221,7 +1221,7 @@ if grep -Fq 'not connected' out; then
     cat out >&2
     exit 1
 fi
-# Spec 47: composed proofs. Obligations run one at a time in file order; the
+# Spec 47: composed proofs. Obligations are reported in file order; the
 # goal is proved only by a kind or pdr proof of exactly the goal whose use
 # ancestors are all proved. It is never refuted.
 compose_rows() {
@@ -1283,11 +1283,27 @@ has '  obligation close  error  kind depth 1  cut: '
 has 'no_such_net'
 # Rule 4: a lemma supplied by two used obligations is assumed once; control (a)
 # keeps it while the other obligation still supplies it.
-run 0 compose-dup
+mkdir -p dup-runs
+CRISP_DUMP_DIR=$work/dup-runs run 0 compose-dup
+# Three obligations and control (b). Each control (a) keeps the lemmas of close,
+# which is then the same check, so close runs once.
+[[ $(ls dup-runs | wc -l) == 4 ]]
 has '  compose.p_goal  proved (composed)  '
 has '  - used lemmas: `compose.p_same`' crisp-out/compose-dup/compose-report.md
 has '- (a) without `same_kind`: proved — lemma not needed' crisp-out/compose-dup/compose-report.md
 has '- (a) without `same_pdr`: proved — lemma not needed' crisp-out/compose-dup/compose-report.md
+# Control (b) first searches without the lemmas; one that only they rule out
+# is still reported.
+run 0 compose-never
+compose_rows final compose.p_never '' proved 'never triggered'
+# Independent obligations run at the same time, up to [resource] thread.
+run 3 compose-parallel two
+if grep -Fq '(not run)' crisp-out/compose-parallel_two/compose-report.md; then
+    echo 'compose-parallel two: the second obligation waited for the first' >&2
+    exit 1
+fi
+run 3 compose-parallel one
+[[ $(grep -Fc '(not run)' crisp-out/compose-parallel_one/compose-report.md) == 1 ]]
 # Rule 7: for repeats an obligation over instances; control (a) reports a lemma
 # that close does not need.
 run 0 compose-for
