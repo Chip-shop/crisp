@@ -229,6 +229,11 @@ private:
     const RangeSelectExpression &,
     const typet &,
     bool as_lvalue) const;
+  exprt dynamic_slice(
+    const RangeSelectExpression &,
+    const typet &,
+    const exprt &src,
+    int64_t width) const;
   exprt array_slice(
     const RangeSelectExpression &,
     const irep_idt &id,

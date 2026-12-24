@@ -506,6 +506,19 @@ void statement_lowerert::declare_subroutine(
     add_slot();
 }
 
+// The type of a result or a formal. The resolved type replaces a written one
+// with a bound, such as CFG.WIDTH, that has no spelling here.
+typet statement_lowerert::written_type(
+  const syntax::DataTypeSyntax *written,
+  const ValueSymbol &symbol) const
+{
+  if(auto raw = types.declaration_type(written))
+    return std::move(*raw);
+  if(!ctx.semantics.four_state)
+    ctx.recovery.widen(symbol.location, "resolved subroutine type");
+  return types.type(symbol.getType(), symbol.location, &symbol);
+}
+
 void statement_lowerert::subroutine_item(const SubroutineSymbol &sub)
 {
   const auto &syntax = sub.getSyntax()->as<syntax::FunctionDeclarationSyntax>();
@@ -529,10 +542,8 @@ void statement_lowerert::subroutine_item(const SubroutineSymbol &sub)
                                                            : ID_static);
     if(!sub.returnValVar)
       decl.type() = typet{ID_verilog_void};
-    else if(auto raw = types.declaration_type(proto.returnType.get()))
-      decl.type() = std::move(*raw);
     else
-      ctx.gap(sub.location, "function result type");
+      decl.type() = written_type(proto.returnType.get(), *sub.returnValVar);
   }
 
   const auto *outer = names.scope;
@@ -575,10 +586,8 @@ void statement_lowerert::subroutine_item(const SubroutineSymbol &sub)
                                                 : ID_inout);
     if(!written)
       port.type() = typet{ID_nil};
-    else if(auto raw = types.declaration_type(written))
-      port.type() = std::move(*raw);
     else
-      ctx.gap(arg.location, "subroutine port type");
+      port.type() = written_type(written, arg);
     auto &formal = port.declarators().emplace_back();
     formal.id(ID_declarator);
     const auto *previous = outer->find(arg.name);

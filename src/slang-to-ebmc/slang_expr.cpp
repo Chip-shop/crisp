@@ -346,6 +346,13 @@ static exprt unpacked_element(const exprt &value, const mp_integer &position)
     value, from_integer(index, integer_typet{}), array.element_type()};
 }
 
+// Elements that hold a vector of bits convert by position
+static bool packed_element(const typet &type)
+{
+  return type.get(ID_C_verilog_type) != ID_verilog_unpacked_array &&
+         (type.id() != ID_struct || type.get_bool(ID_packed));
+}
+
 exprt expr_lowerert::aggregate_conversion(
   exprt value,
   const typet &target,
@@ -376,9 +383,8 @@ exprt expr_lowerert::aggregate_conversion(
       (!same_layout(src.element_type(), dest.element_type()) &&
        dest.element_type().get(ID_C_verilog_type) !=
          ID_verilog_unpacked_array &&
-       !(dest.element_type().get(ID_C_verilog_type) ==
-           ID_verilog_packed_array &&
-         is_signed_or_unsigned_bitvector(src.element_type()) &&
+       !(packed_element(src.element_type()) &&
+         packed_element(dest.element_type()) &&
          verilog_bits(src.element_type()) ==
            verilog_bits(dest.element_type()))))
       ctx.gap(at, "array element conversion");
@@ -1529,12 +1535,17 @@ exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
   {
     const auto bits =
       b.right().type->getBitWidth() - b.right().type->isSigned();
-    if(bits > 8)
+    // A power of two is a shift, at any width of the exponent.
+    const bool shift = integer_constant(b.left()) == 2;
+    if(bits > (shift ? 32 : 8))
       ctx.gap(at, "power exponent wider than eight magnitude bits");
     const auto exponent = vector_operand(numeric(b.right()));
 
+    if(shift)
+      result = shl_exprt{one, extractbits_exprt{
+                                exponent, 0, unsignedbv_typet{bits}}};
     auto factor = base;
-    for(unsigned i = 0; i < bits; ++i)
+    for(unsigned i = 0; !shift && i < bits; ++i)
     {
       auto term = if_exprt{extractbit_exprt{exponent, i}, factor, one};
       result = mult_exprt{std::move(result), std::move(term)};
@@ -2028,8 +2039,13 @@ exprt expr_lowerert::assignment_pattern(
   const auto *rep = p.as_if<ReplicatedAssignmentPatternExpression>();
   const auto copies = rep ? integer_constant(rep->count()).value_or(0) : 1;
   const bool structured = p.kind == ExpressionKind::StructuredAssignmentPattern;
-  if(ctx.semantics.four_state && p.type->isIntegral() && !as_lvalue)
+  const bool vector = t.id() != ID_struct && t.id() != ID_union &&
+                      t.id() != ID_array && !ctx.semantics.four_state;
+  if(
+    (ctx.semantics.four_state || vector) && p.type->isIntegral() && !as_lvalue)
   {
+    if(vector)
+      widen(at, "assignment pattern of a vector");
     const bool reverse = structured && !p.type->isStruct() &&
                          p.type->getFixedRange().isDescending();
     exprt::operandst parts;
@@ -2038,8 +2054,10 @@ exprt expr_lowerert::assignment_pattern(
       for(const auto *item : values)
       {
         auto part = expression(*item);
+        if(vector && is_four_valued(part))
+          ctx.gap(at, "four-state assignment pattern");
         width += numeric_cast_v<size_t>(verilog_bits(part));
-        parts.push_back(std::move(part));
+        parts.push_back(vector ? integral_operand(part) : std::move(part));
       }
     if(width != p.type->getBitWidth())
       ctx.gap(at, "incomplete packed assignment pattern");
@@ -2257,18 +2275,16 @@ exprt expr_lowerert::unary(const UnaryExpression &u, typet t) const
     return integral_operand(value);
   if(u.op == U::LogicalNot)
     return node(ID_not, bool_typet{}, {boolean(std::move(value))});
-  if(u.op == U::BitwiseNot)
+  // A packed aggregate is complemented as the vector of its bits.
+  if(
+    u.op == U::BitwiseNot && value.type() == t && !aggregate(t) &&
+    !aggregate_kind(u.operand(), value))
   {
-    if(const auto kind = aggregate_kind(u.operand(), value))
-      ctx.gap(at, "packed " + id2string(*kind) + " complement");
-    if(value.type() == t)
-    {
-      const auto operand_type = value.type();
-      return node(
-        operand_type.id() == ID_bool ? ID_not : ID_bitnot,
-        operand_type,
-        {std::move(value)});
-    }
+    const auto operand_type = value.type();
+    return node(
+      operand_type.id() == ID_bool ? ID_not : ID_bitnot,
+      operand_type,
+      {std::move(value)});
   }
   value = integral_operand(value);
   t = integral_type(t);
@@ -2575,8 +2591,21 @@ exprt expr_lowerert::pattern_conditional(
     typecast_exprt::conditional_cast(no, t)};
 }
 
-// Unpacked results. Both arms must have exactly the layout of the result,
-// or a constant condition must select one of them.
+// Select each element of an unpacked array, as native has no array operator.
+static exprt
+select_elements(const exprt &test, const exprt &yes, const exprt &no)
+{
+  if(yes.type().get(ID_C_verilog_type) != ID_verilog_unpacked_array)
+    return if_exprt{test, yes, no};
+  const auto &type = to_verilog_array_type(yes.type());
+  exprt::operandst elements;
+  for(mp_integer i = 0; i < type.size_int(); ++i)
+    elements.push_back(select_elements(
+      test, unpacked_element(yes, i), unpacked_element(no, i)));
+  return array_exprt{std::move(elements), type};
+}
+
+// Unpacked results. The arms of a structure must have exactly its layout.
 exprt expr_lowerert::unpacked_conditional(
   const ConditionalExpression &c,
   const typet &t) const
@@ -2591,8 +2620,15 @@ exprt expr_lowerert::unpacked_conditional(
       return if_exprt{boolean(expression(test)), left, right};
   }
   else if(!has_effect(test, false))
+  {
     if(const auto selected = integer_constant(test, true))
       return assignment_value(*selected ? c.left() : c.right(), t);
+    if(!ctx.semantics.four_state)
+      return select_elements(
+        boolean(expression(test)),
+        assignment_value(c.left(), t),
+        assignment_value(c.right(), t));
+  }
   ctx.gap(at, "unpacked aggregate conditional");
 }
 
@@ -2930,6 +2966,43 @@ exprt expr_lowerert::element_select(
   return selected;
 }
 
+// Read the elements of a packed array slice one by one. Each index has room
+// for the displacement, so that an element outside the array reads as X.
+exprt expr_lowerert::dynamic_slice(
+  const RangeSelectExpression &s,
+  const typet &t,
+  const exprt &src,
+  int64_t width) const
+{
+  const auto at = s.sourceRange.start();
+  auto base = expression(s.left());
+  if(width <= 0 || width > 4096 || is_four_valued(base))
+    ctx.gap(at, "variable array slice");
+  widen(at, "variable array slice");
+  const auto bits = numeric_cast_v<size_t>(verilog_bits(base));
+  const signedbv_typet type{
+    std::max<size_t>(bits, 32) + 2 + address_bits(width)};
+  base = typecast_exprt::conditional_cast(integral_operand(base), type);
+  const bool up = s.getSelectionKind() == RangeSelectionKind::IndexedUp;
+  const bool descending = s.value().type->getFixedRange().isDescending();
+  exprt::operandst parts;
+  for(int64_t i = 0; i < width; ++i)
+  {
+    // From the element that holds the most significant bits
+    const auto step = descending == up ? width - 1 - i : i;
+    auto element = node(
+      ID_verilog_bit_select,
+      to_verilog_array_type(src.type()).element_type(),
+      {src, plus_exprt{base, from_integer(up ? step : -step, type)}});
+    mark_dynamic_read(element, s, false);
+    parts.push_back(integral_operand(element));
+  }
+  return typecast_exprt::conditional_cast(
+    concatenation_exprt{
+      std::move(parts), unsignedbv_typet{s.type->getBitWidth()}},
+    t);
+}
+
 exprt expr_lowerert::array_slice(
   const RangeSelectExpression &s,
   const irep_idt &id,
@@ -2952,9 +3025,13 @@ exprt expr_lowerert::array_slice(
          expression(s.left()),
          from_integer(right, integer_typet{})});
   }
+  const auto &array = to_verilog_array_type(src.type());
+  if(
+    kind != RangeSelectionKind::Simple && !as_lvalue && array.is_packed() &&
+    !integer_constant(s.left()))
+    return dynamic_slice(s, t, src, right);
   auto left = part_select_bound(s.left());
   check_index(s.value(), left, at);
-  const auto &array = to_verilog_array_type(src.type());
   int64_t low, width;
   if(kind == RangeSelectionKind::Simple)
   {

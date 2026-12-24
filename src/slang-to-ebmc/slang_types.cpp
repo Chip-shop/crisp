@@ -572,6 +572,12 @@ std::optional<typet> type_lowerert::declaration_type(
     }
     if(sel)
     {
+      const auto widen = [&]
+      {
+        if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
+          ctx.recovery.widen(
+            written->sourceRange().start(), "packed array of typedef");
+      };
       for(auto i = sel->selectors.size(); i != 0; --i)
       {
         const auto *selector = sel->selectors[i - 1]->selector;
@@ -583,15 +589,17 @@ std::optional<typet> type_lowerert::declaration_type(
         {
           auto value = written_constant(*bound);
           if(!value)
-            ctx.gap(written->sourceRange().start(), "packed array of typedef");
+          {
+            // The resolved declarator carries the elaborated range.
+            widen();
+            return {};
+          }
           values.add_to_operands(std::move(*value));
         }
         result = typet{ID_verilog_packed_array, std::move(result)};
         result.add(ID_range) = std::move(values);
       }
-      if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
-        ctx.recovery.widen(
-          written->sourceRange().start(), "packed array of typedef");
+      widen();
     }
     return result;
   }
@@ -599,7 +607,14 @@ std::optional<typet> type_lowerert::declaration_type(
   {
     if(record->taggedOrSoft.kind == parsing::TokenKind::TaggedKeyword)
       return {}; // The resolved declarator already carries the encoded type.
-    if(record->taggedOrSoft || !record->dimensions.empty())
+    if(!record->taggedOrSoft && !record->dimensions.empty())
+    {
+      if(!ctx.semantics.four_state)
+        ctx.recovery.widen(
+          record->sourceRange().start(), "packed array of a record");
+      return {};
+    }
+    if(record->taggedOrSoft)
       ctx.gap(record->sourceRange().start(), "aggregate declaration");
     typet result{
       record->kind == syntax::SyntaxKind::StructType ? ID_struct : ID_union};
@@ -620,7 +635,9 @@ std::optional<typet> type_lowerert::declaration_type(
       // represent a bound. Still validate every remaining member.
       if(raw)
         field.type() = std::move(*raw);
-      else if(group->type->as_if<syntax::IntegerTypeSyntax>())
+      else if(
+        group->type->as_if<syntax::IntegerTypeSyntax>() ||
+        group->type->as_if<syntax::NamedTypeSyntax>())
         resolved = true;
       else
         ctx.gap(group->sourceRange().start(), "field declaration");

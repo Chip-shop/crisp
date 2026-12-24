@@ -7,5 +7,6 @@ module main(input bit clk, input logic [15:0] x);
   typedef byte_t [p::W-1:0] pkg_pair_t;
   pkg_pair_t v = 16'h0000;
   always @(posedge clk) v <= x;
-  p_ok: assert property (@(posedge clk) v == v);
+  p_ok: assert property (@(posedge clk) 1 |=> v == $past(x));
+  wrong: assert property (@(posedge clk) v[1] == v[0]);
 endmodule
