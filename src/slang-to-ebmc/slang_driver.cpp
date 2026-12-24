@@ -451,17 +451,19 @@ static std::optional<verilog_elaborationt> elaborate(
     if(!multi_clock)
       audit.require_single(driver.sourceManager);
   };
-  // Native EBMC ignores $value$plusargs.
+  // Native EBMC clocks a gated register in every cycle, and ignores
+  // $value$plusargs.
   const auto native_misreads = [&]
   {
-    bool found = false;
-    compilation->getRoot().visit(makeVisitor(
-      [&](auto &v, const CallExpression &call)
-      {
-        found |= call.isSystemCall() &&
-                 call.getSubroutineName() == "$value$plusargs";
-        v.visitDefault(call);
-      }));
+    bool found = !audit.gates.clocks.empty();
+    if(!found)
+      compilation->getRoot().visit(makeVisitor(
+        [&](auto &v, const CallExpression &call)
+        {
+          found |= call.isSystemCall() &&
+                   call.getSubroutineName() == "$value$plusargs";
+          v.visitDefault(call);
+        }));
     return found;
   };
   const auto check_native = [&]
@@ -469,8 +471,8 @@ static std::optional<verilog_elaborationt> elaborate(
     check_edges();
     if(native_misreads())
       throw ebmc_errort{}.with_exit_code(2)
-        << "slang frontend: --frontend ebmc cannot check a design with "
-           "$value$plusargs";
+        << "slang frontend: --frontend ebmc cannot check a design with clock "
+           "gates or $value$plusargs";
   };
   // Classify by the driver's effective severity: slang counts issued errors
   // by default severity, which misses the promoted out-of-range warnings.

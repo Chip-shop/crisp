@@ -1072,6 +1072,52 @@ void clock_auditt::require_single(const SourceManager &sources) const
                    : "non-single-clock posedge not supported");
 }
 
+namespace
+{
+// The latch of a clock gate, `always_latch if(!clk) en = value;`
+struct enable_latcht
+{
+  const ProceduralBlockSymbol *process;
+  const ValueExpressionBase *clock;
+  const AssignmentExpression *store;
+};
+
+std::optional<enable_latcht> enable_latch(const ProceduralBlockSymbol &p)
+{
+  if(p.procedureKind != ProceduralBlockKind::AlwaysLatch)
+    return {};
+  const auto inside = [](const Statement *s)
+  {
+    while(const auto *block = s->as_if<BlockStatement>())
+      s = &block->body;
+    return s;
+  };
+  const auto *test = inside(&p.getBody())->as_if<ConditionalStatement>();
+  if(
+    !test || test->ifFalse || test->conditions.size() != 1 ||
+    test->conditions[0].pattern || test->check != UniquePriorityCheck::None ||
+    !reset_test(*test->conditions[0].expr, false))
+    return {};
+  const auto *s = inside(&test->ifTrue)->as_if<ExpressionStatement>();
+  const auto *a = s ? s->expr.as_if<AssignmentExpression>() : nullptr;
+  const auto *target = a ? scalar_clock_signal(&a->left()) : nullptr;
+  if(
+    !target || a->op || a->timingControl || target->getInitializer() ||
+    has_effect(a->right(), false))
+    return {};
+  const ValueExpressionBase *clock = nullptr;
+  test->conditions[0].expr->visit(makeVisitor(
+    [&](auto &, const ValueExpressionBase &e) { clock = &e; }));
+  bool feedback = !scalar_clock_signal(clock);
+  a->right().visit(makeVisitor(
+    [&](auto &, const ValueExpressionBase &e)
+    { feedback |= &e.symbol == target; }));
+  if(feedback)
+    return {};
+  return enable_latcht{&p, clock, a};
+}
+} // namespace
+
 // Audit every timing control and clocking event across the elaborated design.
 // The cycle model ticks every process in every frame, so an edge that cannot
 // be traced to a top-level scalar input sets `unresolved`, never "no clock".
@@ -1088,6 +1134,7 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   };
   std::set<const Symbol *> roots;
   std::map<const Symbol *, linkt> links;
+  std::map<const Symbol *, enable_latcht> latches;
   // The output port that alone drives a vector, or null
   std::map<const Symbol *, const Symbol *> words;
   // References that only connect or drive a signal do not observe it.
@@ -1168,6 +1215,11 @@ clock_auditt audit_clock_domains(Compilation &compilation)
       }
       v.visitDefault(instance);
     },
+    [&](auto &, const ProceduralBlockSymbol &p)
+    {
+      if(const auto latch = enable_latch(p))
+        latches.emplace(latch->store->left().getSymbolReference(), *latch);
+    },
     [&](auto &, const PrimitiveInstanceSymbol &gate)
     {
       for(const auto *e : gate.getPortConnections())
@@ -1190,24 +1242,111 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   for(const auto *top : compilation.getRoot().topInstances)
     top->visit(link_visitor);
 
-  // Follow single drivers to a top-level input that has no driver itself.
-  // The flag tells whether every step is an input port connection.
-  const auto resolve =
-    [&](const Symbol *signal) -> std::pair<const Symbol *, bool>
+  // The end of a chain of scalar connections, or null for a loop
+  const auto terminal = [&](const Symbol *signal) -> const Symbol *
   {
-    bool ports = true;
+    for(std::set<const Symbol *> seen; seen.insert(signal).second;)
+    {
+      const auto it = links.find(signal);
+      if(it == links.end() || !it->second.source)
+        return signal;
+      signal = it->second.source;
+    }
+    return nullptr;
+  };
+
+  // A gate `en & clk`, where a latch that is open while `clk` is low drives
+  // `en`, so that the output rises only together with `clk`.
+  struct gatet
+  {
+    const ValueExpressionBase *clock = nullptr;
+    const enable_latcht *latch = nullptr;
+  };
+  const auto clock_gate = [&](const linkt &driver) -> std::optional<gatet>
+  {
+    const auto *value =
+      driver.value && !latches.empty()
+        ? driver.value->unwrapImplicitConversions().as_if<BinaryExpression>()
+        : nullptr;
+    if(
+      !value || (value->op != BinaryOperator::BinaryAnd &&
+                 value->op != BinaryOperator::LogicalAnd))
+      return {};
+    const auto *left = &value->left().unwrapImplicitConversions(),
+               *right = &value->right().unwrapImplicitConversions();
+    for(const auto &[enable, clock] :
+        {std::pair{left, right}, std::pair{right, left}})
+    {
+      const auto *en = scalar_clock_signal(enable);
+      const auto *clk = scalar_clock_signal(clock);
+      if(!en || !clk)
+        continue;
+      const auto latch = latches.find(terminal(en));
+      const auto *source = terminal(clk);
+      if(
+        latch != latches.end() && !links.contains(latch->first) && source &&
+        source == terminal(latch->second.clock->getSymbolReference()))
+        return gatet{&clock->as<ValueExpressionBase>(), &latch->second};
+    }
+    return {};
+  };
+
+  // Follow single drivers and clock gates to a top-level input that has no
+  // driver itself.
+  struct origint
+  {
+    const Symbol *root = nullptr;
+    bool ports = false; // Every step is an input port connection.
+    bool gated = false;
+  };
+  const auto resolve = [&](const Symbol *signal) -> origint
+  {
+    origint result{nullptr, true};
     for(std::set<const Symbol *> seen; signal && seen.insert(signal).second;)
     {
       const auto it = links.find(signal);
       if(it == links.end())
-        return {roots.count(signal) ? signal : nullptr, ports};
+      {
+        result.root = roots.count(signal) ? signal : nullptr;
+        return result;
+      }
       if(roots.count(signal))
         break;
-      ports &= it->second.port;
+      result.ports &= it->second.port;
       signal = it->second.source;
+      if(const auto gate = signal ? std::nullopt : clock_gate(it->second))
+      {
+        result.gated = true;
+        signal = &gate->clock->symbol;
+      }
     }
-    return {nullptr, false};
+    return {};
   };
+
+  // The gates of each clock. Only the gate itself may read the clock.
+  std::map<const Symbol *, clock_gatest> gates;
+  std::vector<const ValueExpressionBase *> gate_reads;
+  if(!latches.empty())
+    for(const auto &[signal, driver] : links)
+    {
+      const auto origin = resolve(signal);
+      if(!origin.root || !origin.gated)
+        continue;
+      auto &group = gates[origin.root];
+      group.clocks.insert(signal);
+      const auto gate =
+        driver.source ? std::nullopt : clock_gate(driver);
+      if(!gate)
+        continue;
+      if(!resolve(&gate->clock->symbol).gated)
+        group.operands.insert(gate->clock);
+      group.latches.emplace(gate->latch->process, gate->latch->store);
+      for(const auto *e : {gate->clock, gate->latch->clock})
+      {
+        connections.insert(e);
+        gate_reads.push_back(e);
+      }
+    }
 
   // The scalar top-level inputs and the register bits that compute a signal
   // through single drivers
@@ -1332,8 +1471,8 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   const auto record_edge =
     [&](EdgeKind edge, const Symbol *sig, SourceLocation at)
   {
-    const auto [root, ports] = resolve(sig);
-    if(!root)
+    const auto [root, ports, gated] = resolve(sig);
+    if(!root || (gated && edge != EdgeKind::PosEdge))
       return mark_unresolved(
         at,
         sig ? "derived clock " + sig->getHierarchicalPath()
@@ -1401,11 +1540,11 @@ clock_auditt audit_clock_domains(Compilation &compilation)
         mark_unresolved(
           at, "asynchronous reset process with updates outside its reset test");
       for(const auto *signal : reset->resets)
-        if(const auto [root, ports] = resolve(signal);
-           !root || !ports || root == resolve(reset->clock).first)
+        if(const auto [root, ports, gated] = resolve(signal);
+           !root || !ports || root == resolve(reset->clock).root)
         {
           mark_unrecognized(at);
-          if(cycle_reset(signal, resolve(reset->clock).first))
+          if(cycle_reset(signal, resolve(reset->clock).root))
             result.resets.insert(signal);
           else
             mark_unresolved(
@@ -1486,13 +1625,21 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   // A cycle has no level of its own clock: the value before the edge, seen
   // by a sampled property, differs from the value after it.
   if(result.domain() == clock_auditt::domaint::single && !result.clocks.empty())
+  {
+    const auto &clock = result.clocks.front();
+    if(clock.edge == EdgeKind::PosEdge)
+      result.gates = std::move(gates[clock.symbol]);
+    else
+      for(const auto *e : gate_reads)
+        reads.emplace_back(&e->symbol, e->sourceRange.start());
     for(const auto &[signal, at] : reads)
-      if(resolve(signal).first == result.clocks.front().symbol)
+      if(resolve(signal).root == clock.symbol)
       {
         mark_unresolved(
           at, "clock " + signal->getHierarchicalPath() + " read as data");
         break;
       }
+  }
 
   if(
     result.clocks.size() == 2 &&

@@ -1,0 +1,32 @@
+CORE
+clock-gate.sv
+--frontend slang --top main --bound 5
+^\[main\.c\.own\] .*: PROVED up to bound 5$
+^\[main\.hold\] .*: PROVED up to bound 5$
+^\[main\.load\] .*: PROVED up to bound 5$
+^\[main\.reset\] .*: PROVED up to bound 5$
+^\[main\.reset_off\] .*: PROVED up to bound 5$
+^\[main\.plain_hold\] .*: PROVED up to bound 5$
+^\[main\.plain_load\] .*: PROVED up to bound 5$
+^\[main\.count\] .*: PROVED up to bound 5$
+^\[main\.count_hold\] .*: PROVED up to bound 5$
+^\[main\.nested\] .*: PROVED up to bound 5$
+^\[main\.nested_hold\] .*: PROVED up to bound 5$
+^\[main\.pulp_load\] .*: PROVED up to bound 5$
+^\[main\.pulp_hold\] .*: PROVED up to bound 5$
+^\[main\.c\.wrong_own\] .*: REFUTED$
+^\[main\.c\.wrong_state\] .*: REFUTED$
+^\[main\.wrong_hold\] .*: REFUTED$
+^\[main\.wrong_load\] .*: REFUTED$
+^\[main\.wrong_plain\] .*: REFUTED$
+^\[main\.wrong_count\] .*: REFUTED$
+^\[main\.wrong_nested\] .*: REFUTED$
+^\[main\.wrong_nested_hold\] .*: REFUTED$
+^\[main\.wrong_pulp\] .*: REFUTED$
+^\[main\.wrong_never\] .*: REFUTED$
+^\[main\.c\.next\] .*: UNSUPPORTED: temporal property on a gated clock$
+^\[main\.c\.seen\] .*: UNSUPPORTED: temporal property on a gated clock$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

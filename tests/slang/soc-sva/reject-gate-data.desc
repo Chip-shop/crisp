@@ -1,0 +1,9 @@
+CORE
+clock-gate.sv
+-D DATA --frontend slang --top main --bound 5
+slang frontend: clock .* read as data, using event-slot mode
+error: slang frontend: .*latch feedback in --slang-multi-clock not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc

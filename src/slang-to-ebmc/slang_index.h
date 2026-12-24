@@ -21,6 +21,21 @@ using namespace slang::ast;
 
 class clock_passt;
 struct lowering_contextt;
+
+// Clocks that latch-based gates such as `clk_o = en_latch & clk` derive from
+// the one clock of the design. Each frame is just before an edge of that
+// clock: the enable latch is transparent, and the gated clock rises in this
+// frame if the latch is high. A gated clock therefore has the value of its
+// enable in the model.
+struct clock_gatest
+{
+  // Every signal that carries a gated clock
+  std::set<const Symbol *> clocks;
+  // The ungated clock operand of each gate: high at the edge
+  std::set<const Expression *> operands;
+  // The enable latches, with the assignment that is open before each edge
+  std::map<const ProceduralBlockSymbol *, const AssignmentExpression *> latches;
+};
 bool level_sensitive(const TimingControl &);
 
 struct diagnostic_taskst
@@ -40,6 +55,11 @@ struct design_indext
   bool check_qualifiers = false;
   // Report a reachable $warning, $error or $fatal as an omitted check.
   bool omit_reports = false;
+  clock_gatest gates;
+  // Whether the event is the edge of a gated clock
+  bool gated(const TimingControl &) const;
+  // The clock that an event samples, or null for a gated clock, which only
+  // some callers can represent
   const Symbol *canonical(const Symbol *) const;
   bool same_clock(const Symbol *, const Symbol *) const;
   struct clock_domaint

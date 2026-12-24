@@ -134,8 +134,9 @@ struct clock_auditt
   // Asynchronous resets that logic derives from top-level inputs and at most
   // one register bit
   std::set<const Symbol *> resets;
-  // Clocks that are only another name of a top-level input
+  // Clocks that are only another name of a top-level input, or a gated one
   std::map<const Symbol *, const Symbol *> aliases;
+  clock_gatest gates;
   domaint domain() const
   {
     return unresolved           ? domaint::unresolved
@@ -160,6 +161,8 @@ inline bool interface_member(const Symbol &s)
 bool direct_input(const Symbol &signal);
 const ClockingBlockSymbol *clocking_reference(const TimingControl &);
 const Symbol *process_edge(const TimingControl &timing);
+// The signal that a one-bit test compares with the given level
+const Symbol *reset_test(const Expression &, bool active_high);
 std::optional<async_resett>
 async_reset(const TimedStatement &, bool allow_negedge = false);
 // The variable of a loop with a single initializer, and its first value.
