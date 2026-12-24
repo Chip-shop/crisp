@@ -216,6 +216,20 @@ static void check_bound_assertions(
               "widened assertion local operation on retry");
       v.visitDefault(assign);
     },
+    [&](auto &v, const CallExpression &call)
+    {
+      // Native projects the argument to two states, and proves that it is
+      // known (1800-2017 20.9).
+      if(
+        mode == assertion_checkt::retry && call.isSystemCall() &&
+        call.getSubroutineName() == "$isunknown" &&
+        std::ranges::any_of(
+          call.arguments(),
+          [](const Expression *arg) { return arg->type->isFourState(); }) &&
+        !call.getConstant())
+        reject(call.sourceRange.start(), "four-state $isunknown on retry");
+      v.visitDefault(call);
+    },
     [&](auto &v, const AssertionInstanceExpression &instance)
     {
       for(const auto &[formal, actual] : instance.arguments)

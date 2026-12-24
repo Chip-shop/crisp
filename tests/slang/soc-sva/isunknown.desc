@@ -1,0 +1,16 @@
+CORE
+isunknown.sv
+--frontend slang --top main --bound 4
+^\[main\.c\.two\] .*: PROVED up to bound 4$
+^\[main\.c\.literal\] .*: PROVED up to bound 4$
+^\[main\.c\.sel\] .*: PROVED up to bound 4$
+^\[main\.c\.now\] .*: PROVED up to bound 4$
+^\[main\.c\.known\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.c\.unknown\] .*: UNSUPPORTED: four-state \$isunknown argument$
+^\[main\.c\.free0\] .*: REFUTED$
+^\[main\.c\.free1\] .*: REFUTED$
+^\[main\.c\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

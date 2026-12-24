@@ -1663,8 +1663,11 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
         ok &= folded_int(c).has_value();
       else if(c.arguments().size() != 1)
         ok = false;
-      else if(child_monitor && (name == "$onehot" || name == "$onehot0" ||
-                                name == "$countones"))
+      else if(
+        name == "$isunknown" ||
+        (child_monitor && (name == "$onehot" || name == "$onehot0" ||
+                           name == "$countones")))
+        // The lowering rejects $isunknown of a value that can be unknown.
         c.arguments()[0]->visit(*this);
       else if(c.arguments()[0]->type->isFourState())
         ok &= name == "$clog2" && folded_int(c).has_value();
