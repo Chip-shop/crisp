@@ -124,6 +124,9 @@ The design is `top.aag`, an AIGER file whose bad state is the violated property.
 gets one certificate for the goal, with one circuit per obligation; `use` is a `same_cycle` dependency there and
 `past` a `strict_past` one.
 
+The proofs are binary LRAT, without the clauses that the refutation does not need. CaDiCaL proves the properties; that
+each module is a part of the design, Crisp proves itself, since copies of a gate with equal inputs are equal.
+
 The certificate covers `top.aag`, not the translation from Verilog to it. Assumptions are constraints of
 that file, and so are the drivers of cut nets; `vmc-check` does not test whether they contradict each other.
 `assumptions.json` lists the assumptions in the design: the name, the location, and the name of the constraint
