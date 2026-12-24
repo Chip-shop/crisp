@@ -442,8 +442,9 @@ constant_exprt sva_lowerert::delay_bound(
     if(
       !param || param->kind != SymbolKind::Parameter ||
       it == ctx.identifiers.end())
-      ctx.gap(at, "delay parameter");
-    value = ctx.symbols.lookup_ref(it->second).value;
+      value = from_integer(ticks, integer_typet{});
+    else
+      value = ctx.symbols.lookup_ref(it->second).value;
   }
   else if(
     syntax.kind == K::AddExpression || syntax.kind == K::SubtractExpression ||
@@ -467,17 +468,18 @@ constant_exprt sva_lowerert::delay_bound(
           ctx.symbols.lookup_ref(it->second).is_macro)
           return ctx.symbols.lookup_ref(it->second).type;
       }
-      ctx.gap(at, "delay arithmetic operand");
+      return integer_typet{};
     };
     const auto type = operand_type(*bin.left);
     if(
       type.id() != ID_signedbv || to_signedbv_type(type).get_width() != 32 ||
       operand_type(*bin.right) != type)
-      ctx.gap(at, "delay arithmetic type");
-    value = from_integer(ticks, type);
+      value = from_integer(ticks, integer_typet{});
+    else
+      value = from_integer(ticks, type);
   }
   else
-    ctx.gap(at, "delay expression");
+    value = from_integer(ticks, integer_typet{});
   if(!value.is_constant() || numeric_cast<mp_integer>(value) != ticks)
     ctx.gap(at, "delay constant conversion");
   value.add_source_location() = location(ctx.sources, at);
@@ -1431,8 +1433,10 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
 
   void handle(const HierarchicalValueExpression &e)
   {
-    ok &= (interface_member(e.symbol) && !e.type->isFourState()) ||
-          (signal(e.symbol) && !e.ref.isUpward() && !e.ref.isViaIfacePort());
+    ok &=
+      (monitor && e.symbol.kind == SymbolKind::EnumValue && folded_int(e)) ||
+      (interface_member(e.symbol) && !e.type->isFourState()) ||
+      (signal(e.symbol) && !e.ref.isUpward() && !e.ref.isViaIfacePort());
   }
 
   void handle(const MemberAccessExpression &e)
@@ -1542,6 +1546,21 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
     visitDefault(c);
   }
 
+  // Every item is a value or a range of values without X or Z bits.
+  void handle(const InsideExpression &e)
+  {
+    ok &= monitor;
+    e.left().visit(*this);
+    for(const auto *item : e.rangeList())
+      if(const auto *range = item->as_if<ValueRangeExpression>())
+      {
+        range->left().visit(*this);
+        range->right().visit(*this);
+      }
+      else
+        item->visit(*this);
+  }
+
   void handle(const ElementSelectExpression &s)
   {
     if(s.type->isFourState())
@@ -1556,15 +1575,9 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
       else
       {
         const auto range = s.value().type->getFixedRange();
-        const auto &index = *s.selector().type;
-        // A dynamic select is safe when every possible binary index
-        // lies in the declared range, so no out-of-bounds X is read.
-        if(idx)
-          ok &= *idx >= range.lower() && *idx <= range.upper();
-        else
-          ok &= bound_input && !index.isSigned() && index.getBitWidth() < 32 &&
-                range.lower() <= 0 &&
-                (int64_t{1} << index.getBitWidth()) - 1 <= range.upper();
+        // An out-of-bounds dynamic read takes a free value.
+        ok &= idx ? *idx >= range.lower() && *idx <= range.upper()
+                  : bound_input;
       }
     }
     s.value().visit(*this);
@@ -1650,7 +1663,8 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
         ok &= folded_int(c).has_value();
       else if(c.arguments().size() != 1)
         ok = false;
-      else if(child_monitor && (name == "$onehot" || name == "$onehot0"))
+      else if(child_monitor && (name == "$onehot" || name == "$onehot0" ||
+                                name == "$countones"))
         c.arguments()[0]->visit(*this);
       else if(c.arguments()[0]->type->isFourState())
         ok &= name == "$clog2" && folded_int(c).has_value();
@@ -2069,8 +2083,10 @@ exprt sva_lowerert::property_condition(
     ctx.design.process_clocks.end(),
     [](const auto &entry) { return entry.second.mixed; });
   samples.shared = clock && (flat_scope || (shared_clock(clock) && no_mixed));
-  samples.monitor = !flat_scope && current.names.top && module_level &&
-                    !ctx.design.process_clocks.empty() && samples.shared;
+  const bool monitor = !flat_scope && module_level &&
+                       !ctx.design.process_clocks.empty() && samples.shared;
+  samples.monitor = monitor && current.names.top;
+  samples.child = monitor && !current.names.top;
   samples.frames = history_frames(body);
   const ScopeGuard restore(
     [&]
@@ -2078,6 +2094,7 @@ exprt sva_lowerert::property_condition(
       samples.active = nullptr;
       samples.shared = false;
       samples.monitor = false;
+      samples.child = false;
       samples.frames.clear();
       samples.triggered.clear();
     });

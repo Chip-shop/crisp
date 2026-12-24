@@ -1,0 +1,14 @@
+CORE
+child-property.sv
+--frontend slang --top main --bound 4
+^\[main\.c\.legal\] .*: PROVED up to bound 4$
+^\[main\.c\.steps\] .*: PROVED up to bound 4$
+^\[main\.c\.stable\] .*: PROVED up to bound 4$
+^\[main\.c\.dynamic\] .*: PROVED up to bound 4$
+^\[main\.c\.wrong_inside\] .*: REFUTED$
+^\[main\.c\.wrong_outside\] .*: REFUTED$
+^\[main\.c\.wrong_cold\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
