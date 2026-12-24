@@ -413,6 +413,7 @@ struct TaskEvents {
     std::vector<std::string> cuts;       // EBMC E47 records, "<name>:<width> state|net"
     std::string cut_error;               // EBMC E47 rejected a cut pattern
     std::map<std::size_t, std::string> locations;
+    std::vector<std::pair<std::string, std::string>> assumptions; // of the design itself: name, location
 };
 
 }  // namespace
@@ -474,6 +475,11 @@ TaskEvents read_events(const std::string& events) {
             result.cut_error = detail;
         else if (status == "location")
             result.locations.insert_or_assign(index, detail);
+        else if (status == "assumption") {
+            std::istringstream record(detail);
+            auto& [name, location] = result.assumptions.emplace_back();
+            record >> std::quoted(name) >> std::quoted(location);
+        }
         else if (status == "pending" && index == properties.size())
             properties.push_back({detail, status, {}});
         else if (status == "vacuity")
@@ -1082,6 +1088,7 @@ struct ObligationRun {
     std::string instance, property, status = "unknown", detail, ebmc, location;
     std::vector<std::string> cuts;       // the patterns passed to EBMC
     std::vector<std::string> resolved;   // EBMC E47 records, in its order
+    std::vector<std::pair<std::string, std::string>> assumptions; // TaskEvents::assumptions
     double seconds = 0;
 };
 
@@ -1143,6 +1150,12 @@ public:
                       "; report " + report.string();
         progress_.record("final", goal);
         print_line(goal, summary, start, proof ? "proved (composed)" : "");
+        if (const auto names = proof ? assumption_names(*proof) : std::set<std::string>{}; !names.empty()) {
+            std::cout << "  NOTE: relies on " << names.size() << " design-internal assumption(s): ";
+            for (auto name = names.begin(); name != names.end(); ++name)
+                std::cout << (name == names.begin() ? "" : ", ") << *name;
+            std::cout << '\n';
+        }
         if (proof && task_.certify.value)
             certify(task_, {{goal.name, proof_steps(*proof)}}, scratch_, deadline_, timeout_, progress_, summary);
     }
@@ -1293,6 +1306,7 @@ private:
                      const fs::path& dir) {
         result.ebmc = checked.ebmc;
         result.resolved = checked.cuts;
+        result.assumptions = checked.assumptions;
         if (const auto found = checked.locations.find(0); found != checked.locations.end()) result.location = found->second;
         const bool done = checked.properties.size() == 1 && checked.properties.front().status != "pending";
         if (!checked.cut_error.empty()) {
@@ -1333,6 +1347,15 @@ private:
                     if (outcomes_[j].obligation->name.value == use.value) found.insert(j);
         }
         return {found.begin(), found.end()};
+    }
+
+    // The assumptions in the design that the proof relies on. Crisp does not prove them, unlike the used lemmas.
+    std::set<std::string> assumption_names(std::size_t proof) const {
+        std::set<std::string> names;
+        for (const auto i : ancestry(proof))
+            for (const auto& run : outcomes_[i].runs)
+                for (const auto& assumption : run.assumptions) names.insert(assumption.first);
+        return names;
     }
 
     // certify on: the runs behind the verdict, in file order, which ends with the goal's.
@@ -1482,6 +1505,9 @@ private:
         out << "- Goal: `" << goal.name << "`\n";
         out << "- Verdict: **" << (proof ? "proved (composed)" : "unknown") << "**";
         if (!proof) out << ": " << goal.detail;
+        else if (const auto names = assumption_names(*proof); !names.empty())
+            out << "\n- **Relies on " << names.size() << " design-internal assumption(s)**, which are not proved: "
+                << code_list(names);
         out << "\n- Crisp " << CRISP_VERSION << ", " << (ebmc.empty() ? "EBMC (no obligation ran)" : ebmc)
             << "; each obligation worker elaborates the same unchanged inputs\n";
         out << "- Task file: `" << task_.salt_file.string() << "`\n";
@@ -1521,6 +1547,8 @@ private:
                     << "`\n";
                 if (!run.location.empty()) out << "  - property source: " << run.location << '\n';
                 out << "  - used lemmas: " << code_list(outcome.lemmas, "(none)") << '\n';
+                for (const auto& [name, location] : run.assumptions)
+                    out << "  - design-internal assumption: `" << name << "`, " << location << '\n';
                 if (!run.cuts.empty())
                     out << "  - cut patterns: " << code_list(run.cuts) << "\n  - resolved cuts (canonical:width kind): "
                         << code_list(run.resolved, "(none; EBMC stopped before cutting)") << '\n';

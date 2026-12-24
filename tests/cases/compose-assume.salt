@@ -1,0 +1,27 @@
+# The proof names the assumption in the design, but not the proved lemma.
+[tasks]
+proof
+certified
+
+[options]
+mode compose
+certified: certify on
+goal compose_assume.p_goal
+
+[obligation cell]
+mode pdr
+property compose_assume.u_cell.p_cell
+
+[obligation close]
+mode kind
+depth 1
+use cell
+property compose_assume.p_goal
+
+[files]
+compose-assume.sv
+
+[design]
+top compose_assume
+clock clk
+reset rst high

@@ -26,6 +26,7 @@
 #include <util/config.h>
 #include <util/exception_utils.h>
 #include <util/format_expr.h>
+#include <util/json.h>
 #include <util/ui_message.h>
 #include <verilog/cutpoints.h>
 #include <verilog/sva_expr.h>
@@ -41,6 +42,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <optional>
@@ -551,6 +553,12 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     properties.properties.remove_if([&](const Property& p) {
         return p.is_exists_path() || (!p.is_assumption() && !targets.count(id2string(p.name)));
     });
+    json_arrayt assumptions; // of the design itself, not the drivers added below
+    for (const auto& p : properties.properties)
+        if (p.is_assumption())
+            assumptions.push_back(json_objectt{{"name", json_stringt{p.name}},
+                                               {"location", json_stringt{p.location.as_string()}},
+                                               {"constraint", json_stringt{p.identifier}}});
     for (auto& p : properties.properties) {
         if (front::model_task(task) || !needs_buechi(p.normalized_expr)) continue;
         ebmc_propertiest single;
@@ -587,6 +595,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     const fs::path dir = "cert"; // in this worker's own directory
     fs::create_directories(dir);
     output_aiger(netlist, properties, (dir / "top.aag").string());
+    std::ofstream(dir / "assumptions.json") << assumptions << '\n';
     const auto top = read_top(dir);
     if (steps.empty()) {
         write_counterexample(*top, dir, messages);
@@ -681,6 +690,14 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (operation == EngineRun::validate_reset) return;
     auto properties = built ? std::move(built->properties) : ebmc_propertiest::from_command_line(cmd, *system, messages);
     properties.properties.remove_if([](const auto& p) { return p.is_exists_path(); });
+    // What the design itself assumes, before the lemmas are assumptions too.
+    if (!task.obligations.empty())
+        for (const auto& p : properties.properties) {
+            if (!p.is_assumption()) continue;
+            std::ostringstream record;
+            record << std::quoted(id2string(p.name)) << std::quoted(p.location.as_string());
+            reporter.send(0, "assumption", record.str());
+        }
     for (const auto& why : assume_lemmas(properties, obligation.assume)) {
         reporter.send(0, "unsupported", "lemma " + why);
         return;

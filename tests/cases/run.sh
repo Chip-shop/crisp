@@ -1251,6 +1251,17 @@ has '- close uses same' "$report"
 has '  - used lemmas: `compose.p_same`' "$report"
 has '| ① same-version rerun | Mechanical: one Crisp build ran every obligation with EBMC ' "$report"
 has "| \`$root/tests/cases/compose.sv\` | $(sha256sum "$root/tests/cases/compose.sv" | cut -d' ' -f1) |" "$report"
+if grep -Fiq 'design-internal' out "$report"; then
+    echo 'compose: reported an assumption that the design does not have' >&2
+    exit 1
+fi
+# An assumption in the design is not proved, so it is named.
+run 0 compose-assume proof
+has '  NOTE: relies on 1 design-internal assumption(s): compose_assume.u_cell.a_room'
+report=crisp-out/compose-assume_proof/compose-report.md
+has '**Relies on 1 design-internal assumption(s)**, which are not proved: `compose_assume.u_cell.a_room`' "$report"
+assumed='`compose_assume.u_cell.a_room`, file '
+[[ $(grep -Fc "  - design-internal assumption: $assumed" "$report") == 2 ]]
 # Rule 2: a bmc pass of the goal does not count.
 run 3 compose-bmc
 has '  obligation close  passed  bmc depth 6'
@@ -1418,6 +1429,7 @@ else
     has "  certificate  certify.p_sum  VERIFIED SAFE  $cert"
     [[ $("$vmc_check" compose "$cert/manifest.json") == 'VERIFIED SAFE' ]]
     [[ $("$vmc_check" kind "$cert/first/circuit.aig" "$cert/first") == 'VERIFIED SAFE' ]]
+    [[ $(tr -d ' \n' < "$cert/assumptions.json") == '[]' ]]
     tampered "printf 'c\\na comment\\n' >> top.aag" compose tampered/manifest.json
     # The hashes only detect damage. The proofs decide without them, too.
     unhashed="sed -i '/sha256/,\$d; /lift/s/,\$/}/' manifest.json;"
@@ -1429,6 +1441,12 @@ else
     tampered "$unhashed cp second/circuit.aig first/circuit.aig" compose tampered/manifest.json
     tampered "$unhashed sed -i 's/\"hop\": 2/\"hop\": 0/' manifest.json" compose tampered/manifest.json
     tampered "$unhashed sed -i '0,/\"inputs\": \[14, 20,/s//\"inputs\": [20, 14,/' manifest.json" compose tampered/manifest.json
+    # The manifest covers the list of the design's assumptions.
+    run 0 compose-assume certified
+    cert=crisp-out/compose-assume_certified/cert/compose_assume.p_goal
+    has "  certificate  compose_assume.p_goal  VERIFIED SAFE  $cert"
+    has '"name": "compose_assume.u_cell.a_room"' "$cert/assumptions.json"
+    tampered "echo '[]' > assumptions.json" compose tampered/manifest.json
     # Crisp reports the answer of vmc-check, here on empty proofs.
     printf '#!/bin/sh\n: > "$4"\nexit 20\n' > no-proof
     chmod +x no-proof
