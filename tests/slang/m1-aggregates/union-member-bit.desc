@@ -1,0 +1,6 @@
+CORE
+union-member-bit.sv
+--frontend slang-strict --bound 0
+^\[main\.member\].*: PROVED up to bound 0$
+^EXIT=0$
+^SIGNAL=0$
