@@ -1,0 +1,13 @@
+CORE
+x-reset.sv
+-D FOUR_STATE --four-state --frontend slang --top main --bound 4
+^\[main\.unknown\] .*: PROVED up to bound 4$
+^\[main\.known\] .*: PROVED up to bound 4$
+^\[main\.exact\] .*: PROVED up to bound 4$
+^\[main\.element\] .*: PROVED up to bound 4$
+^\[main\.wrong_zero\] .*: REFUTED$
+^\[main\.wrong_known\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

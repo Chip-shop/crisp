@@ -1,0 +1,24 @@
+CORE
+nested-reset.sv
+--frontend slang --top main --bound 4
+^\[main\.err_reset\] .*: PROVED up to bound 4$
+^\[main\.data_reset\] .*: PROVED up to bound 4$
+^\[main\.hold\] .*: PROVED up to bound 4$
+^\[main\.store0\] .*: PROVED up to bound 4$
+^\[main\.store1\] .*: PROVED up to bound 4$
+^\[main\.store_err\] .*: PROVED up to bound 4$
+^\[main\.asc_reset\] .*: PROVED up to bound 4$
+^\[main\.asc_store\] .*: PROVED up to bound 4$
+^\[main\.part_reset\] .*: PROVED up to bound 4$
+^\[main\.part_store\] .*: PROVED up to bound 4$
+^\[main\.wrong_err\] .*: REFUTED$
+^\[main\.wrong_data\] .*: REFUTED$
+^\[main\.wrong_hold\] .*: REFUTED$
+^\[main\.wrong_store\] .*: REFUTED$
+^\[main\.wrong_index\] .*: REFUTED$
+^\[main\.wrong_bits\] .*: REFUTED$
+^\[main\.wrong_part\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -98,7 +98,6 @@ struct expr_lowerert
     const Expression *init = nullptr) const;
   void constant_call_spelling(const CallExpression &call, exprt &value) const;
   bool x_parameter(const Symbol &) const;
-  exprt element_of(const symbolt &, int64_t index, const typet &) const;
   exprt x_constant(const SVInt &, const typet &, SourceLocation) const;
 
   exprt membership(
@@ -210,7 +209,7 @@ private:
     const std::string &select,
     SourceLocation at) const;
   void mark_dynamic_read(exprt &, const Expression &, bool as_lvalue) const;
-  std::optional<exprt> reset_lane(const ElementSelectExpression &) const;
+  std::optional<exprt> reset_part(const Expression &) const;
   exprt element_select(
     const ElementSelectExpression &,
     const typet &,

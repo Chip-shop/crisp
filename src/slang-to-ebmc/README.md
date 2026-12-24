@@ -58,6 +58,10 @@ reversed for active-low reset). EBMC does not prove this timing assumption. It a
 reset that logic derives from top-level inputs alone, such as `rst_ni & ~testmode_i`. A reset
 that depends on a register is rejected.
 
+Each always_ff process may reset its own static part of an array, such as `mem[i][j]` or
+`q[7:4]`. A part that is reset to `'x` gets a free value while the reset is active, and X with
+`--four-state`.
+
 ## Source files
 
 Data flows from the driver to the module lowering, which calls the others:
