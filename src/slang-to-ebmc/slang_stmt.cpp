@@ -142,6 +142,31 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
     loc};
 }
 
+// The command line of a simulation can set the variable to any value, or
+// leave it unchanged. An initial block reads it once, before the first cycle.
+verilog_statementt statement_lowerert::plusarg(const CallExpression &call)
+{
+  const auto at = call.sourceRange.start();
+  const auto *output = call.arguments().back()->as_if<AssignmentExpression>();
+  if(
+    !procedure.process || procedure.subroutine || procedure.loop_depth ||
+    procedure.process->procedureKind != ProceduralBlockKind::Initial ||
+    ctx.recovery.strict || has_effect(*call.arguments().front(), false) ||
+    !output || !output->left().type->isIntegral() ||
+    has_effect(output->left(), false))
+    ctx.gap(at, "$value$plusargs");
+  ctx.recovery.omissions.emplace(at, "$value$plusargs gives a free value");
+  auto target = exprs.expression(output->left(), true);
+  auto value = exprs.x_constant(
+    SVInt::createFillX(output->left().type->getBitWidth(), false),
+    target.type(),
+    at);
+  return verilog_statementt{
+    ID_verilog_blocking_assign,
+    {std::move(target), std::move(value)},
+    location(ctx.sources, at)};
+}
+
 verilog_statementt
 statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
 {
@@ -1077,6 +1102,8 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
           (task == "$fatal" && !ctx.design.diagnostics.enabled) ||
           formats_string(*invocation))
           return diagnostic(*invocation);
+        if(task == "$value$plusargs")
+          return plusarg(*invocation);
       }
       return exprs.call(*invocation, true);
     }

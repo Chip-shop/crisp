@@ -47,6 +47,7 @@ real designs and `prim_assert.sv` use as follows:
 | `$warning`, `$error`, `$fatal` in RTL; `final` with a check | Not checked: a `slang [omission]` warning, rejected by `slang-strict` |
 | `initial begin #1ps; assert (P); end` | `P` must hold in every state |
 | `$isunknown(e)` | `0` for a two-valued type; free in RTL and unsupported in a property for a four-valued one |
+| `$value$plusargs(s, v)` in an `initial` block | `v` gets a free value: a `slang [omission]` warning, rejected by `slang-strict` |
 
 ## Asynchronous resets
 
