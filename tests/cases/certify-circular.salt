@@ -35,7 +35,7 @@ certify-circular.sv
 top circular
 clock clk
 reset rst high
-# Both stages start out of range: each range would follow from the other one, and neither holds.
+# Both stages start out of range: each range would follow from the other one, and neither holds. The proof fails because of both.
 broken: define START 9
 
 [resource]

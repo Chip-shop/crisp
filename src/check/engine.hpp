@@ -38,6 +38,7 @@ struct ProofStep {
     std::vector<std::size_t> past; // the steps whose properties it assumes in earlier cycles only
     std::uint64_t depth = 1;       // the largest k-induction to try before an invariant
     std::string invariant;         // the certificate of new IC3 for this check, if there is one
+    std::string violation;         // the trace that refuted this check, if there is one
 };
 struct Certification {
     std::vector<ProofStep> steps;  // none for a counterexample
@@ -45,6 +46,7 @@ struct Certification {
     std::string vmc_check, cadical, abc; // abc: empty if it is not installed
     Deadline deadline;
     std::string witness;                 // of a counterexample: the AIGER witness from EBMC, if there is one
+    bool blame = false;                  // the claim is why the composed proof fails
 };
 
 // The extra inputs of one obligation of a composed proof (spec 47).

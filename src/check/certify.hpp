@@ -40,4 +40,10 @@ struct StepCircuit {
 std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>&, const std::set<unsigned>& defined,
                                  const Certification&, const std::filesystem::path& dir, std::size_t threads);
 
+// Write why a composed proof fails: DIR/manifest.json without proofs, the circuits of the steps with all constraints, and
+// DIR/<step>/witness for each step with a trace that violates it, a run of its own circuit. If ABC finds a run of the
+// design to its bad state in a short time, it is DIR/witness.
+void write_blame(aiger& top, const std::vector<StepCircuit>&, const std::vector<Trace>& violations, const Certification&,
+                 const std::filesystem::path& dir, std::size_t threads);
+
 } // namespace crisp::check

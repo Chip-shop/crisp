@@ -1028,7 +1028,8 @@ private:
 
 // certify on: a property that needs a certificate.
 struct Claim {
-    std::string property, status;  // proved, refuted, or unknown: search for either
+    // proved, refuted, or unknown: search for either. blame: say why the composed proof fails.
+    std::string property, status;
     std::vector<ProofStep> steps;  // of a proof
     std::size_t goal = 0;          // the step that proves the property
     std::string witness{};         // of a counterexample: EBMC's AIGER witness, if any
@@ -1063,18 +1064,18 @@ public:
         const auto rounds = (claims.size() + threads_ - 1) / threads_;
         for (std::size_t i = 0; i < claims.size(); ++i) {
             const auto& claim = claims[i];
-            auto& line = lines_[claim.property];
-            line = {claim.property, "none", {}, "not applicable"};
+            auto& lines = lines_[claim.property];
+            lines = {{claim.property, "none", {}, "not applicable"}};
             local.properties = {{claim.property, task_.certify.source}};
             const auto until = now + (deadline - now) / rounds * (i / threads_ + 1);
             ObligationInputs inputs;
             inputs.certification = {claim.steps, claim.goal, certify_tool("CRISP_VMC_CHECK", "vmc-check"),
                                     certify_tool("CRISP_CADICAL", "cadical"), certify_tool("CRISP_ABC", "yosys-abc"),
-                                    until, claim.witness};
+                                    until, claim.witness, claim.status == "blame"};
             const auto dir = scratch_ / ("certify" + std::to_string(runs_++));
             pool_.add({local, dir, until, EngineRun::certify, inputs,
-                       [this, local, dir, until, claim, &line](const Wait& wait, const TaskEvents&, double) {
-                check(local, dir, until, claim, wait, line);
+                       [this, local, dir, until, claim, &lines](const Wait& wait, const TaskEvents&, double) {
+                check(local, dir, until, claim, wait, lines);
             }});
         }
         pool_.run(poll);
@@ -1083,16 +1084,18 @@ public:
     // The verdict on PROPERTY that vmc-check verified, or empty.
     std::string verdict(const std::string& property) const {
         const auto found = lines_.find(property);
-        if (found == lines_.end() || found->second.status.rfind("VERIFIED", 0) != 0) return {};
-        return found->second.status == "VERIFIED SAFE" ? "proved" : "refuted";
+        if (found == lines_.end()) return {};
+        const auto& status = found->second.front().status;
+        return status == "VERIFIED SAFE" ? "proved" : status == "VERIFIED UNSAFE" || status == "VERIFIED CEX" ? "refuted" : "";
     }
 
     void report(const std::string& property, TaskProgress& progress, Summary& summary) const {
-        const auto& line = lines_.at(property);
-        std::cout << "  certificate  " << line.name << "  " << line.status << "  " << line.detail << '\n';
-        progress.record("certificate", line);
-        if (line.status == "none") summary.incomplete = true;
-        if (line.status == "REJECTED") summary.error = true;
+        for (const auto& line : lines_.at(property)) {
+            std::cout << "  certificate  " << line.name << "  " << line.status << "  " << line.detail << '\n';
+            progress.record("certificate", line);
+            if (line.status == "none") summary.incomplete = true;
+            if (line.status == "REJECTED") summary.error = true;
+        }
     }
 
 private:
@@ -1101,38 +1104,70 @@ private:
     std::string timeout_;
     std::uint64_t threads_;
     WorkerPool pool_;
-    std::map<std::string, Property> lines_;
+    std::map<std::string, std::vector<Property>> lines_; // by property
     std::size_t runs_ = 0;
 
     void check(const front::Task& local, const fs::path& dir, Deadline deadline, const Claim& claim, const Wait& wait,
-               Property& line) const {
-        const auto last_line = [](const fs::path& file) {
+               std::vector<Property>& lines) const {
+        auto& line = lines.front();
+        const auto lines_of = [](const fs::path& file) {
             std::ifstream in(file);
-            std::string last;
-            for (std::string next; std::getline(in, next);) if (!next.empty()) last = next;
-            return last;
+            std::vector<std::string> found;
+            for (std::string next; std::getline(in, next);) if (!next.empty()) found.push_back(next);
+            if (found.empty()) found.emplace_back();
+            return found;
         };
         const auto failed = [](const Wait& wait) { return !WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0; };
         if (wait.timed_out || failed(wait)) {
-            line.detail = wait.timed_out ? timeout_ : last_line(dir / "diagnostics.log");
+            line.detail = wait.timed_out ? timeout_ : lines_of(dir / "diagnostics.log").back();
             return;
         }
         const auto cert = task_output_dir(task_) / "cert" / file_name(claim.property);
         fs::create_directories(cert.parent_path());
         fs::remove_all(cert);
         fs::rename(dir / "cert", cert);
-        const bool proof = fs::exists(cert / "manifest.json");
-        std::vector<std::string> args{certify_tool("CRISP_VMC_CHECK", "vmc-check"), proof ? "compose" : "cex"};
-        if (proof) args.push_back((cert / "manifest.json").string());
-        else args.insert(args.end(), {(cert / "top.aag").string(), (cert / "witness").string()});
+        // Run vmc-check and return its answer, or an empty one if it did not end well.
         const auto log = dir / "vmc-check.log";
-        const auto checked = run_tool(local, args, deadline, [&] {
-            // One obligation per thread, each with formulas about the whole circuit.
-            ::setenv("LEAN_NUM_THREADS", std::to_string(local.thread.value).c_str(), 0);
-            if (!std::freopen(log.c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
-                throw os_error("redirect vmc-check");
-        });
-        const auto answer = last_line(log);
+        const auto ask = [&](std::vector<std::string> args) {
+            args.insert(args.begin(), certify_tool("CRISP_VMC_CHECK", "vmc-check"));
+            const auto checked = run_tool(local, args, deadline, [&] {
+                // One obligation per thread, each with formulas about the whole circuit.
+                ::setenv("LEAN_NUM_THREADS", std::to_string(local.thread.value).c_str(), 0);
+                if (!std::freopen(log.c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
+                    throw os_error("redirect vmc-check");
+            });
+            return std::pair{checked, lines_of(log)};
+        };
+        const auto manifest = (cert / "manifest.json").string();
+        if (claim.status == "blame") {
+            lines.clear();
+            const auto blame = [&](const std::string& id, const fs::path& witness) {
+                std::vector<std::string> args{"compose-cex", manifest, witness.string()};
+                if (!id.empty()) args.insert(args.begin() + 2, id);
+                const auto [checked, answers] = ask(args);
+                const auto detail = id.empty() ? cert.string() : witness.string();
+                for (const auto& answer : answers) {
+                    const bool expected = id.empty() ? answer == "VERIFIED CEX" || answer.rfind("VERIFIED BLAME ", 0) == 0
+                                                     : answer == "VERIFIED BLAME " + id;
+                    if (!failed(checked) && expected) lines.push_back({claim.property, answer, detail, "not applicable"});
+                    // The run of the design may show no single culprit.
+                    else if (!failed(checked) && answer.rfind("no blame", 0) == 0) continue;
+                    else if (answer.rfind("REJECTED", 0) == 0)
+                        lines.push_back({claim.property, "REJECTED", detail + answer.substr(8), "not applicable"});
+                    else lines.push_back({claim.property, "none", checked.timed_out ? timeout_ : "vmc-check failed: " + answer,
+                                          "not applicable"});
+                }
+            };
+            if (fs::exists(cert / "witness")) blame({}, cert / "witness");
+            for (const auto& step : claim.steps)
+                if (!step.violation.empty()) blame(step.id, cert / step.id / "witness");
+            if (lines.empty()) fs::remove_all(cert); // the search found no run of the design
+            return;
+        }
+        const bool proof = fs::exists(manifest);
+        const auto [checked, answers] = proof ? ask({"compose", manifest})
+                                              : ask({"cex", (cert / "top.aag").string(), (cert / "witness").string()});
+        const auto& answer = answers.back();
         line.detail = cert.string();
         if (!failed(checked) && answer == (proof ? "VERIFIED SAFE" : "VERIFIED UNSAFE")) {
             line.status = answer;
@@ -1154,7 +1189,7 @@ struct ObligationRun {
     std::vector<std::string> cuts;       // the patterns passed to EBMC
     std::vector<std::string> resolved;   // EBMC E47 records, in its order
     std::vector<std::pair<std::string, std::string>> assumptions; // TaskEvents::assumptions
-    std::string invariant;               // certify on: see ProofStep
+    std::string invariant, violation;    // certify on: see ProofStep
     double seconds = 0;
 };
 
@@ -1213,9 +1248,19 @@ public:
         for (const auto& outcome : outcomes_) summary.error |= outcome.error;
         Property goal{task_.goal->value, "unknown", {}};
         const auto proof = verdict(goal.detail);
+        std::optional<Certifier> certifier;
+        if (task_.certify.value) certifier.emplace(task_, scratch_, timeout_, task_.thread.value);
+        std::optional<Claim> failure;
         if (proof) {
             goal.status = "proved";
             controls(*proof, goal);
+        } else if (certifier && (failure = blame())) {
+            certifier->run({*failure}, deadline_);
+            // A counterexample of the design is one of the goal. A refuted obligation says nothing about the goal.
+            if (certifier->verdict(goal.name) == "refuted") {
+                goal.status = "refuted";
+                goal.detail = "decided by its certificate; " + goal.detail;
+            }
         }
         const auto report = task_output_dir(task_) / "compose-report.md";
         write_report(report, goal, proof);
@@ -1229,11 +1274,8 @@ public:
                 std::cout << (name == names.begin() ? "" : ", ") << *name;
             std::cout << '\n';
         }
-        if (proof && task_.certify.value) {
-            Certifier certifier(task_, scratch_, timeout_, task_.thread.value);
-            certifier.run({claim(*proof)}, deadline_);
-            certifier.report(goal.name, progress_, summary);
-        }
+        if (certifier && proof) certifier->run({claim(*proof)}, deadline_);
+        if (certifier && (proof || failure)) certifier->report(goal.name, progress_, summary);
     }
 
 private:
@@ -1381,6 +1423,13 @@ private:
         return instance.empty() ? o.property->value : instance + "." + o.property->value;
     }
 
+    static std::vector<std::string> cuts_of(const front::Obligation& o, const std::string& instance) {
+        std::vector<std::string> cuts;
+        const auto relative = instance.empty() ? std::string() : instance.substr(instance.find('.') + 1) + ".";
+        for (const auto& cut : o.cuts) cuts.push_back(relative + cut.value);
+        return cuts;
+    }
+
     void run_one(const ObligationOutcome& outcome, const std::string& instance, const std::vector<std::string>& lemmas,
                  const std::string& label, Deadline deadline, std::function<void(ObligationRun)> done,
                  EngineRun operation = EngineRun::solve_primary) {
@@ -1388,8 +1437,7 @@ private:
         ObligationRun result;
         result.instance = instance;
         result.property = property_of(o, instance);
-        const auto relative = instance.empty() ? std::string() : instance.substr(instance.find('.') + 1) + ".";
-        for (const auto& cut : o.cuts) result.cuts.push_back(relative + cut.value);
+        result.cuts = cuts_of(o, instance);
         ObligationInputs inputs{lemmas, result.cuts};
         if (circular_) inputs.past = outcome.past;
         const auto dir = new_directory();
@@ -1431,6 +1479,8 @@ private:
         }
         if (result.status == "proved") result.invariant = invariant_in(dir / "0.ic3");
         if (result.status == "refuted") {
+            if (const auto violation = dir / "0.violation"; fs::exists(violation))
+                result.violation = fs::absolute(violation).string();
             // An obligation's counterexample is its own evidence; it never refutes the goal (rule 5).
             const auto name = result.instance.empty() ? label : label + "." + result.instance;
             const auto wave = task_output_dir(task_) / "obligations" / file_name(name, ".vcd");
@@ -1462,9 +1512,6 @@ private:
 
     // certify on: the runs behind the verdict, in file order.
     Claim claim(std::size_t proof) const {
-        Claim result{task_.goal->value, "proved", {}};
-        auto& steps = result.steps;
-        std::map<std::string, std::vector<std::size_t>> steps_of; // by obligation
         const auto chain = ancestry(proof);
         const bool alone = std::none_of(chain.begin(), chain.end(), [&](std::size_t i) { // no step uses the goal's obligation
             const auto& o = *outcomes_[i].obligation;
@@ -1472,16 +1519,52 @@ private:
             return std::any_of(o.uses.begin(), o.uses.end(), names_proof) ||
                    std::any_of(o.past.begin(), o.past.end(), names_proof);
         });
+        return claim("proved", chain, proof, alone);
+    }
+
+    // certify on: the obligations behind a proof that fails, if there is a trace against one of them, or one is open
+    // and ABC can search for a run of the design that violates the goal. One whose
+    // assumptions are not known, because EBMC did not list the instances of an obligation that it uses, is left out.
+    std::optional<Claim> blame() const {
+        std::vector<std::size_t> chain;
+        const bool search = !certify_tool("CRISP_ABC", "yosys-abc").empty();
+        bool failed = false;
+        for (std::size_t i = 0; i < outcomes_.size(); ++i) {
+            if (outcomes_[i].listed) chain.push_back(i);
+            for (const auto& run : outcomes_[i].runs) failed |= !run.violation.empty() || (search && run.status == "unknown");
+        }
+        if (!failed) return std::nullopt;
+        for (std::size_t before = 0; before != chain.size();) {
+            before = chain.size();
+            const auto missing = [&](const auto& use) {
+                return std::find(chain.begin(), chain.end(), &outcome_of(use.value) - outcomes_.data()) == chain.end();
+            };
+            chain.erase(std::remove_if(chain.begin(), chain.end(), [&](std::size_t i) {
+                const auto& o = *outcomes_[i].obligation;
+                return std::any_of(o.uses.begin(), o.uses.end(), missing) || std::any_of(o.past.begin(), o.past.end(), missing);
+            }), chain.end());
+        }
+        return claim("blame", chain, std::nullopt, false);
+    }
+
+    // The obligations in `chain' as steps; of the one that proves the goal, only the goal if it is `alone'.
+    Claim claim(const std::string& status, const std::vector<std::size_t>& chain, std::optional<std::size_t> proof,
+                bool alone) const {
+        Claim result{task_.goal->value, status, {}};
+        auto& steps = result.steps;
+        std::map<std::string, std::vector<std::size_t>> steps_of; // by obligation
         for (const auto i : chain) {
-            const auto& o = *outcomes_[i].obligation;
-            for (const auto& run : outcomes_[i].runs) {
-                const bool goal = i == proof && run.property == task_.goal->value;
+            const auto& [o, runs] = std::tie(*outcomes_[i].obligation, outcomes_[i].runs);
+            for (std::size_t k = 0; k < outcomes_[i].instances.size(); ++k) {
+                const auto& property = outcomes_[i].properties[k];
+                const bool goal = i == proof && property == task_.goal->value;
                 if (i == proof && alone && !goal) continue;
                 if (goal) result.goal = steps.size();
                 auto& own = steps_of[o.name.value];
                 own.push_back(steps.size());
-                steps.push_back({o.name.value + (o.for_each ? "." + std::to_string(own.size() - 1) : ""), run.property,
-                                 run.cuts, {}, {}, o.depth ? o.depth->value : 1, run.invariant});
+                steps.push_back({o.name.value + (o.for_each ? "." + std::to_string(own.size() - 1) : ""), property,
+                                 cuts_of(o, outcomes_[i].instances[k]), {}, {}, o.depth ? o.depth->value : 1,
+                                 runs.empty() ? "" : runs[k].invariant, runs.empty() ? "" : runs[k].violation});
             }
         }
         for (const auto i : chain) {
@@ -1619,7 +1702,7 @@ private:
                 if (ebmc.empty() && !run.ebmc.empty()) ebmc = run.ebmc.substr(0, run.ebmc.find(':'));
         out << "# Composed proof: " << task_.salt_file.filename().string() << ", task " << task_name << "\n\n";
         out << "- Goal: `" << goal.name << "`\n";
-        out << "- Verdict: **" << (proof ? "proved (composed)" : "unknown") << "**";
+        out << "- Verdict: **" << (proof ? "proved (composed)" : goal.status) << "**";
         if (!proof) out << ": " << goal.detail;
         else if (const auto names = assumption_names(*proof); !names.empty())
             out << "\n- **Relies on " << names.size() << " design-internal assumption(s)**, which are not proved: "
@@ -1747,7 +1830,7 @@ Claim claim_of(const front::Task& task, const Property& p, const fs::path& witne
     if (p.status == "refuted") {
         if (fs::exists(witness)) claim.witness = fs::absolute(witness).string(); // the worker has its own directory
     } else claim.steps = {{"proof", p.name, {}, {}, {}, p.status != "unknown" && task.depth ? task.depth->value : 1,
-                              invariant_in(ic3)}};
+                              invariant_in(ic3), {}}};
     return claim;
 }
 
