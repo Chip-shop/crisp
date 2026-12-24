@@ -94,6 +94,14 @@ Obligations that do not depend on each other run at the same time, as many as
 `[resource] thread` allows; each may use the memory that `ram` gives. `timeout`
 covers the whole composition.
 
+Every obligation also relies on the `assume property` statements in the design
+files. Crisp does not prove them, so it names them below a proved goal, and in
+`compose-report.md` with their locations:
+
+```text
+  NOTE: relies on 1 design-internal assumption(s): top.u_core.a_no_retry
+```
+
 ### Certificates (`certify on`)
 
 With `certify on` in `[options]` (default `off`), Crisp writes a certificate of each `proved` or `refuted`
@@ -115,6 +123,8 @@ gets one certificate for the goal, with one circuit per obligation.
 
 The certificate covers `top.aag`, not the translation from Verilog to it. Assumptions are constraints of
 that file, and so are the drivers of cut nets; `vmc-check` does not test whether they contradict each other.
+`assumptions.json` lists the assumptions in the design: the name, the location, and the name of the constraint
+in `top.aag`. For a proof, the manifest has its SHA-256, so `vmc-check` rejects a changed list.
 
 Crisp needs these programs, from `PATH` or from the file that the variable names:
 
