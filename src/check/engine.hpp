@@ -37,6 +37,7 @@ struct ProofStep {
     std::vector<std::size_t> uses; // the earlier steps whose properties it assumes
     std::vector<std::size_t> past; // the steps whose properties it assumes in earlier cycles only
     std::uint64_t depth = 1;       // the largest k-induction to try before an invariant
+    std::string invariant;         // the certificate of new IC3 for this check, if there is one
 };
 struct Certification {
     std::vector<ProofStep> steps;  // none for a counterexample

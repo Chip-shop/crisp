@@ -1410,14 +1410,17 @@ else
     }
     run 1 certify verdicts
     has '  certificate  certify.p_low  VERIFIED UNSAFE  crisp-out/certify_verdicts/cert/certify.p_low'
-    # A property that only an invariant from ABC proves.
+    # A property that only an invariant proves: the one that new IC3 found.
+    CRISP_ABC=$work/none run 1 certify verdicts
+    cert=crisp-out/certify_verdicts/cert/certify.p_even
+    has "  certificate  certify.p_even  VERIFIED SAFE  $cert"
+    [[ -s $cert/step.lrat && ! -e $cert/proof/inv.aig ]]
     if command -v "${CRISP_ABC:-yosys-abc}" >/dev/null; then
-        [[ -s crisp-out/certify_verdicts/cert/certify.p_even/proof/inv.aig ]]
-        has '  certificate  certify.p_even  VERIFIED SAFE  crisp-out/certify_verdicts/cert/certify.p_even'
         # Properties that k-induction leaves open, one with an obligation of its own for its equal nets.
         run 1 certify open
         [[ $(grep -c '  decided by its certificate  ' out) == 3 ]]
         has '  certificate  certify.p_even  VERIFIED SAFE'
+        [[ -s crisp-out/certify_open/cert/certify.p_even/proof/inv.aig ]] # an invariant from ABC
         has '  certificate  certify.p_low  VERIFIED UNSAFE'
         has '  certificate  certify.p_twin  VERIFIED SAFE'
         [[ -s crisp-out/certify_open/cert/certify.p_twin/proof.equal/circuit.aig ]]
@@ -1425,9 +1428,6 @@ else
     cert=crisp-out/certify_verdicts/cert/certify.p_low
     [[ $("$vmc_check" cex "$cert/top.aag" "$cert/witness") == 'VERIFIED UNSAFE' ]]
     tampered "sed -i '4,\$s/1/0/g' witness" cex tampered/top.aag tampered/witness
-    CRISP_ABC=$work/none run 1 certify verdicts
-    has '  certificate  certify.p_even  none  certify.p_even is not 1-inductive, and yosys-abc, which finds invariants, is not'
-    [[ ! -e crisp-out/certify_verdicts/cert/certify.p_even ]]
     run 3 certify bounded
     has '  certificate  certify.p_low  none  a bounded result has no certificate'
 
@@ -1460,7 +1460,7 @@ else
     has '"name": "compose_assume.u_cell.a_room"' "$cert/assumptions.json"
     tampered "echo '[]' > assumptions.json" compose tampered/manifest.json
     # A circular proof. It is wrong if the stages assume each other in the same cycle, or if neither range holds.
-    run 0 certify-circular ring
+    CRISP_ABC=$work/none run 0 certify-circular ring
     cert=crisp-out/certify-circular_ring/cert/circular.p_sum
     has "  certificate  circular.p_sum  VERIFIED SAFE  $cert"
     [[ $(grep -o strict_past "$cert/manifest.json" | wc -l) == 2 ]]

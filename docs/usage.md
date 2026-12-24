@@ -143,12 +143,13 @@ Crisp needs these programs, from `PATH` or from the file that the variable names
 | `cadical` | `CRISP_CADICAL` | CaDiCaL, for the LRAT proofs; Lean 4 includes it |
 | `yosys-abc` | `CRISP_ABC` | optional: ABC, for an invariant when k-induction up to `depth` (without one, 1) fails |
 
-Crisp searches for a proof itself, since EBMC does not export its invariants: with k-induction, first without the
-constraints of the design and then with more and more of those around the property, then with PDR and BMC in ABC,
-also on the circuit without its equal nets, whose equality is then an obligation of its own. In the unbounded modes,
-a tenth into the `timeout`, this search also starts for properties that the engine has not decided.
-A certificate that `vmc-check` accepts decides them (`decided by its certificate`). With `thread 1` the search
-replaces the engine at that point, otherwise both run.
+In `mode pdr`, also of an obligation, the certificate contains the invariant that EBMC found, which makes the property
+1-inductive. Without one, or if it has more than 5000 clauses, Crisp searches for a proof itself: with k-induction,
+first without the constraints of the design and then with more and more of those around the property, then with the
+large invariant, then with PDR and BMC in ABC, also on the circuit without its equal nets, whose equality is then an
+obligation of its own. In the unbounded modes, a tenth into the `timeout`, this search also starts for properties that
+the engine has not decided. A certificate that `vmc-check` accepts decides them (`decided by its certificate`). With
+`thread 1` the search replaces the engine at that point, otherwise both run.
 
 `thread` also limits how many obligations `vmc-check` checks at a time, and with it the memory that it needs, unless
 `LEAN_NUM_THREADS` is set. `timeout` covers this search too, and `ram` is 8 GiB larger for it, because Lean reserves

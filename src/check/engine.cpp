@@ -250,7 +250,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
                   "(allow-constant-oob-read)(coi)(coi-seed)(frontend):"
                   "(slang-clock-mode):(slang-multi-clock)(four-state)(trace)(clock-aliases)"
-                  "(clock-gate-contract):(clock-gate-start-reset)") ||
+                  "(clock-gate-contract):(clock-gate-start-reset)(ic3-cert-dir):") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
     return cmd;
@@ -395,7 +395,7 @@ std::vector<std::string> assume_history(transition_systemt& system, ebmc_propert
         if (needs_buechi(found->normalized_expr)) {
             // EBMC names a monitor after its property, and the target gets one more when it is checked.
             auto symbol = system.symbol_table.lookup_ref(found->identifier);
-            symbol.name = "crisp::past::" + name;
+            symbol.name = "crisp::past::" + id2string(found->identifier);
             single.properties.front().identifier = symbol.name;
             if (system.symbol_table.add(symbol)) throw std::logic_error("duplicate " + id2string(symbol.name));
             instrument_buechi(system, single, true, messages);
@@ -957,12 +957,16 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (resident && operation == EngineRun::solve_primary) {
         check_resident(*resident->session, request, *system, properties, messages, report);
         if (messages.failed()) throw std::runtime_error("EBMC reported an error");
-    } else if (task.mode.value == Mode::pdr && ids.size() > 1) {
-        // Keep the per-property PDR verdicts available even if a later primary check times out.
+    } else if (task.mode.value == Mode::pdr && (ids.size() > 1 || task.certify.value)) {
+        // Keep the per-property PDR verdicts available even if a later primary check times out. With certify on, EBMC
+        // writes the invariant of each proof to a directory of its own.
         for (const auto& p : properties.properties) {
             if (p.is_assumption() || p.is_disabled()) continue;
             const auto single = single_target(properties, p);
-            check_assertions(cmd, *system, single, task, messages, report, observe_lasso);
+            auto own = cmd;
+            if (task.certify.value && operation != EngineRun::control)
+                own.set("ic3-cert-dir", (scratch / (std::to_string(ids.at(p.identifier)) + ".ic3")).string());
+            check_assertions(own, *system, single, task, messages, report, observe_lasso);
         }
     } else {
         check_assertions(cmd, *system, properties, task, messages, report, observe_lasso);
