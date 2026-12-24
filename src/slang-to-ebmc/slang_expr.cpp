@@ -779,6 +779,9 @@ bool expr_lowerert::reads_cold_frame(const sampled_callt &s) const
     (s.past || (samples.active && s.name == "$stable")) &&
     frame != samples.frames.end() && s.depth <= frame->second)
     return false;
+  // Any value covers the X before the first sample of a child's signal.
+  if(samples.child)
+    return true;
   // No declaration default exists for a sampled monitor expression.
   // Keep the old guard for procedural history and direct signal reads.
   if(!samples.monitor || !s.past || s.ref)
@@ -988,7 +991,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
       v.visitDefault(nested);
     }));
   auto value = expression(input);
-  if(aggregate(value.type()) && s.past && samples.monitor)
+  if(aggregate(value.type()) && s.past && (samples.monitor || samples.child))
   {
     // Packed lane arrays have an integral sampling order.
     value = integral_operand(value);
@@ -1016,7 +1019,7 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   if(unknown)
     cold = nondet_symbol_exprt{
       current.names.prefix + "::cold" + std::to_string(next_cold++),
-      value.type()};
+      s.past ? value.type() : bool_typet{}};
   if(rose)
     cold = boolean(value); // X to 1 is a rising edge on the first sample.
   return native_history(s, std::move(value), cold);

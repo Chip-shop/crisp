@@ -1,8 +1,8 @@
 CORE
 ar-top.sv
 --frontend slang --top main -D SIBLING -D CHILD_LAST --bound 5
-slang frontend: unsupported non-two-state sample$
-^\[main\.s\.p\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.s\.p\] .*: REFUTED$
+^\[main\.s\.next\] .*: PROVED up to bound 5$
 ^EXIT=10$
 ^SIGNAL=0$
 --

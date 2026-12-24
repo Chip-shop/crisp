@@ -377,6 +377,7 @@ struct sampling_statet
   bool unsampled = false; // EBMC reads registers after the clock edge.
   bool shared = false;
   bool monitor = false;
+  bool child = false; // As monitor, in an instance below the top.
   // Earliest frame after an attempt's start for each sampled call.
   std::map<const Expression *, uint32_t> frames;
   std::map<const Symbol *, exprt> locals;

@@ -1,4 +1,5 @@
-// A property gap stays local regardless of the instance order.
+// A child property reads the register of its sibling in either instance order.
+// Its $past has no value in the first cycle.
 `ifndef CHILD_LAST
 module child(input clk, rst, a, output reg b);
   always_ff @(posedge clk or posedge rst) if (rst) b <= 0; else b <= a;
@@ -6,6 +7,7 @@ endmodule
 `endif
 module sibling(input clk, a, b);
   p: assert property(@(posedge clk) b |-> $past(a));
+  next: assert property(@(posedge clk) 1 |=> b |-> $past(a));
 endmodule
 module main(input clk, rst, a);
   wire b;
