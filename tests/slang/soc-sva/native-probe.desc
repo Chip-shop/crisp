@@ -1,0 +1,11 @@
+CORE
+native-probe.sv
+--frontend slang --top main --bound 4
+^\[main\.c\.sel\] .*: PROVED up to bound 4$
+^\[main\.c\.arr\] .*: PROVED up to bound 4$
+^\[main\.c\.state\] .*: UNSUPPORTED: state-dependent disable iff$
+^\[main\.c\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

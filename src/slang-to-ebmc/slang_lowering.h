@@ -51,6 +51,9 @@ struct statement_lowerert
   void
   latch(const ProceduralBlockSymbol &, const std::map<irep_idt, irep_idt> &);
   void declare_subroutine(const SubroutineSymbol &sub, design_indext &);
+  typet written_type(
+    const syntax::DataTypeSyntax *,
+    const ValueSymbol &) const;
   void subroutine_item(const SubroutineSymbol &sub);
 
 private:

@@ -1,9 +1,10 @@
 CORE
-reject-typedef-packed-bound.sv
+typedef-packed-bound.sv
 --frontend slang --bound 3
-using --frontend ebmc for this design
 ^\[main\.p_ok\] .*: PROVED up to bound 3$
-^EXIT=0$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
 ^SIGNAL=0$
 --
+using --frontend ebmc
 UNSUPPORTED

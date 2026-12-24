@@ -1,8 +1,0 @@
-CORE
-reject-typedef-packed-bound.sv
---frontend slang-strict --bound 3
-slang frontend: packed array of typedef not supported
-^EXIT=2$
-^SIGNAL=0$
---
-using --frontend ebmc

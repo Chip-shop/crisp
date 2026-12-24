@@ -1,8 +1,8 @@
 CORE
-invalid-operators.sv
+unsafe.sv
 --frontend slang-strict --top complement --show-symbol-table
-packed array complement not supported
-^EXIT=2$
+^EXIT=0$
 ^SIGNAL=0$
 --
 using --frontend ebmc
+not supported

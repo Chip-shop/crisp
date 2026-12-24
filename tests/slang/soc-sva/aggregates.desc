@@ -1,0 +1,20 @@
+CORE
+aggregates.sv
+--frontend slang --top main --bound 4
+^\[main\.c\.complement\] .*: PROVED up to bound 4$
+^\[main\.c\.slice_up\] .*: PROVED up to bound 4$
+^\[main\.c\.slice_down\] .*: PROVED up to bound 4$
+^\[main\.c\.slice_left\] .*: PROVED up to bound 4$
+^\[main\.c\.slice_edge\] .*: PROVED up to bound 4$
+^\[main\.c\.pattern\] .*: PROVED up to bound 4$
+^\[main\.c\.records\] .*: PROVED up to bound 4$
+^\[main\.c\.arrays\] .*: PROVED up to bound 4$
+^\[main\.c\.power\] .*: PROVED up to bound 4$
+^\[main\.c\.wrong_outside\] .*: REFUTED$
+^\[main\.c\.wrong_edge\] .*: REFUTED$
+^\[main\.c\.wrong_array\] .*: REFUTED$
+^\[main\.c\.wrong_power\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
