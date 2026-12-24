@@ -1361,6 +1361,53 @@ exprt expr_lowerert::constant(
   return node(type.id(), type, std::move(entries));
 }
 
+// A packed parameter that two-state storage cannot hold, such as a
+// configuration record with a field that nothing sets
+bool expr_lowerert::x_parameter(const Symbol &symbol) const
+{
+  const auto *p = symbol.as_if<ParameterSymbol>();
+  return p && !ctx.semantics.four_state && p->getValue().isInteger() &&
+         p->getValue().hasUnknown();
+}
+
+// The known bits of a constant, with a free value for each X or Z bit
+exprt expr_lowerert::x_constant(
+  const SVInt &value,
+  const typet &type,
+  SourceLocation at) const
+{
+  if(!value.hasUnknown())
+    return constant(value, type, at);
+  const auto width = value.getBitWidth();
+  if(type.id() == ID_struct)
+  {
+    // Keep each known field a constant, for example as a loop bound.
+    exprt::operandst fields;
+    auto high = int32_t(width);
+    for(const auto &component : to_struct_type(type).components())
+    {
+      const auto size = numeric_cast_v<int32_t>(verilog_bits(component.type()));
+      fields.push_back(x_constant(
+        value.slice(high - 1, high - size), component.type(), at));
+      high -= size;
+    }
+    return struct_exprt{std::move(fields), type};
+  }
+  const unsignedbv_typet bits{width};
+  SVInt known{width, 0, false}, mask{width, 0, false};
+  for(bitwidth_t i = 0; i < width; ++i)
+  {
+    const auto bit = value[int32_t(i)];
+    if(bit.isUnknown() || bool(bit))
+      (bit.isUnknown() ? mask : known).set(i, i, SVInt{1, 1, false});
+  }
+  return typecast_exprt::conditional_cast(
+    bitor_exprt{
+      types.literal(known, bits, at),
+      bitand_exprt{types.literal(mask, bits, at), free_value(bits)}},
+    type);
+}
+
 // A multidimensional packed value is stored as a flat vector. Locate
 // the element nearest the right bound, then select toward higher bits.
 // Leave room for unsigned conversion, the displacement and scaling.
@@ -1878,6 +1925,11 @@ exprt expr_lowerert::named_value(const ValueExpressionBase &ref, bool as_lvalue)
   const auto found = ctx.identifiers.find(&ref.symbol);
   if(found == ctx.identifiers.end())
     ctx.gap(at, "reference " + std::string(ref.symbol.name));
+  if(x_parameter(ref.symbol))
+    return x_constant(
+      ref.symbol.as<ParameterSymbol>().getValue().integer(),
+      ctx.symbols.lookup_ref(found->second).type,
+      at);
   if(as_lvalue)
   {
     if(const auto *var = ref.symbol.as_if<VariableSymbol>();
@@ -1894,6 +1946,14 @@ exprt expr_lowerert::member_access(
   bool as_lvalue) const
 {
   const auto at = access.sourceRange.start();
+  // A field can be known where other bits of the parameter are X.
+  const Expression *base = &access.value();
+  while(const auto *outer = base->as_if<MemberAccessExpression>())
+    base = &outer->value();
+  if(const auto *of = base->as_if<ValueExpressionBase>();
+     of && !as_lvalue && x_parameter(of->symbol))
+    if(const auto field = folded_value(access); field.isInteger())
+      return x_constant(field.integer(), types.type(*access.type, at), at);
   auto value = expression(access.value(), as_lvalue);
   if(
     ctx.semantics.four_state && access.value().type->isIntegral() &&

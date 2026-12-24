@@ -1,0 +1,14 @@
+CORE
+configuration.sv
+--frontend slang --top main --bound 4
+^\[main\.c\.field\] .*: PROVED up to bound 4$
+^\[main\.c\.loop\] .*: PROVED up to bound 4$
+^\[main\.c\.typed\] .*: PROVED up to bound 4$
+^\[main\.c\.whole\] .*: PROVED up to bound 4$
+^\[main\.c\.wrong_zero\] .*: REFUTED$
+^\[main\.c\.wrong_value\] .*: REFUTED$
+^\[main\.c\.wrong_net\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -1441,6 +1441,8 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
 
   void handle(const MemberAccessExpression &e)
   {
+    if(bound_input && folded_int(e))
+      return; // A known field of a parameter that has X bits elsewhere
     ok &= monitor && e.member.kind == SymbolKind::Field;
     e.value().visit(*this);
   }

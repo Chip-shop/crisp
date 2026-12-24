@@ -113,7 +113,8 @@ A change to the lowering must keep these:
   The lowering reads the index through a const reference.
 - **Slang decides types and widths.** Conversions come from the elaborated tree.
 - **X is explicit.** Without `--four-state`, a read that can return X is marked with
-  `set_free_x_read()` and gets a free value. With it, X and Z are kept. Native EBMC proves
-  `!$isunknown(q)` for any `q`, so a design with such a check is never retried there.
+  `set_free_x_read()` and gets a free value, and so does each X bit of a parameter. With it,
+  X and Z are kept. Native EBMC proves `!$isunknown(q)` for any `q`, so a design with such a
+  check is never retried there.
 - **Sequences expand to at most 4096 terms.** The checks in `slang_temporal.cpp` and
   `slang_sva_stmt.cpp` share `sequence_costt`, and run before a sequence is expanded.
