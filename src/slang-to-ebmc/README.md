@@ -46,6 +46,7 @@ real designs and `prim_assert.sv` use as follows:
 | `always @(posedge clk)` or `final` that only displays | Dropped, with a `slang [widening]` notice |
 | `$warning`, `$error`, `$fatal` in RTL; `final` with a check | Not checked: a `slang [omission]` warning, rejected by `slang-strict` |
 | `initial begin #1ps; assert (P); end` | `P` must hold in every state |
+| `$isunknown(e)` | `0` for a two-valued type; free in RTL and unsupported in a property for a four-valued one |
 
 ## Asynchronous resets
 
@@ -110,6 +111,7 @@ A change to the lowering must keep these:
   The lowering reads the index through a const reference.
 - **Slang decides types and widths.** Conversions come from the elaborated tree.
 - **X is explicit.** Without `--four-state`, a read that can return X is marked with
-  `set_free_x_read()` and gets a free value. With it, X and Z are kept.
+  `set_free_x_read()` and gets a free value. With it, X and Z are kept. Native EBMC proves
+  `!$isunknown(q)` for any `q`, so a design with such a check is never retried there.
 - **Sequences expand to at most 4096 terms.** The checks in `slang_temporal.cpp` and
   `slang_sva_stmt.cpp` share `sequence_costt`, and run before a sequence is expanded.

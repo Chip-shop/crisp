@@ -1,0 +1,15 @@
+CORE
+count-functions.sv
+--frontend slang --top main --bound 4
+^\[main\.c\.record\] .*: PROVED up to bound 4$
+^\[main\.c\.element\] .*: PROVED up to bound 4$
+^\[main\.c\.wide\] .*: PROVED up to bound 4$
+^\[main\.c\.next\] .*: PROVED up to bound 4$
+^\[main\.c\.gated\] .*: PROVED up to bound 4$
+^\[main\.c\.wrong_record\] .*: REFUTED$
+^\[main\.c\.wrong_wide\] .*: REFUTED$
+^\[main\.c\.wrong_gated\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

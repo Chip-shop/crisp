@@ -541,6 +541,8 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
   }
   if(name == "$isunknown")
   {
+    if(const auto n = integer_constant(call))
+      return from_integer(*n, bool_typet{});
     // An integer power is either fully known or all X.
     if(const auto *b = arg.as_if<BinaryExpression>();
        b && b->op == BinaryOperator::Power)
@@ -556,9 +558,14 @@ exprt expr_lowerert::bit_vector_call(const CallExpression &call) const
     }
     // Storage projects logic to two states. Its original X/Z bits cannot
     // be recovered from the projected value.
-    if(arg.type->isFourState())
+    if(!arg.type->isFourState())
+      return false_exprt{};
+    // A property that depends on them cannot be decided.
+    if(ctx.recovery.property_depth)
       ctx.gap(at, "four-state $isunknown argument");
-    return false_exprt{};
+    // RTL takes a free answer at each evaluation, as for any read of X.
+    widen(at, "free $isunknown");
+    return typecast_exprt{free_value(unsignedbv_typet{1}), bool_typet{}};
   }
   if(is_four_valued(value))
     ctx.gap(at, "four-state bit-vector system function argument");

@@ -3368,7 +3368,9 @@ TEST_CASE(
         call +
         " != 0)));\n"
         "endmodule\n",
-      "slang frontend: property Assert not supported");
+      call == "$isunknown(a)"
+        ? "slang frontend: four-state $isunknown argument not supported"
+        : "slang frontend: property Assert not supported");
   }
 
   // Positive control: a dead-branch in-range constant select lowers on the
