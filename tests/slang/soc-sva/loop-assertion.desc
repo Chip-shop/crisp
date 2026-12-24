@@ -1,0 +1,15 @@
+CORE
+loop-assertion.sv
+--frontend slang --top main --bound 4
+^\[main\.1\.0\.some\] .*: PROVED up to bound 4$
+^\[main\.1\.0\.wrong\] .*: PROVED up to bound 4$
+^\[main\.1\.0\.some::2\] .*: PROVED up to bound 4$
+^\[main\.1\.0\.wrong::2\] .*: PROVED up to bound 4$
+^\[main\.1\.0\.some::3\] .*: PROVED up to bound 4$
+^\[main\.1\.0\.wrong::3\] .*: REFUTED$
+^\[main\.1\.0\.some::4\] .*: PROVED up to bound 4$
+^\[main\.1\.0\.wrong::4\] .*: PROVED up to bound 4$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

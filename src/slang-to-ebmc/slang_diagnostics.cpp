@@ -233,7 +233,7 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
     task == "$error" ? policy.error : task == "$warning" && policy.warning;
   if(!selected && task == "$error")
     ctx.gap(call.sourceRange.start(), "unselected procedural $error");
-  if(selected && procedure.assertion_site() == assertion_sitet::restricted)
+  if(selected && procedure.assertion_site() != assertion_sitet::procedural)
     ctx.gap(
       call.sourceRange.start(), "diagnostic assertion in a function or loop");
 

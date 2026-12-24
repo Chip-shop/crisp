@@ -1031,7 +1031,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
   {
     if(
       !current.process_clock ||
-      procedure.assertion_site() == assertion_sitet::restricted ||
+      procedure.assertion_site() != assertion_sitet::procedural ||
       check->instances.empty() || procedure.gated_writes)
       ctx.gap(at, "unsupported procedural checker context");
     result.id(ID_block);

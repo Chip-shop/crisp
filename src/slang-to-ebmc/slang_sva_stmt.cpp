@@ -2129,7 +2129,10 @@ verilog_statementt sva_lowerert::assertion(
        kind == AssertionKind::Assert ||
          (kind == AssertionKind::Assume && !ctx.semantics.four_state))))
     ctx.gap(at, "assertion action");
-  if(site == assertion_sitet::restricted || kind == AssertionKind::Expect)
+  if(
+    site == assertion_sitet::restricted || kind == AssertionKind::Expect ||
+    (site == assertion_sitet::loop &&
+     (concurrent || ctx.semantics.multi_clock || ctx.semantics.four_state)))
     ctx.gap(at, "assertion in an unsupported procedural context");
   if(ctx.semantics.four_state && immediate && immediate->isDeferred)
     ctx.gap(at, "deferred assertion with --four-state");
@@ -2166,6 +2169,10 @@ verilog_statementt sva_lowerert::assertion(
   {
     if(immediate)
     {
+      // EBMC gives each iteration of an assert, but only of an assert, its
+      // own property.
+      if(site == assertion_sitet::loop && kind != AssertionKind::Assert)
+        ctx.gap(at, "assumption or cover in a loop");
       if(
         !ctx.semantics.multi_clock && !ctx.semantics.four_state &&
         kind == AssertionKind::CoverProperty &&

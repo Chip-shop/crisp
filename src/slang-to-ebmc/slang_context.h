@@ -331,6 +331,7 @@ enum class assertion_sitet
   procedural_checker,
   procedural,
   unguarded,
+  loop,
   restricted
 };
 
@@ -360,9 +361,10 @@ struct procedure_statet
 
   assertion_sitet assertion_site(bool unguarded = false) const
   {
-    return subroutine || loop_depth ? assertion_sitet::restricted
-           : unguarded              ? assertion_sitet::unguarded
-                                    : assertion_sitet::procedural;
+    return subroutine   ? assertion_sitet::restricted
+           : loop_depth ? assertion_sitet::loop
+           : unguarded  ? assertion_sitet::unguarded
+                        : assertion_sitet::procedural;
   }
 };
 
