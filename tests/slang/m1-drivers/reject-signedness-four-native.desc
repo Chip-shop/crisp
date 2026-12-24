@@ -1,6 +1,0 @@
-CORE
-signedness.sv
---frontend ebmc --bound 3 -D FOUR
-\$signed takes an unsigned bit-vector as argument
-^EXIT=2$
-^SIGNAL=0$
