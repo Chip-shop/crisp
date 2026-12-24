@@ -53,7 +53,9 @@ real designs and `prim_assert.sv` use as follows:
 The front end assumes that asynchronous resets change only at clock edges. For a canonical
 `always_ff` with a top-level reset input and constant nonblocking reset assignments, the
 observable value is `rst ? R : q_reg` and the next state is `rst ? R : d` (with polarity
-reversed for active-low reset). EBMC does not prove this timing assumption.
+reversed for active-low reset). EBMC does not prove this timing assumption. It also covers a
+reset that logic derives from top-level inputs alone, such as `rst_ni & ~testmode_i`. A reset
+that depends on a register is rejected.
 
 ## Source files
 

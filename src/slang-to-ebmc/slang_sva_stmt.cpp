@@ -66,8 +66,8 @@ bool module_contextt::reset_domain(
     return false;
   const auto &d = it->second;
   return d.reset_clock && d.reset_only &&
-         (!d.plain || d.plain == d.reset_clock) &&
-         (!clock || clock == d.reset_clock);
+         (!d.plain || design.same_clock(d.plain, d.reset_clock)) &&
+         (!clock || design.same_clock(clock, d.reset_clock));
 }
 
 // The same-tick body after following named properties, their clocks and

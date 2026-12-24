@@ -773,6 +773,7 @@ static std::optional<verilog_elaborationt> elaborate(
       analysis,
       result,
       session && !multi_clock ? &scopes : nullptr,
+      audit,
       native_retry);
     // A module-local cycle check can miss different origins in siblings.
     check_edges();

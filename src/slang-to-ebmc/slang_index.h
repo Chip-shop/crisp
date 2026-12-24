@@ -54,6 +54,8 @@ struct design_indext
   };
   std::map<irep_idt, clock_domaint> process_clocks;
   std::map<const Symbol *, const Symbol *> input_origins;
+  // Resets derived from top-level inputs alone, from the clock audit
+  std::set<const Symbol *> derived_resets;
   std::set<const Symbol *> top_inputs;
   // Signals that something inside the design writes.
   std::set<const Symbol *> driven;

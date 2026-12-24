@@ -776,6 +776,8 @@ void loweringt::declare_reset(
     origins.insert(clk->second);
   for(const auto *signal : reset->resets)
   {
+    if(design.derived_resets.contains(signal))
+      continue;
     auto origin = design.input_origins.find(signal);
     if(
       origin == design.input_origins.end() ||
@@ -2333,9 +2335,13 @@ symbol_tablet loweringt::run(
   analysis::AnalysisManager &analysis,
   verilog_elaborationt &result,
   slang_scopest *snapshot_scopes,
+  const clock_auditt &audit,
   const std::function<bool()> &native_retry)
 {
   design_indext builder;
+  builder.derived_resets = audit.resets;
+  if(audit.domain() == clock_auditt::domaint::single)
+    builder.input_origins = audit.aliases;
   loweringt lowering{driver, compilation, handler, strict, builder};
   lowering.ctx.semantics = result.semantics;
   lowering.ctx.recovery.four_state = result.semantics.four_state;

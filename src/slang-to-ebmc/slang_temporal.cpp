@@ -1087,6 +1087,8 @@ clock_auditt audit_clock_domains(Compilation &compilation)
   };
   std::set<const Symbol *> roots;
   std::map<const Symbol *, linkt> links;
+  // The expression of the first driver, if it has one
+  std::map<const Symbol *, const Expression *> drivers;
   // References that only connect or drive a signal do not observe it.
   std::set<const Expression *> connections;
   const auto link = [&](const Symbol *to, const Expression *value, bool input)
@@ -1096,6 +1098,8 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     const linkt from{
       scalar_clock_signal(ref),
       input && ref && ref->kind == ExpressionKind::NamedValue};
+    if(value)
+      drivers.emplace(to, value);
     if(auto [it, fresh] = links.emplace(to, from); !fresh)
       it->second = {};
   };
@@ -1193,6 +1197,34 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     return {nullptr, false};
   };
 
+  // Whether single drivers compute a signal from top-level scalar inputs
+  // other than `clock` alone, so that it changes only when they do.
+  std::set<const Symbol *> pending_cone;
+  const auto input_cone =
+    [&](auto &&self, const Symbol *signal, const Symbol *clock) -> bool
+  {
+    const auto it = links.find(signal);
+    if(it == links.end())
+      return roots.count(signal) && signal != clock;
+    if(roots.count(signal) || !pending_cone.insert(signal).second)
+      return false;
+    const ScopeGuard leave([&] { pending_cone.erase(signal); });
+    if(it->second.source)
+      return self(self, it->second.source, clock);
+    const auto driver = drivers.find(signal);
+    if(driver == drivers.end() || has_effect(*driver->second, false))
+      return false;
+    bool ok = true;
+    driver->second->visit(makeVisitor(
+      [&](auto &, const ValueExpressionBase &e)
+      {
+        ok = ok && (e.symbol.kind == SymbolKind::Parameter ||
+                    self(self, &e.symbol, clock));
+      },
+      [&](auto &, const CallExpression &) { ok = false; }));
+    return ok;
+  };
+
   clock_auditt result;
   const auto mark_unrecognized = [&](SourceLocation at)
   {
@@ -1219,6 +1251,8 @@ clock_auditt audit_clock_domains(Compilation &compilation)
             : "derived clock expression");
     if(edge != EdgeKind::PosEdge || !ports)
       mark_unrecognized(at);
+    if(!ports)
+      result.aliases.emplace(sig, root);
     for(const auto &existing : result.clocks)
       if(existing.edge == edge && existing.symbol == root)
         return;
@@ -1280,8 +1314,15 @@ clock_auditt audit_clock_domains(Compilation &compilation)
       for(const auto *signal : reset->resets)
         if(const auto [root, ports] = resolve(signal);
            !root || !ports || root == resolve(reset->clock).first)
-          mark_unresolved(
-            at, "derived asynchronous reset " + signal->getHierarchicalPath());
+        {
+          mark_unrecognized(at);
+          if(input_cone(input_cone, signal, resolve(reset->clock).first))
+            result.resets.insert(signal);
+          else
+            mark_unresolved(
+              at,
+              "derived asynchronous reset " + signal->getHierarchicalPath());
+        }
       s.stmt.visit(v);
     },
     [&](auto &, const ImplicitEventControl &) {},

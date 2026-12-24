@@ -1986,7 +1986,7 @@ async_reset(const TimedStatement &timed, bool allow_negedge)
       const auto *signal = reset_test(condition, high);
       auto it = pending.find(signal);
       if(
-        it != pending.end() && direct_input(*signal) &&
+        it != pending.end() &&
         (it->second->edge == EdgeKind::PosEdge) == high)
       {
         result.resets.push_back(signal);
@@ -2473,7 +2473,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     }
     else if(reset_clock && current.reset_domain(ctx.design, reset_clock))
     {
-      if(current.clock && current.clock != reset_clock)
+      if(current.clock && !ctx.design.same_clock(current.clock, reset_clock))
         ctx.timing_gap(
           timed->timing.sourceRange.start(), "non-single-clock posedge");
       current.clock = reset_clock;
