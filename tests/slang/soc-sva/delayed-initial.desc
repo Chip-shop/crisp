@@ -1,0 +1,11 @@
+CORE
+delayed-initial.sv
+--frontend slang --top main --bound 4
+delayed initial assertion checked in every state
+^\[main\.0\.width\] .*: PROVED up to bound 4$
+^\[main\.1\.2\.wrong_const\] .*: REFUTED$
+^\[main\.wrong_late\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
