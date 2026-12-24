@@ -1078,17 +1078,18 @@ void clock_auditt::require_single(const SourceManager &sources) const
 // `unrecognized` is the stricter allow-list of the four-state cycle model.
 clock_auditt audit_clock_domains(Compilation &compilation)
 {
-  // The only driver of a signal, if that is another scalar signal. A null
-  // source marks any other driver, or more than one.
+  // The only driver of a signal: another scalar signal, or an expression.
+  // Both are null for any other driver, or more than one.
   struct linkt
   {
-    const Symbol *source;
-    bool port;
+    const Symbol *source = nullptr;
+    bool port = false;
+    const Expression *value = nullptr;
   };
   std::set<const Symbol *> roots;
   std::map<const Symbol *, linkt> links;
-  // The expression of the first driver, if it has one
-  std::map<const Symbol *, const Expression *> drivers;
+  // The output port that alone drives a vector, or null
+  std::map<const Symbol *, const Symbol *> words;
   // References that only connect or drive a signal do not observe it.
   std::set<const Expression *> connections;
   const auto link = [&](const Symbol *to, const Expression *value, bool input)
@@ -1097,9 +1098,8 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     connections.insert(ref);
     const linkt from{
       scalar_clock_signal(ref),
-      input && ref && ref->kind == ExpressionKind::NamedValue};
-    if(value)
-      drivers.emplace(to, value);
+      input && ref && ref->kind == ExpressionKind::NamedValue,
+      value};
     if(auto [it, fresh] = links.emplace(to, from); !fresh)
       it->second = {};
   };
@@ -1109,9 +1109,11 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     if(const auto *signal = scalar_clock_signal(&target))
       return link(signal, value, false);
     target.visit(makeVisitor(
-      [&](auto &, const NamedValueExpression &e) { links[&e.symbol] = {}; },
-      [&](auto &, const HierarchicalValueExpression &e)
-      { links[&e.symbol] = {}; }));
+      [&](auto &, const ValueExpressionBase &e)
+      {
+        links[&e.symbol] = {};
+        words[&e.symbol] = {};
+      }));
   };
   auto link_visitor = makeVisitor(
     [&](auto &v, const GenerateBlockSymbol &s)
@@ -1149,7 +1151,17 @@ clock_auditt audit_clock_domains(Compilation &compilation)
               it->second = {};
           }
           else
+          {
+            const auto *word = actual->as_if<NamedValueExpression>();
+            const bool whole =
+              word && port->direction == ArgumentDirection::Out && signal &&
+              signal->as_if<ValueSymbol>() &&
+              word->type->isMatching(port->getType()) &&
+              !words.contains(&word->symbol);
             drive(*actual, nullptr);
+            if(whole)
+              words[&word->symbol] = signal;
+          }
         }
         else if(scalar)
           link(signal, actual, true);
@@ -1197,32 +1209,109 @@ clock_auditt audit_clock_domains(Compilation &compilation)
     return {nullptr, false};
   };
 
-  // Whether single drivers compute a signal from top-level scalar inputs
-  // other than `clock` alone, so that it changes only when they do.
+  // The scalar top-level inputs and the register bits that compute a signal
+  // through single drivers
+  struct conet
+  {
+    std::set<const Symbol *> inputs;
+    std::vector<const Symbol *> registers;
+  };
   std::set<const Symbol *> pending_cone;
-  const auto input_cone =
-    [&](auto &&self, const Symbol *signal, const Symbol *clock) -> bool
+  const auto cone_of =
+    [&](auto &&self, const Symbol *signal, conet &cone) -> bool
   {
     const auto it = links.find(signal);
     if(it == links.end())
-      return roots.count(signal) && signal != clock;
+    {
+      if(roots.count(signal))
+        cone.inputs.insert(signal);
+      else
+        cone.registers.push_back(signal);
+      return true;
+    }
     if(roots.count(signal) || !pending_cone.insert(signal).second)
       return false;
     const ScopeGuard leave([&] { pending_cone.erase(signal); });
     if(it->second.source)
-      return self(self, it->second.source, clock);
-    const auto driver = drivers.find(signal);
-    if(driver == drivers.end() || has_effect(*driver->second, false))
+      return self(self, it->second.source, cone);
+    const auto *driver = it->second.value;
+    if(!driver || has_effect(*driver, false))
       return false;
     bool ok = true;
-    driver->second->visit(makeVisitor(
+    driver->visit(makeVisitor(
+      [&](auto &v, const ElementSelectExpression &e)
+      {
+        // One bit of a register behind the output port of a flop cell
+        const auto *word = e.value().as_if<NamedValueExpression>();
+        const auto port = word ? words.find(&word->symbol) : words.end();
+        if(!e.type->isScalar() || port == words.end() || !port->second ||
+           !e.selector().unwrapImplicitConversions().as_if<IntegerLiteral>())
+          return v.visitDefault(e);
+        cone.registers.push_back(port->second);
+      },
       [&](auto &, const ValueExpressionBase &e)
       {
         ok = ok && (e.symbol.kind == SymbolKind::Parameter ||
-                    self(self, &e.symbol, clock));
+                    (scalar_clock_signal(&e) && self(self, &e.symbol, cone)));
       },
       [&](auto &, const CallExpression &) { ok = false; }));
     return ok;
+  };
+
+  // The always_ff process of a register on a posedge. Slang rejects any other
+  // driver, except initial blocks.
+  const auto register_process =
+    [&](const Symbol &signal) -> const TimedStatement *
+  {
+    for(const auto &p :
+        signal.getParentScope()->membersOfType<ProceduralBlockSymbol>())
+    {
+      const auto *timed = p.procedureKind == ProceduralBlockKind::AlwaysFF
+                            ? p.getBody().as_if<TimedStatement>()
+                            : nullptr;
+      if(!timed || (!process_edge(timed->timing) && !async_reset(*timed)))
+        continue;
+      bool writes = false, blocking = false;
+      timed->stmt.visit(makeVisitor(
+        [&](auto &, const AssignmentExpression &a)
+        {
+          if(a.left().getSymbolReference() != &signal)
+            return;
+          writes = true;
+          blocking |= !a.isNonBlocking();
+        }));
+      if(writes)
+        return blocking ? nullptr : timed;
+    }
+    return nullptr;
+  };
+
+  // Whether an asynchronous reset changes only at the times that the cycle
+  // model has: together with top-level inputs other than `clock`, or once
+  // after a clock edge, with a single register bit. No input may reset that
+  // register, too, since both changes together could cause a glitch.
+  const auto cycle_reset = [&](const Symbol *signal, const Symbol *clock)
+  {
+    conet cone;
+    if(
+      !cone_of(cone_of, signal, cone) || cone.inputs.contains(clock) ||
+      cone.registers.size() > 1)
+      return false;
+    if(cone.registers.empty())
+      return true;
+    const auto *timed = register_process(*cone.registers.front());
+    if(!timed)
+      return false;
+    conet resets;
+    if(const auto reset = async_reset(*timed))
+      for(const auto *r : reset->resets)
+        if(!cone_of(cone_of, r, resets))
+          return false;
+    return resets.registers.empty() && !resets.inputs.contains(clock) &&
+           std::none_of(
+             resets.inputs.begin(),
+             resets.inputs.end(),
+             [&](const Symbol *s) { return cone.inputs.contains(s); });
   };
 
   clock_auditt result;
@@ -1316,7 +1405,7 @@ clock_auditt audit_clock_domains(Compilation &compilation)
            !root || !ports || root == resolve(reset->clock).first)
         {
           mark_unrecognized(at);
-          if(input_cone(input_cone, signal, resolve(reset->clock).first))
+          if(cycle_reset(signal, resolve(reset->clock).first))
             result.resets.insert(signal);
           else
             mark_unresolved(

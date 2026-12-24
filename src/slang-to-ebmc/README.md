@@ -55,8 +55,12 @@ The front end assumes that asynchronous resets change only at clock edges. For a
 `always_ff` with a top-level reset input and constant nonblocking reset assignments, the
 observable value is `rst ? R : q_reg` and the next state is `rst ? R : d` (with polarity
 reversed for active-low reset). EBMC does not prove this timing assumption. It also covers a
-reset that logic derives from top-level inputs alone, such as `rst_ni & ~testmode_i`. A reset
-that depends on a register is rejected.
+reset that logic derives from top-level inputs, such as `rst_ni & ~testmode_i`.
+
+The logic may also read one register bit, as behind a reset synchronizer: the bit changes once
+after a clock edge. As with several inputs, the front end assumes that it changes together with
+the inputs. Two bits, or a bit that shares its reset with the logic, can cause a glitch between
+two edges in any case, so such a reset is rejected. So is a reset that reads its own register.
 
 Each always_ff process may reset its own static part of an array, such as `mem[i][j]` or
 `q[7:4]`. A part that is reset to `'x` gets a free value while the reset is active, and X with

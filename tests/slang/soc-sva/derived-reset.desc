@@ -3,6 +3,7 @@ derived-reset.sv
 --slang-clock-mode single --frontend slang --top main --bound 4
 ^\[main\.c\.assert_reset\] .*: PROVED up to bound 4$
 ^\[main\.c\.data\] .*: PROVED up to bound 4$
+^\[main\.c\.wrong_next\] .*: REFUTED$
 ^\[main\.c\.wrong\] .*: REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
