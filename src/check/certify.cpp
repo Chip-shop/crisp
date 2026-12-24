@@ -1,5 +1,6 @@
 #include "certify.hpp"
 #include "equal_nets.hpp"
+#include "lrat.hpp"
 #include "sha256.hpp"
 
 #include <solvers/sat/satcheck.h>
@@ -369,7 +370,10 @@ bool refute(const Certification& tools, const fs::path& formula) {
     const auto proof = fs::path(formula).replace_extension(".lrat");
     // One round of preprocessing first: it shortens the proofs that two copies of a circuit agree.
     const int status = call({tools.cadical, "-q", "--lrat", formula.string(), proof.string(), "-P1"}, "/dev/null");
-    if (status == 20) return true;
+    if (status == 20) {
+        trim(proof);
+        return true;
+    }
     fs::remove(proof);
     if (status != 10) throw std::runtime_error("CaDiCaL failed on " + formula.string());
     return false;
@@ -579,7 +583,8 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
     write_obligations(plan, {"compose", manifest.string()}, dir);
     const auto open = formulas(dir);
     parallel(open.size(), threads, [&](std::size_t i) {
-        if (!fs::exists(fs::path(open[i]).replace_extension(".lrat")) && !refute(plan, open[i]))
+        const auto proof = fs::path(open[i]).replace_extension(".lrat");
+        if (!fs::exists(proof) && !prove_by_structure(open[i], proof) && !refute(plan, open[i]))
             throw std::runtime_error("the proof obligation " +
                                      open[i].lexically_relative(dir).replace_extension().string() + " does not hold");
         fs::remove(open[i]);
