@@ -1,0 +1,12 @@
+CORE
+reset-stages.sv
+--frontend slang --top main --bound 4
+^\[main\.c\.first\] .*: PROVED up to bound 4$
+^\[main\.c\.reset\] .*: PROVED up to bound 4$
+^\[main\.c\.stages\] .*: PROVED up to bound 4$
+^\[main\.c\.wrong_stage\] .*: REFUTED$
+^\[main\.c\.wrong_reset\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

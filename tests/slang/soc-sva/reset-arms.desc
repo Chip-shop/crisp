@@ -1,0 +1,24 @@
+CORE
+reset-arms.sv
+--frontend slang --top main --bound 4
+^\[main\.genblk1\[0\]\.genblk1\[0\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk1\[0\]\.genblk1\[1\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk1\[1\]\.genblk1\[0\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk1\[1\]\.genblk1\[1\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk1\[2\]\.genblk1\[0\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk1\[2\]\.genblk1\[1\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk1\[3\]\.genblk1\[0\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk1\[3\]\.genblk1\[1\]\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.genblk2\[0\]\.genblk1\[0\]\.packed_array\] .*: PROVED up to bound 4$
+^\[main\.genblk2\[0\]\.genblk1\[1\]\.packed_array\] .*: PROVED up to bound 4$
+^\[main\.genblk2\[1\]\.genblk1\[0\]\.packed_array\] .*: PROVED up to bound 4$
+^\[main\.genblk2\[1\]\.genblk1\[1\]\.packed_array\] .*: PROVED up to bound 4$
+^\[main\.genblk2\[2\]\.genblk1\[0\]\.packed_array\] .*: PROVED up to bound 4$
+^\[main\.genblk2\[2\]\.genblk1\[1\]\.packed_array\] .*: PROVED up to bound 4$
+^\[main\.vector\] .*: PROVED up to bound 4$
+^\[main\.wrong_order\] .*: REFUTED$
+^\[main\.wrong_vector\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
