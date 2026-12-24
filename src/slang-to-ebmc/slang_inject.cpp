@@ -170,7 +170,7 @@ void loweringt::snapshot(const InstanceSymbol &instance)
   const auto domain = it == ctx.design.process_clocks.end()
                         ? design_indext::clock_domaint{}
                         : it->second;
-  s.mixed = domain.mixed ||
+  s.mixed = domain.mixed || ctx.design.gates.clocks.contains(domain.signal) ||
             (domain.signal && current.clock && domain.signal != current.clock);
   if(auto *clock = current.clock ? current.clock : domain.signal)
   {
@@ -189,7 +189,10 @@ void loweringt::snapshot(const InstanceSymbol &instance)
       member.kind == SymbolKind::Parameter)
     {
       const auto &type = member.as<ValueSymbol>().getType().getCanonicalType();
-      if(!type.isSimpleBitVector() || !ctx.identifiers.count(&member))
+      // A gated clock has the value of its enable in the model.
+      if(
+        !type.isSimpleBitVector() || !ctx.identifiers.count(&member) ||
+        ctx.design.gates.clocks.contains(&member))
         continue;
       auto decl = type.toString() + " " + std::string(member.name);
       if(auto *param = member.as_if<ParameterSymbol>())

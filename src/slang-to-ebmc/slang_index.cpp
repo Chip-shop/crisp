@@ -3,8 +3,17 @@
 
 namespace slang_to_ebmc
 {
+bool design_indext::gated(const TimingControl &timing) const
+{
+  const auto *block = clocking_reference(timing);
+  return gates.clocks.contains(
+    process_edge(block ? block->getEvent() : timing));
+}
+
 const Symbol *design_indext::canonical(const Symbol *signal) const
 {
+  if(gates.clocks.contains(signal))
+    return nullptr;
   return clocks ? clocks->canonical(signal) : signal;
 }
 
@@ -179,6 +188,9 @@ void design_indext::index_process(
   const irep_idt &module,
   const ProceduralBlockSymbol &p)
 {
+  // A gated clock ticks in frames of its master, as its origin tells.
+  const auto tick = [&](const Symbol *signal)
+  { return gates.clocks.contains(signal) ? signal : canonical(signal); };
   if(p.isFromAssertion)
   {
     // Record every sampling event of the assertion, including those of
@@ -190,18 +202,18 @@ void design_indext::index_process(
       {
         const auto *block = clocking_reference(c.clocking);
         assertion_clocks.insert(
-          canonical(process_edge(block ? block->getEvent() : c.clocking)));
+          tick(process_edge(block ? block->getEvent() : c.clocking)));
         v.visitDefault(c);
       },
       [&](auto &, const ClockingEventExpression &e)
-      { assertion_clocks.insert(canonical(process_edge(e.timingControl))); });
+      { assertion_clocks.insert(tick(process_edge(e.timingControl))); });
     if(auto *a = module_assertion(p))
     {
       const auto &scope = *p.getParentScope();
       if(!a->propertySpec.as_if<ClockingAssertionExpr>())
         if(const auto *block = scope.getCompilation().getDefaultClocking(scope))
-          assertion_clocks.insert(canonical(
-            process_edge(block->as<ClockingBlockSymbol>().getEvent())));
+          assertion_clocks.insert(
+            tick(process_edge(block->as<ClockingBlockSymbol>().getEvent())));
       a->propertySpec.visit(events);
     }
   }
@@ -263,9 +275,9 @@ void design_indext::index_process(
         {
           if(
             domain.reset_clock &&
-            !same_clock(domain.reset_clock, canonical(reset->clock)))
+            !same_clock(domain.reset_clock, tick(reset->clock)))
             domain.reset_only = false;
-          domain.reset_clock = canonical(reset->clock);
+          domain.reset_clock = tick(reset->clock);
         }
         else if(!signal || (domain.plain && !same_clock(domain.plain, signal)))
           domain.reset_only = false;

@@ -1716,6 +1716,8 @@ const SignalEventControl &module_contextt::posedge(
 {
   const auto *event = timing.as_if<SignalEventControl>();
   const auto *signal = process_edge(timing);
+  if(ctx.design.gated(timing))
+    ctx.timing_gap(timing.sourceRange.start(), "event on a gated clock");
   if(
     !signal || signal->kind == SymbolKind::Parameter ||
     (clock && !ctx.design.same_clock(clock, ctx.design.canonical(signal))))
@@ -1872,6 +1874,8 @@ const Symbol *edge_signal(const TimingControl &timing)
   return signal && signal->kind != SymbolKind::Parameter ? signal : nullptr;
 }
 
+} // namespace
+
 // Match a one-bit edge test without stripping explicit casts or accepting
 // unknown comparison bits. Each inversion reverses the required polarity.
 const Symbol *reset_test(const Expression &e, bool active_high)
@@ -1901,7 +1905,6 @@ const Symbol *reset_test(const Expression &e, bool active_high)
            ? e.getSymbolReference()
            : nullptr;
 }
-} // namespace
 
 // Preserve polarity and the complete level expression. The RTL builder
 // follows the actual port bindings and validates the settled input cone.
@@ -2440,6 +2443,22 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
   }
   if(display_process(p))
     return ctx.recovery.widen(at, "message-only process");
+  const auto loc = location(ctx.sources, at);
+  if(const auto latch = ctx.design.gates.latches.find(&p);
+     latch != ctx.design.gates.latches.end())
+  {
+    procedure.process = &p;
+    const ScopeGuard clear([&] { procedure.process = nullptr; });
+    // Transparent in every frame, before the edge of the clock
+    auto target = exprs.expression(latch->second->left(), true);
+    auto value = exprs.assignment_rhs(*latch->second, target.type());
+    auto &comb =
+      current.items.module_items().emplace_back(ID_verilog_always_comb);
+    comb.add_source_location() = loc;
+    comb.add_to_operands(verilog_statementt{
+      ID_verilog_blocking_assign, {std::move(target), std::move(value)}, loc});
+    return;
+  }
   const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
   const bool legacy = p.procedureKind == ProceduralBlockKind::Always;
   const bool initial = p.procedureKind == ProceduralBlockKind::Initial;
@@ -2498,6 +2517,32 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
     exprt guard;
     const auto reset =
       ctx.semantics.multi_clock ? std::nullopt : async_reset(*timed);
+    if(ctx.design.gated(reset ? *reset->edge : timed->timing))
+    {
+      // The clock has the value of its enable. An active reset also runs the
+      // process, and stores the reset values again.
+      const auto &edge =
+        reset ? *reset->edge : timed->timing.as<SignalEventControl>();
+      exprt enable = boolean(exprs.expression(edge.expr));
+      if(reset)
+        for(const auto *test : reset->tests)
+          enable = or_exprt{
+            std::move(enable),
+            boolean(exprs.expression(*test->conditions[0].expr))};
+      item.id(ID_verilog_always_ff);
+      item.operands().push_back(verilog_statementt{
+        ID_event_guard,
+        {node(
+           ID_verilog_event,
+           bool_typet{},
+           {node(ID_posedge, bool_typet{}, {true_exprt{}})}),
+         verilog_statementt{
+           ID_if, {std::move(enable), timed_body(*timed)}, loc}},
+        loc});
+      item.add_source_location() = loc;
+      current.items.module_items().push_back(std::move(item));
+      return;
+    }
     const auto *reset_clock =
       reset ? ctx.design.canonical(reset->clock) : nullptr;
     if(ctx.semantics.multi_clock)
@@ -2548,7 +2593,7 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
   }
   else
     item.operands().push_back(statement(*body, true));
-  item.add_source_location() = location(ctx.sources, at);
+  item.add_source_location() = loc;
   current.items.module_items().push_back(std::move(item));
 }
 } // namespace slang_to_ebmc

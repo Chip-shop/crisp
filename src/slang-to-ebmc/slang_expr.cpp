@@ -1919,6 +1919,8 @@ exprt expr_lowerert::named_value(const ValueExpressionBase &ref, bool as_lvalue)
     return std::move(*value);
   if(!as_lvalue)
     check_unwritten(ref);
+  if(ctx.design.gates.operands.contains(&ref))
+    return constant(SVInt{1, 1, false}, types.type(*ref.type, at), at);
   if(const auto *param = ref.symbol.as_if<ParameterSymbol>();
      param && param->isFromGenvar())
   {

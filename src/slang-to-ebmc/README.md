@@ -66,6 +66,27 @@ Each always_ff process may reset its own static part of an array, such as `mem[i
 `q[7:4]`. A part that is reset to `'x` gets a free value while the reset is active, and X with
 `--four-state`.
 
+## Clock gates
+
+The clock audit follows a gated clock through the usual latch-based cell to the clock input:
+
+```systemverilog
+always_latch if (!clk_i) en_latch = en_i | test_en_i;
+assign clk_o = en_latch & clk_i;
+```
+
+The front end assumes that the clock is low before its first edge and that `en_i` settles
+while it is low. The latch is then transparent in every frame, and the value of a gated clock
+in the model is its enable. An `always_ff` on it runs if the enable or an asynchronous reset is
+active, and an assertion on it holds in the cycles that the gate passes.
+
+- A temporal property, a cover and a procedural concurrent assertion on a gated clock are
+  `UNSUPPORTED`: they count edges of that clock.
+- A gate without the latch, with a latch that is open while the clock is high, or on a second
+  clock is rejected. So is a gated clock that is read as data, or used on its falling edge.
+- The native front end never retries a design with a clock gate or `$value$plusargs`. It ignores
+  both.
+
 ## Source files
 
 Data flows from the driver to the module lowering, which calls the others:
@@ -112,8 +133,9 @@ A change to the lowering must keep these:
 - **The native front end never retries a timing gap.** It ignores the edges of processes. A gap
   about a clock, a reset or a sampling event must use `timing_gap()`.
 - **One frame per cycle requires one clock.** Every sampling event is proven to be the same edge
-  of one top-level input, except for the asynchronous resets above. Otherwise the design uses
-  event slots, or is rejected.
+  of one top-level input, except for the asynchronous resets and clock gates above. Otherwise
+  the design uses event slots, or is rejected. `design_indext::canonical()` returns null for a
+  gated clock, so that a caller which does not know about gates fails.
 - **`disable iff` reads the values after the clock edge** (1800-2017 16.12), but the body those
   before it. One frame per cycle holds both only for `steady_inputs`: parameters, constants and
   inputs of the top. A condition on a register, or on a net it drives, is a gap there; event

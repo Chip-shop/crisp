@@ -112,7 +112,7 @@ private:
     bool module_level,
     bool unlabeled);
   void reject_invalid_default(const Expression *fallback) const;
-  const Symbol *property_clock(const propertyt &);
+  const Symbol *property_clock(propertyt &);
   void check_property_scope(propertyt &) const;
   bool two_state_monitor(const propertyt &) const;
   void check_property_form(propertyt &) const;

@@ -1288,6 +1288,8 @@ struct sva_lowerert::propertyt
 
   const Symbol *clock = nullptr;
   bool contract_root = false; // observes the root of a clock contract
+  // The gated clock of the property, high in the cycles that it samples
+  const Expression *gate = nullptr;
   bool checker_clock = false; // in a checker, on the clock of all processes
   bool flat = false;          // clocked and never disabled, in a flat design
   bool shared_cover = false;  // a cover on the clock of all processes
@@ -1718,9 +1720,30 @@ void sva_lowerert::reject_invalid_default(const Expression *fallback) const
     throw rejected->second;
 }
 
-const Symbol *sva_lowerert::property_clock(const propertyt &p)
+const Symbol *sva_lowerert::property_clock(propertyt &p)
 {
   const Symbol *clock = current.process_clock;
+  if(!p.module_level && !clock && exprs.procedure.process)
+    if(const auto *timed =
+         exprs.procedure.process->getBody().as_if<TimedStatement>())
+    {
+      const auto reset = async_reset(*timed);
+      if(ctx.design.gated(reset ? *reset->edge : timed->timing))
+        ctx.timing_gap(p.at, "procedural assertion on a gated clock");
+    }
+  if(p.module_level && p.timing && ctx.design.gated(p.timing->clocking))
+  {
+    // A check within one cycle holds in each cycle that the gate passes.
+    const auto *block = clocking_reference(p.timing->clocking);
+    const auto &event = block ? block->getEvent() : p.timing->clocking;
+    clock = process_edge(event);
+    std::vector<const Expression *> disables;
+    if(
+      !p.checked() || !same_tick(p.body, clock, disables) || !disables.empty())
+      ctx.timing_gap(p.at, "temporal property on a gated clock");
+    p.gate = &event.as<SignalEventControl>().expr;
+    return clock;
+  }
   if(p.timing)
   {
     if(!p.module_level)
@@ -2024,6 +2047,12 @@ exprt sva_lowerert::lowered_property(const propertyt &p) const
     p.dual
       ? boolean(exprs.expression(p.simple->expr), ctx.semantics.four_state)
       : assertion_expr(p.body, p.kind, sequence || (p.cover() && p.disabled()));
+  if(p.gate)
+    result = sva_overlapped_implication_exprt{
+      sva_boolean_exprt{
+        boolean(exprs.expression(*p.gate)), verilog_sva_sequence_typet{}},
+      std::move(result),
+      verilog_sva_property_typet{}};
   if(!p.disabled())
     return result;
   const auto &condition = p.disable ? p.disable->condition : *p.fallback;
@@ -2115,7 +2144,7 @@ exprt sva_lowerert::property_condition(
   // entire hierarchy, including processes in later sibling instances.
   if(clock && !flat_scope && !shared_clock(clock))
     ctx.timing_gap(at, "conflicting sampling event");
-  if(clock && !current.process_clock)
+  if(clock && !current.process_clock && !p.gate)
     current.clock = clock;
   if(ctx.semantics.four_state && p.sampled)
     set_written_source(result, a.propertySpec);

@@ -2195,8 +2195,10 @@ void loweringt::declare_member(const Symbol &s, declaration_passt &declarations)
   {
     declarations.builder.index_process(current.names.module, *p);
     if(
-      p->procedureKind == ProceduralBlockKind::AlwaysLatch ||
-      (p->procedureKind == ProceduralBlockKind::Always && !p->isFromAssertion))
+      !ctx.design.gates.latches.contains(p) &&
+      (p->procedureKind == ProceduralBlockKind::AlwaysLatch ||
+       (p->procedureKind == ProceduralBlockKind::Always &&
+        !p->isFromAssertion)))
       declare_latch(*p);
     // Event mode replays a legacy process on each of its edges.
     const bool ff = p->procedureKind == ProceduralBlockKind::AlwaysFF;
@@ -2496,7 +2498,10 @@ symbol_tablet loweringt::run(
   design_indext builder;
   builder.derived_resets = audit.resets;
   if(audit.domain() == clock_auditt::domaint::single)
+  {
     builder.input_origins = audit.aliases;
+    builder.gates = audit.gates;
+  }
   loweringt lowering{driver, compilation, handler, strict, builder};
   lowering.ctx.semantics = result.semantics;
   lowering.ctx.recovery.four_state = result.semantics.four_state;
