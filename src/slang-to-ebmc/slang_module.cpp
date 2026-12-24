@@ -539,7 +539,7 @@ struct loweringt::reset_collectort
   EvalContext eval{p};
   std::size_t arm = 0;
   std::map<
-    std::pair<const ValueSymbol *, std::optional<int64_t>>,
+    std::pair<const ValueSymbol *, lowering_contextt::bit_boundst>,
     lowering_contextt::reset_targett>
     targets{};
 
@@ -565,6 +565,7 @@ struct loweringt::reset_collectort
     partst::iterator &next,
     partst::iterator end) const;
   const Expression &whole_value(const Expression &) const;
+  lowering_contextt::bit_boundst part(const Expression &);
   void assignment(const Statement &);
 };
 
@@ -745,8 +746,10 @@ void loweringt::reset_collectort::element(
   if(!parts
         .emplace(
           std::move(path),
-          lowering.exprs.constant(
-            constant, lowering.types.type(type, p.location), p.location))
+          lowering.exprs.x_constant(
+            constant.integer(),
+            lowering.types.type(type, p.location),
+            p.location))
         .second)
     reject();
 }
@@ -768,6 +771,30 @@ loweringt::reset_collectort::whole_value(const Expression &e) const
            : e;
 }
 
+// The bits of a variable that nested element and part selects with constant
+// bounds name
+lowering_contextt::bit_boundst
+loweringt::reset_collectort::part(const Expression &e)
+{
+  const ValuePath path(e, eval);
+  if(!path.isFullyStatic() || has_effect(e, false, &design))
+    reject();
+  for(const auto &select : path)
+    if(
+      const auto *value =
+        select.kind == ExpressionKind::ElementSelect
+          ? &select.as<ElementSelectExpression>().value()
+        : select.kind == ExpressionKind::RangeSelect
+          ? &select.as<RangeSelectExpression>().value()
+          : nullptr)
+      if(!(value->type->isPackedArray() ||
+           (value->type->getCanonicalType().kind ==
+              SymbolKind::FixedSizeUnpackedArrayType &&
+            select.kind == ExpressionKind::ElementSelect)))
+        reject();
+  return path.lspBounds;
+}
+
 void loweringt::reset_collectort::assignment(const Statement &stmt)
 {
   const auto *e = stmt.as_if<ExpressionStatement>();
@@ -775,14 +802,15 @@ void loweringt::reset_collectort::assignment(const Statement &stmt)
   const Expression *target = a ? &a->left() : nullptr;
   if(target && !depth)
     target = &whole_value(*target);
-  const auto *select = a ? target->as_if<ElementSelectExpression>() : nullptr;
-  while(const auto *inner =
-          target ? target->as_if<ElementSelectExpression>() : nullptr)
-  {
-    target = &inner->value();
-    if(!depth)
+  const Expression *select = target;
+  while(target)
+    if(const auto *inner = target->as_if<ElementSelectExpression>())
+      target = &inner->value();
+    else if(const auto *range = target->as_if<RangeSelectExpression>();
+            range && !depth)
+      target = &range->value();
+    else
       break;
-  }
   const auto *lhs = target ? target->as_if<NamedValueExpression>() : nullptr;
   if(
     !lhs || !a->isNonBlocking() || a->timingControl ||
@@ -794,31 +822,36 @@ void loweringt::reset_collectort::assignment(const Statement &stmt)
   const auto constant = a->right().eval(eval);
   if(
     (!constant.isInteger() && !constant.isUnpacked()) ||
-    (!ctx.semantics.four_state && constant.hasUnknown()) ||
     !eval.getAllDiagnostics().empty())
     reject();
   if(depth)
     return element(*a, constant);
-  std::optional<int64_t> index;
-  if(select)
+  lowering_contextt::bit_boundst bounds;
+  if(select != lhs)
   {
-    const auto &type = lhs->type->getCanonicalType();
-    if(
-      !type.as_if<PackedArrayType>() &&
-      !type.as_if<FixedSizeUnpackedArrayType>())
+    if(lhs->symbol.getInitializer())
       reject();
-    const auto range = type.getFixedRange();
-    index = lowering.exprs.integer_constant(select->selector());
-    if(
-      !index || *index < range.lower() || *index > range.upper() ||
-      has_effect(select->selector(), false, &design) ||
-      lhs->symbol.getInitializer())
-      reject();
+    bounds = part(*select);
   }
-  auto &branches = targets[{&lhs->symbol, index}].branches;
-  if(branches.size() != arm)
+  auto &entry = targets[{&lhs->symbol, bounds}];
+  if(entry.branches.size() != arm)
     reject();
-  branches.emplace_back(reset.tests[arm]->conditions[0].expr, &a->right());
+  if(bounds)
+    entry.select = select;
+  entry.branches.emplace_back(
+    reset.tests[arm]->conditions[0].expr, &a->right());
+}
+
+// The index of a target that is one element of its variable
+static std::optional<int64_t> element_index(
+  const lowering_contextt::reset_targett &target,
+  const expr_lowerert &exprs)
+{
+  const auto *s =
+    target.select ? target.select->as_if<ElementSelectExpression>() : nullptr;
+  return s && s->value().kind == ExpressionKind::NamedValue
+           ? exprs.integer_constant(s->selector())
+           : std::nullopt;
 }
 
 // Collect the complete set before lowering any writer, including initial
@@ -895,35 +928,36 @@ void loweringt::declare_reset(
     }));
   for(auto &[key, target] : collector.targets)
   {
-    const auto &[symbol, index] = key;
+    const auto &[symbol, bounds] = key;
     auto &elements = ctx.reset_targets[symbol];
     auto &q = ctx.symbols.get_writeable_ref(ctx.identifiers.at(symbol));
     if(
       target.branches.size() != collector.arm ||
       design.declaration_attributes.contains(q.name) ||
-      (elements.empty() ? !q.is_lvalue
-                        : !index || elements.contains(std::nullopt) ||
-                            elements.contains(index)) ||
+      (elements.empty() && !q.is_lvalue) ||
       (stored.contains(symbol) && read.contains(symbol)))
       reject();
+    for(const auto &[other, _] : elements)
+      if(
+        !bounds || !other ||
+        (bounds->first <= other->second && other->first <= bounds->second))
+        reject();
     q.is_lvalue = false;
     auto name = "$async_reg$" + id2string(q.base_name);
     auto type = q.type;
-    if(index)
+    if(target.select)
     {
-      name += "$" + std::to_string(*index);
-      type = q.type.id() == ID_array
-               ? to_verilog_array_type(q.type).element_type()
-             : ctx.semantics.four_state
-               ? types.type(
-                   *symbol->getType().getArrayElementType(), symbol->location)
-               : typet{bool_typet{}};
+      const auto index = element_index(target, exprs);
+      name += "$" + (index ? std::to_string(*index)
+                           : std::to_string(bounds->first) + "_" +
+                               std::to_string(bounds->second));
+      type = exprs.expression(*target.select, true).type();
     }
     auto reg = current.named_symbol(ctx, name, type, p.location);
     reg.is_lvalue = true;
     target.owner = &p;
     target.backing = reg.name;
-    elements.emplace(index, std::move(target));
+    elements.emplace(bounds, std::move(target));
     ctx.add(std::move(reg));
   }
 }
@@ -1031,8 +1065,12 @@ void loweringt::declaration_item(const ValueSymbol &s)
     else
     {
       // All generated processes are indexed now.
+      std::map<int64_t, const lowering_contextt::reset_targett *> lanes;
+      for(const auto &[_, target] : elements)
+        if(const auto index = element_index(target, exprs))
+          lanes.emplace(*index, &target);
       const auto range = s.getType().getFixedRange();
-      if(elements.size() != range.width())
+      if(lanes.size() != range.width() || lanes.size() != elements.size())
       {
         // Continuous assignments drive the others, as in the first stage of
         // a pipeline.
@@ -1040,18 +1078,14 @@ void loweringt::declaration_item(const ValueSymbol &s)
           ctx.timing_gap(
             s.location, "async-reset always_ff body not canonical");
         ctx.recovery.widen(s.location, "async-reset elements of an array");
-        for(const auto &[index, target] : elements)
-        {
-          auto value = mux(target);
-          auto element = exprs.element_of(symbol, *index, value.type());
-          drive(std::move(element), std::move(value));
-        }
+        for(const auto &[_, target] : elements)
+          drive(exprs.expression(*target.select, true), mux(target));
       }
       else
       {
         exprt::operandst parts;
-        for(const auto &[index, target] : elements)
-          parts.push_back(mux(target));
+        for(const auto &[_, target] : lanes)
+          parts.push_back(mux(*target));
         drive(
           symbol.symbol_expr(),
           join_elements(std::move(parts), range, symbol.type));

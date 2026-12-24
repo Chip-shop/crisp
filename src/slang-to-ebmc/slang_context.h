@@ -265,16 +265,20 @@ struct lowering_contextt
   std::map<const Symbol *, irep_idt> identifiers{};
   symbol_tablet symbols{};
   std::map<irep_idt, symbol_exprt> udp_ones{};
-  // The register behind a variable with an asynchronous reset
+  // The register behind a variable with an asynchronous reset, or behind the
+  // part of it that a static select names
   struct reset_targett
   {
     const ProceduralBlockSymbol *owner;
+    const Expression *select = nullptr;
     std::vector<std::pair<const Expression *, const Expression *>> branches;
     std::optional<exprt> packed_reset;
     irep_idt backing;
   };
-  // A null index denotes one owner for the entire variable.
-  using reset_elementst = std::map<std::optional<int64_t>, reset_targett>;
+  // The first and last bit of the part; null denotes one owner for the entire
+  // variable.
+  using bit_boundst = std::optional<std::pair<uint64_t, uint64_t>>;
+  using reset_elementst = std::map<bit_boundst, reset_targett>;
   std::map<const Symbol *, reset_elementst> reset_targets{};
 
   [[noreturn]] void gap(

@@ -1,0 +1,19 @@
+CORE
+x-reset.sv
+--frontend slang --top main --bound 4
+^\[main\.store\] .*: PROVED up to bound 4$
+^\[main\.hold\] .*: PROVED up to bound 4$
+^\[main\.known\] .*: PROVED up to bound 4$
+^\[main\.known_after\] .*: PROVED up to bound 4$
+^\[main\.element\] .*: PROVED up to bound 4$
+^\[main\.wrong_zero\] .*: REFUTED$
+^\[main\.wrong_nonzero\] .*: REFUTED$
+^\[main\.wrong_after\] .*: REFUTED$
+^\[main\.wrong_value\] .*: REFUTED$
+^\[main\.wrong_bits\] .*: REFUTED$
+^\[main\.wrong_known\] .*: REFUTED$
+^\[main\.wrong_element\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

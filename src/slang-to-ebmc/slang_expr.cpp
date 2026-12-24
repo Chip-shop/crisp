@@ -5,6 +5,7 @@
 #include <util/mathematical_types.h>
 
 #include <slang/ast/EvalContext.h>
+#include <slang/ast/ValuePath.h>
 #include <slang/diagnostics/ExpressionsDiags.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
@@ -1376,7 +1377,7 @@ exprt expr_lowerert::x_constant(
   const typet &type,
   SourceLocation at) const
 {
-  if(!value.hasUnknown())
+  if(ctx.semantics.four_state || !value.hasUnknown())
     return constant(value, type, at);
   const auto width = value.getBitWidth();
   if(type.id() == ID_struct)
@@ -1895,6 +1896,9 @@ expr_lowerert::reset_register(const ValueExpressionBase &ref) const
     return {};
   const auto *writer = procedure.process;
   auto whole = it->second.find(std::nullopt);
+  // A continuous assignment to a part that no always_ff owns
+  if(whole == it->second.end() && !writer && !procedure.subroutine)
+    return {};
   if(
     whole == it->second.end() || !writer || procedure.subroutine ||
     (writer != whole->second.owner &&
@@ -2861,50 +2865,48 @@ void expr_lowerert::mark_dynamic_read(
     set_free_x_read(selected);
 }
 
-// One element of an array or vector variable
-exprt expr_lowerert::element_of(
-  const symbolt &symbol,
-  int64_t index,
-  const typet &type) const
+// The register behind a part of a variable with an asynchronous reset for
+// each part. The caller retries a select inside this one.
+std::optional<exprt> expr_lowerert::reset_part(const Expression &select) const
 {
-  return node(
-    ID_verilog_bit_select,
-    symbol.type.id() == ID_array
-      ? to_verilog_array_type(symbol.type).element_type()
-      : type,
-    {symbol.symbol_expr(), from_integer(index, integer_typet{})});
-}
-
-// The register behind one element of an array with element-wise resets.
-std::optional<exprt>
-expr_lowerert::reset_lane(const ElementSelectExpression &s) const
-{
-  if(!s.value().as_if<NamedValueExpression>())
+  // Slang rejects a continuous assignment to a part that a process drives.
+  if(!procedure.process && !procedure.subroutine)
     return {};
-  const auto it = ctx.reset_targets.find(s.value().getSymbolReference());
+  const auto inside = [](const Expression &e)
+  {
+    return e.kind == ExpressionKind::RangeSelect
+             ? &e.as<RangeSelectExpression>().value()
+             : &e.as<ElementSelectExpression>().value();
+  };
+  const auto is_select = [](const Expression &e)
+  {
+    return e.kind == ExpressionKind::ElementSelect ||
+           e.kind == ExpressionKind::RangeSelect;
+  };
+  const Expression *base = &select;
+  while(is_select(*base))
+    base = inside(*base);
+  const auto *ref = base->as_if<NamedValueExpression>();
+  const auto it =
+    ref ? ctx.reset_targets.find(&ref->symbol) : ctx.reset_targets.end();
   if(it == ctx.reset_targets.end() || it->second.contains(std::nullopt))
     return {};
-  const auto index = integer_constant(s.selector());
-  auto lane = it->second.find(index);
-  // A continuous assignment to an element that no always_ff owns
-  if(
-    lane == it->second.end() && index && !procedure.process &&
-    !procedure.subroutine && !ctx.semantics.multi_clock &&
-    !ctx.semantics.four_state)
+  if(procedure.process && !procedure.subroutine)
   {
-    const auto at = s.sourceRange.start();
-    check_index(s.value(), *index, at);
-    const auto &symbol = ctx.symbols.lookup_ref(
-      ctx.identifiers.at(s.value().getSymbolReference()));
-    return element_of(symbol, *index, types.type(*s.type, at));
+    EvalContext eval{*procedure.process};
+    const ValuePath path{select, eval};
+    const auto part = path.isFullyStatic() ? it->second.find(path.lspBounds)
+                                           : it->second.end();
+    if(
+      part != it->second.end() && part->second.owner == procedure.process &&
+      part->second.select->type->isMatching(*select.type) &&
+      !has_effect(select, false, &ctx.design))
+      return ctx.symbols.lookup_ref(part->second.backing).symbol_expr();
   }
-  if(
-    lane == it->second.end() || procedure.subroutine ||
-    has_effect(s.selector(), false, &ctx.design) ||
-    lane->second.owner != procedure.process)
-    ctx.timing_gap(
-      s.sourceRange.start(), "outside write to async-reset element");
-  return ctx.symbols.lookup_ref(lane->second.backing).symbol_expr();
+  if(is_select(*inside(select)))
+    return {};
+  ctx.timing_gap(
+    select.sourceRange.start(), "outside write to async-reset element");
 }
 
 // --four-state keeps packed arrays flat: select the bits of one element.
@@ -2970,8 +2972,8 @@ exprt expr_lowerert::element_select(
   const auto at = s.sourceRange.start();
   const bool four_state = ctx.semantics.four_state;
   if(as_lvalue)
-    if(auto lane = reset_lane(s))
-      return std::move(*lane);
+    if(auto part = reset_part(s))
+      return std::move(*part);
   auto src = select_source(s.value(), as_lvalue, "bit select", at);
   const auto &source_type = *s.value().type;
   const bool array = src.type().id() == ID_array;
@@ -3231,6 +3233,9 @@ exprt expr_lowerert::range_select(
                       : kind == RangeSelectionKind::IndexedUp
                         ? ID_verilog_indexed_part_select_plus
                         : ID_verilog_indexed_part_select_minus;
+  if(as_lvalue)
+    if(auto part = reset_part(s))
+      return std::move(*part);
   auto src = select_source(s.value(), as_lvalue, "part select", at);
   const auto right = part_select_bound(s.right());
   if(src.type().id() == ID_array)
