@@ -161,6 +161,9 @@ async_reset(const TimedStatement &, bool allow_negedge = false);
 std::pair<const ValueSymbol *, const Expression *>
 loop_initializer(const ForLoopStatement &);
 clock_auditt audit_clock_domains(Compilation &compilation);
+// A process that only displays messages. It has no effect in any cycle, so
+// its event, such as the other clock edge, constrains nothing.
+bool display_process(const ProceduralBlockSymbol &);
 
 // --------------------------------------------------------------------------
 // Temporal hazards and assertion bindings

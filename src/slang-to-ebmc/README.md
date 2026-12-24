@@ -42,6 +42,8 @@ real designs and `prim_assert.sv` use as follows:
 | Construct | Lowering |
 |---|---|
 | `else $error`, `else $fatal` and other reports in an assertion action | The assertion is checked; its message is dropped |
+| `$display`, `$fdisplay`, `$info`, `$sformat` into a local string | Dropped, if no argument has an effect |
+| `always @(posedge clk)` or `final` that only displays | Dropped, with a `slang [widening]` notice |
 | `$warning`, `$error`, `$fatal` in RTL; `final` with a check | Not checked: a `slang [omission]` warning, rejected by `slang-strict` |
 | `initial begin #1ps; assert (P); end` | `P` must hold in every state |
 

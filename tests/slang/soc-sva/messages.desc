@@ -1,0 +1,14 @@
+CORE
+messages.sv
+--frontend slang --top main --bound 4
+message-only process
+string variable
+free \$fopen
+final block
+^\[main\.past\] .*: PROVED up to bound 4$
+^\[main\.wrong_file\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+omission

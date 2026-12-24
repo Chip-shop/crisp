@@ -139,6 +139,12 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
 {
   ctx.check_attributes(var);
   const auto *init = var.getInitializer();
+  if(!loop && var.getType().isString() && (!init || !has_effect(*init, false)))
+  {
+    // Strings have no storage here. Any use but formatting is a gap.
+    ctx.recovery.widen(var.location, "string variable");
+    return verilog_statementt{ID_skip};
+  }
   // The RTL builder initializes automatic storage on every call (6.21).
   // This supplies the untouched bits of an automatic array when a
   // bounded loop constructs a result one field or lane at a time.
@@ -1056,7 +1062,8 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
         if(
           display_task(task) || task == "$info" || task == "$warning" ||
           task == "$error" ||
-          (task == "$fatal" && !ctx.design.diagnostics.enabled))
+          (task == "$fatal" && !ctx.design.diagnostics.enabled) ||
+          formats_string(*invocation))
           return diagnostic(*invocation);
       }
       return exprs.call(*invocation, true);
@@ -2061,44 +2068,6 @@ const Symbol *process_edge(const TimingControl &timing)
   return &ref->symbol;
 }
 
-// There is no simulation shutdown step in a cycle model. Only discard
-// messages whose arguments are plain reads, never updates or nested calls.
-static bool inert_final(const Statement &stmt, const expr_lowerert &exprs)
-{
-  if(stmt.kind == StatementKind::Empty)
-    return true;
-  if(const auto *block = stmt.as_if<BlockStatement>())
-    return block->blockKind == StatementBlockKind::Sequential &&
-           inert_final(block->body, exprs);
-  if(const auto *list = stmt.as_if<StatementList>())
-    return std::all_of(
-      list->list.begin(),
-      list->list.end(),
-      [&](const Statement *s) { return inert_final(*s, exprs); });
-  if(const auto *cond = stmt.as_if<ConditionalStatement>())
-    return !cond->ifFalse && cond->conditions.size() == 1 &&
-           !cond->conditions.front().pattern &&
-           !has_effect(*cond->conditions.front().expr, false) &&
-           exprs.integer_constant(*cond->conditions.front().expr) == 0;
-  const auto *expr = stmt.as_if<ExpressionStatement>();
-  const auto *call = expr ? expr->expr.as_if<CallExpression>() : nullptr;
-  if(!call || !call->isSystemCall())
-    return false;
-  const auto name = call->getSubroutineName();
-  if(!display_task(name) && name != "$info")
-    return false;
-  for(const auto *arg : call->arguments())
-  {
-    const auto &value = arg->unwrapImplicitConversions();
-    if(
-      value.kind != ExpressionKind::StringLiteral &&
-      value.kind != ExpressionKind::IntegerLiteral &&
-      !value.as_if<ValueExpressionBase>())
-      return false;
-  }
-  return true;
-}
-
 void statement_lowerert::latch_targets(
   const ProceduralBlockSymbol &p,
   const Statement &body,
@@ -2421,11 +2390,17 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
   }
   if(p.procedureKind == ProceduralBlockKind::Final)
   {
-    if(!inert_final(*body, exprs))
+    bool checks = false;
+    if(!final_block(*body, checks))
       ctx.gap(at, "nontrivial final block");
-    ctx.recovery.widen(at, "final block");
+    if(checks)
+      ctx.recovery.omissions.emplace(at, "end-of-simulation check omitted");
+    else
+      ctx.recovery.widen(at, "final block");
     return;
   }
+  if(display_process(p))
+    return ctx.recovery.widen(at, "message-only process");
   const bool ff = p.procedureKind == ProceduralBlockKind::AlwaysFF;
   const bool legacy = p.procedureKind == ProceduralBlockKind::Always;
   const bool initial = p.procedureKind == ProceduralBlockKind::Initial;

@@ -1,0 +1,10 @@
+CORE
+messages.sv
+-D CHECK --frontend slang --top main --bound 4
+slang \[omission\] end-of-simulation check omitted
+^\[main\.past\] .*: PROVED up to bound 4$
+^\[main\.wrong_file\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
