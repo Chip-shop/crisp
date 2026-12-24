@@ -1,0 +1,19 @@
+CORE
+slice-update.sv
+--frontend slang-strict --top main --bound 4
+^\[main\.slice\] .*: PROVED up to bound 4$
+^\[main\.dynamic\] .*: PROVED up to bound 4$
+^\[main\.others\] .*: PROVED up to bound 4$
+^\[main\.unpacked\] .*: PROVED up to bound 4$
+^\[main\.field\] .*: PROVED up to bound 4$
+^\[main\.clocked\] .*: PROVED up to bound 4$
+^\[main\.wrong_slice\] .*: REFUTED$
+^\[main\.wrong_carry\] .*: REFUTED$
+^\[main\.wrong_dynamic\] .*: REFUTED$
+^\[main\.wrong_unpacked\] .*: REFUTED$
+^\[main\.wrong_field\] .*: REFUTED$
+^\[main\.wrong_clocked\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

@@ -111,10 +111,18 @@ verilog_statementt statement_lowerert::assignment(const Expression &e)
   // LValueReference reads the old value of the loop variable.
   if(a->op)
   {
-    const auto *field = a->left().as_if<MemberAccessExpression>();
-    if(
-      !a->left().as_if<NamedValueExpression>() &&
-      !(field && field->value().as_if<NamedValueExpression>()))
+    // The target is read and written, so its selectors are evaluated twice.
+    const auto *root = &a->left();
+    for(;;)
+      if(const auto *field = root->as_if<MemberAccessExpression>())
+        root = &field->value();
+      else if(const auto *element = root->as_if<ElementSelectExpression>())
+        root = &element->value();
+      else if(const auto *range = root->as_if<RangeSelectExpression>())
+        root = &range->value();
+      else
+        break;
+    if(!root->as_if<NamedValueExpression>() || has_effect(a->left(), false))
       ctx.gap(at, "compound assignment target");
     current.compound_lhs = &a->left();
   }
