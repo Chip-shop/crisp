@@ -2332,7 +2332,8 @@ symbol_tablet loweringt::run(
   const cmdlinet &cmd,
   analysis::AnalysisManager &analysis,
   verilog_elaborationt &result,
-  slang_scopest *snapshot_scopes)
+  slang_scopest *snapshot_scopes,
+  const std::function<bool()> &native_retry)
 {
   design_indext builder;
   loweringt lowering{driver, compilation, handler, strict, builder};
@@ -2361,7 +2362,7 @@ symbol_tablet loweringt::run(
   if(!cmd.isset("ignore-initial") && !cmd.isset("cutpoint"))
     lowering.sva.history_drivers = &analysis;
   auto modules = lowering.build_index(builder, top, files);
-  return lowering.lower_modules(modules);
+  return lowering.lower_modules(modules, native_retry);
 }
 
 std::vector<loweringt::modulet> loweringt::build_index(
@@ -2389,7 +2390,9 @@ std::vector<loweringt::modulet> loweringt::build_index(
   return modules;
 }
 
-symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
+symbol_tablet loweringt::lower_modules(
+  std::vector<modulet> &modules,
+  const std::function<bool()> &native_retry)
 {
   for(auto &[instance, type] : modules)
     lower_module(*instance, std::move(type));
@@ -2422,14 +2425,16 @@ symbol_tablet loweringt::lower_modules(std::vector<modulet> &modules)
   }
   // No lost native verdict: with an unsupported property, a design that a
   // widening used to send to native still takes the whole-design fallback.
-  // Native cannot check a property with a timing gap: keep it unsupported.
+  // Native cannot check a property with a timing gap, or a design that it
+  // cannot read: keep the property unsupported.
   if(
     recovery.first_widening && !recovery.property_gaps.empty() &&
     (recovery.inject ||
-     std::none_of(
-       recovery.property_gaps.begin(),
-       recovery.property_gaps.end(),
-       [](const lowering_gapt &g) { return g.kind == gap_kindt::timing; })))
+     (std::none_of(
+        recovery.property_gaps.begin(),
+        recovery.property_gaps.end(),
+        [](const lowering_gapt &g) { return g.kind == gap_kindt::timing; }) &&
+      native_retry())))
     ctx.gap(
       recovery.first_widening->first,
       recovery.first_widening->second + " with an unsupported " +

@@ -1,5 +1,5 @@
-// A compilation-unit typedef and an unsupported parallel antecedent
-// trigger a retry. The retry screen must still refuse followed-by.
+// A compilation-unit typedef with an unsupported parallel antecedent. Native
+// decides followed-by differently, so it must not get the whole design.
 typedef logic [1:0] pair_t;
 module main(input bit clk, a);
   pair_t r = 0;
