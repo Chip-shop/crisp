@@ -1054,9 +1054,9 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
       {
         const auto task = invocation->getSubroutineName();
         if(
-          display_task(task) ||
-          (ctx.design.diagnostics.enabled &&
-           (task == "$warning" || task == "$error" || task == "$info")))
+          display_task(task) || task == "$info" || task == "$warning" ||
+          task == "$error" ||
+          (task == "$fatal" && !ctx.design.diagnostics.enabled))
           return diagnostic(*invocation);
       }
       return exprs.call(*invocation, true);

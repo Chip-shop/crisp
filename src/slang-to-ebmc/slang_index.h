@@ -38,6 +38,8 @@ struct design_indext
   const clock_passt *event_clocks = nullptr;
   diagnostic_taskst diagnostics;
   bool check_qualifiers = false;
+  // Report a reachable $warning, $error or $fatal as an omitted check.
+  bool omit_reports = false;
   const Symbol *canonical(const Symbol *) const;
   bool same_clock(const Symbol *, const Symbol *) const;
   struct clock_domaint

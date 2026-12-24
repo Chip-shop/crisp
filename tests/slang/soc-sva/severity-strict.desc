@@ -1,0 +1,10 @@
+CORE
+severity.sv
+--frontend slang-strict --top main --bound 4
+^\[main\.data\] .*: PROVED up to bound 4$
+^\[main\.bit0\] .*: PROVED up to bound 4$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

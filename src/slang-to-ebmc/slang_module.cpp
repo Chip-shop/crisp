@@ -2345,6 +2345,7 @@ symbol_tablet loweringt::run(
   else if(cmd.isset("clock-aliases") || cmd.isset("clock-gate-contract"))
     builder.clocks = &clocks.emplace(lowering.ctx, analysis, top, cmd, result);
   builder.diagnostics = diagnostic_taskst::parse(cmd);
+  builder.omit_reports = !strict && !builder.diagnostics.enabled;
   // Exact modes cannot omit qualifier checks, even with a default
   // arm: uniqueness still requires checking for overlapping matches.
   builder.check_qualifiers = cmd.isset("slang-check-qualifiers") ||

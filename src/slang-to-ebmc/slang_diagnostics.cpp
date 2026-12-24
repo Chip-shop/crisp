@@ -61,6 +61,11 @@ bool display_task(std::string_view name)
   return name == "$display" || name == "$write" || name == "$strobe";
 }
 
+bool severity_task(std::string_view name)
+{
+  return name == "$warning" || name == "$error" || name == "$fatal";
+}
+
 static void check_diagnostic_argument(
   const lowering_contextt &ctx,
   const Expression &expr,
@@ -123,6 +128,20 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
 {
   const auto task = call.getSubroutineName();
   const auto &policy = ctx.design.diagnostics;
+  if(!policy.enabled && severity_task(task))
+  {
+    // A constant condition excludes the report.
+    if(!ctx.design.omit_reports && !procedure.unevaluated_branch)
+      ctx.gap(call.sourceRange.start(), "procedural " + std::string(task));
+    for(const auto *arg : call.arguments())
+      check_diagnostic_argument(ctx, *arg, false);
+    // Ignoring the end of the simulation by $fatal only adds behavior.
+    if(!procedure.unevaluated_branch)
+      ctx.recovery.omissions.emplace(
+        call.sourceRange.start(),
+        "procedural " + std::string(task) + " not checked");
+    return verilog_statementt{ID_skip};
+  }
   const bool selected =
     task == "$error" ? policy.error : task == "$warning" && policy.warning;
   if(!selected && task == "$error")
