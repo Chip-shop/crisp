@@ -2765,6 +2765,20 @@ void expr_lowerert::mark_dynamic_read(
     set_free_x_read(selected);
 }
 
+// One element of an array or vector variable
+exprt expr_lowerert::element_of(
+  const symbolt &symbol,
+  int64_t index,
+  const typet &type) const
+{
+  return node(
+    ID_verilog_bit_select,
+    symbol.type.id() == ID_array
+      ? to_verilog_array_type(symbol.type).element_type()
+      : type,
+    {symbol.symbol_expr(), from_integer(index, integer_typet{})});
+}
+
 // The register behind one element of an array with element-wise resets.
 std::optional<exprt>
 expr_lowerert::reset_lane(const ElementSelectExpression &s) const
@@ -2774,7 +2788,20 @@ expr_lowerert::reset_lane(const ElementSelectExpression &s) const
   const auto it = ctx.reset_targets.find(s.value().getSymbolReference());
   if(it == ctx.reset_targets.end() || it->second.contains(std::nullopt))
     return {};
-  auto lane = it->second.find(integer_constant(s.selector()));
+  const auto index = integer_constant(s.selector());
+  auto lane = it->second.find(index);
+  // A continuous assignment to an element that no always_ff owns
+  if(
+    lane == it->second.end() && index && !procedure.process &&
+    !procedure.subroutine && !ctx.semantics.multi_clock &&
+    !ctx.semantics.four_state)
+  {
+    const auto at = s.sourceRange.start();
+    check_index(s.value(), *index, at);
+    const auto &symbol = ctx.symbols.lookup_ref(
+      ctx.identifiers.at(s.value().getSymbolReference()));
+    return element_of(symbol, *index, types.type(*s.type, at));
+  }
   if(
     lane == it->second.end() || procedure.subroutine ||
     has_effect(s.selector(), false, &ctx.design) ||

@@ -535,9 +535,12 @@ struct loweringt::reset_collectort
     lowering_contextt::reset_targett>
     targets{};
 
-  // The elements that a loop has stored so far
-  bool in_loop = false;
-  std::map<const ValueSymbol *, std::map<int32_t, exprt>> lanes{};
+  // The elements that a loop nest has stored so far, by their indices from
+  // the outermost dimension
+  using partst = std::map<std::vector<int32_t>, exprt>;
+  std::size_t depth = 0;
+  std::size_t steps = 0;
+  std::map<const ValueSymbol *, partst> lanes{};
 
   [[noreturn]] void reject() const
   {
@@ -546,11 +549,14 @@ struct loweringt::reset_collectort
   bool constant_test(const Expression &);
   void statement(const Statement &);
   void loop(const ForLoopStatement &);
-  void element(
-    const AssignmentExpression &,
-    const NamedValueExpression &lhs,
-    const ElementSelectExpression *,
-    const ConstantValue &);
+  void element(const AssignmentExpression &, const ConstantValue &);
+  exprt image(
+    const Type &,
+    const typet &,
+    std::size_t levels,
+    partst::iterator &next,
+    partst::iterator end) const;
+  const Expression &whole_value(const Expression &) const;
   void assignment(const Statement &);
 };
 
@@ -586,8 +592,7 @@ void loweringt::reset_collectort::statement(const Statement &stmt)
       statement(*item);
     return;
   }
-  if(const auto *branch = stmt.as_if<ConditionalStatement>();
-     branch && ctx.semantics.four_state)
+  if(const auto *branch = stmt.as_if<ConditionalStatement>())
   {
     if(
       branch->conditions.size() != 1 || branch->conditions.front().pattern ||
@@ -611,7 +616,7 @@ void loweringt::reset_collectort::loop(const ForLoopStatement &loop)
 {
   const auto [var, init] = loop_initializer(loop);
   if(
-    in_loop || arm || reset.tests.size() != 1 || !init || !loop.stopExpr ||
+    arm || reset.tests.size() != 1 || !init || !loop.stopExpr ||
     loop.steps.size() != 1 || has_effect(*loop.stopExpr, false) ||
     has_effect(*init, false) ||
     (loop.loopVars.empty() && read_elsewhere(*var, p)))
@@ -625,84 +630,152 @@ void loweringt::reset_collectort::loop(const ForLoopStatement &loop)
                                                     : nullptr;
   if(!stepped || stepped->getSymbolReference() != var)
     reject();
-  eval.pushEmptyFrame();
+  if(!depth++)
+  {
+    eval.pushEmptyFrame();
+    steps = 0;
+  }
   auto start = init->eval(eval);
   if(!start.isInteger() || start.hasUnknown())
     reject();
   eval.createLocal(var, std::move(start));
-  in_loop = true;
-  for(unsigned i = 0;; ++i)
+  while(constant_test(*loop.stopExpr))
   {
-    if(!constant_test(*loop.stopExpr))
-      break;
-    if(i == 4096)
+    if(++steps > 65536)
       reject();
     statement(loop.body);
     if(!step->eval(eval))
       reject();
   }
+  if(--depth)
+    return;
   eval.popFrame();
-  in_loop = false;
   for(auto &[symbol, parts] : lanes)
   {
-    const auto range = symbol->getType().getFixedRange();
     auto &target = targets[{symbol, std::nullopt}];
-    if(parts.size() != range.width() || !target.branches.empty())
+    if(!target.branches.empty())
       reject();
-    exprt::operandst values;
-    for(auto &[index, value] : parts)
-      values.push_back(std::move(value));
     target.branches.emplace_back(reset.tests[arm]->conditions[0].expr, nullptr);
-    target.packed_reset = join_elements(
-      std::move(values),
-      range,
-      ctx.symbols.lookup_ref(ctx.identifiers.at(symbol)).type);
+    auto next = parts.begin();
+    target.packed_reset = image(
+      symbol->getType(),
+      ctx.symbols.lookup_ref(ctx.identifiers.at(symbol)).type,
+      next->first.size(),
+      next,
+      parts.end());
+    if(next != parts.end())
+      reject();
   }
   lanes.clear();
 }
 
-// A store of one element in a loop
+// Join the elements of an array, which the loops must have stored completely.
+exprt loweringt::reset_collectort::image(
+  const Type &type,
+  const typet &target,
+  std::size_t levels,
+  partst::iterator &next,
+  partst::iterator end) const
+{
+  const auto range = type.getFixedRange();
+  const auto &element = *type.getArrayElementType();
+  exprt::operandst values;
+  for(bitwidth_t i = 0; i < range.width(); ++i)
+  {
+    if(levels > 1)
+    {
+      values.push_back(image(
+        element,
+        lowering.types.type(element, p.location),
+        levels - 1,
+        next,
+        end));
+      continue;
+    }
+    if(next == end)
+      reject();
+    values.push_back(std::move(next++->second));
+  }
+  return join_elements(std::move(values), range, target);
+}
+
+// A store of one element in a loop. The selects of one variable must have
+// the same depth, and their indices must be distinct.
 void loweringt::reset_collectort::element(
   const AssignmentExpression &a,
-  const NamedValueExpression &lhs,
-  const ElementSelectExpression *select,
   const ConstantValue &constant)
 {
+  std::vector<int32_t> path;
+  const Expression *base = &a.left();
+  for(; const auto *select = base->as_if<ElementSelectExpression>();
+      base = &select->value())
+  {
+    const auto &array = *select->value().type;
+    if(
+      !(array.isPackedArray() ||
+        (array.isUnpackedArray() && array.hasFixedRange())) ||
+      has_effect(select->selector(), false))
+      reject();
+    const auto value = select->selector().eval(eval);
+    const auto index = value.isInteger() && !value.hasUnknown()
+                         ? value.integer().as<int32_t>()
+                         : std::nullopt;
+    if(
+      !index || !array.getFixedRange().containsPoint(*index) ||
+      !eval.getAllDiagnostics().empty())
+      reject();
+    path.insert(path.begin(), *index);
+  }
+  const auto &type = *a.left().type;
   if(
-    !select ||
-    !(lhs.type->isPackedArray() ||
-      (lhs.type->isUnpackedArray() && lhs.type->hasFixedRange())) ||
-    (ctx.semantics.four_state && !select->type->isFourState()) ||
-    !constant.isInteger() || has_effect(a.right(), false) ||
-    has_effect(select->selector(), false))
+    path.empty() || !constant.isInteger() || has_effect(a.right(), false) ||
+    (ctx.semantics.four_state && !type.isFourState()))
     reject();
-  const auto range = lhs.type->getFixedRange();
-  auto value = select->selector().eval(eval);
-  auto index = value.isInteger() && !value.hasUnknown()
-                 ? value.integer().as<int32_t>()
-                 : std::nullopt;
+  auto &parts = lanes[&base->as<NamedValueExpression>().symbol];
+  if(!parts.empty() && parts.begin()->first.size() != path.size())
+    reject();
+  if(!parts
+        .emplace(
+          std::move(path),
+          lowering.exprs.constant(
+            constant, lowering.types.type(type, p.location), p.location))
+        .second)
+    reject();
+}
+
+// A part select that covers its operand, such as q[7:0] of logic [7:0] q
+const Expression &
+loweringt::reset_collectort::whole_value(const Expression &e) const
+{
+  const auto *select = e.as_if<RangeSelectExpression>();
   if(
-    !index || !range.containsPoint(*index) ||
-    !eval.getAllDiagnostics().empty() ||
-    !lanes[&lhs.symbol]
-       .emplace(
-         *index,
-         lowering.types.literal(
-           constant.integer(),
-           lowering.types.type(*select->type, p.location),
-           p.location))
-       .second)
-    reject();
+    !select || select->getSelectionKind() != RangeSelectionKind::Simple ||
+    !select->value().type->isIntegral())
+    return e;
+  const auto range = select->value().type->getFixedRange();
+  const auto &exprs = lowering.exprs;
+  return exprs.integer_constant(select->left()) == range.left &&
+             exprs.integer_constant(select->right()) == range.right
+           ? select->value()
+           : e;
 }
 
 void loweringt::reset_collectort::assignment(const Statement &stmt)
 {
   const auto *e = stmt.as_if<ExpressionStatement>();
   const auto *a = e ? e->expr.as_if<AssignmentExpression>() : nullptr;
-  const auto *select = a ? a->left().as_if<ElementSelectExpression>() : nullptr;
-  const auto *lhs =
-    a ? (select ? select->value() : a->left()).as_if<NamedValueExpression>()
-      : nullptr;
+  const Expression *target = a ? &a->left() : nullptr;
+  if(target && !depth)
+    target = &whole_value(*target);
+  const auto *select = a ? target->as_if<ElementSelectExpression>() : nullptr;
+  while(const auto *inner =
+          target ? target->as_if<ElementSelectExpression>() : nullptr)
+  {
+    target = &inner->value();
+    if(!depth)
+      break;
+  }
+  const auto *lhs = target ? target->as_if<NamedValueExpression>() : nullptr;
   if(
     !lhs || !a->isNonBlocking() || a->timingControl ||
     lhs->symbol.kind != SymbolKind::Variable ||
@@ -716,8 +789,8 @@ void loweringt::reset_collectort::assignment(const Statement &stmt)
     (!ctx.semantics.four_state && constant.hasUnknown()) ||
     !eval.getAllDiagnostics().empty())
     reject();
-  if(in_loop)
-    return element(*a, *lhs, select, constant);
+  if(depth)
+    return element(*a, constant);
   std::optional<int64_t> index;
   if(select)
   {
@@ -916,27 +989,46 @@ void loweringt::declaration_item(const ValueSymbol &s)
           std::move(value)};
       return value;
     };
-    exprt visible;
+    const auto drive = [&](exprt target, exprt value)
+    {
+      verilog_module_itemt item{ID_continuous_assign};
+      item.add_source_location() = symbol.location;
+      item.operands().push_back(
+        equal_exprt{std::move(target), std::move(value)});
+      current.items.module_items().push_back(std::move(item));
+    };
     if(elements.contains(std::nullopt))
-      visible = mux(elements.at(std::nullopt));
+      drive(symbol.symbol_expr(), mux(elements.at(std::nullopt)));
     else
     {
-      // All generated processes are indexed now. Never manufacture values
-      // for unowned lanes.
+      // All generated processes are indexed now.
       const auto range = s.getType().getFixedRange();
       if(elements.size() != range.width())
-        ctx.timing_gap(s.location, "async-reset always_ff body not canonical");
-      exprt::operandst parts;
-      for(const auto &[index, target] : elements)
-        parts.push_back(mux(target));
-      visible = join_elements(std::move(parts), range, symbol.type);
+      {
+        // Continuous assignments drive the others, as in the first stage of
+        // a pipeline.
+        if(ctx.semantics.multi_clock || ctx.semantics.four_state)
+          ctx.timing_gap(
+            s.location, "async-reset always_ff body not canonical");
+        ctx.recovery.widen(s.location, "async-reset elements of an array");
+        for(const auto &[index, target] : elements)
+        {
+          auto value = mux(target);
+          auto element = exprs.element_of(symbol, *index, value.type());
+          drive(std::move(element), std::move(value));
+        }
+      }
+      else
+      {
+        exprt::operandst parts;
+        for(const auto &[index, target] : elements)
+          parts.push_back(mux(target));
+        drive(
+          symbol.symbol_expr(),
+          join_elements(std::move(parts), range, symbol.type));
+      }
     }
     initializer = nullptr;
-    verilog_module_itemt item{ID_continuous_assign};
-    item.add_source_location() = symbol.location;
-    item.operands().push_back(
-      equal_exprt{symbol.symbol_expr(), std::move(visible)});
-    current.items.module_items().push_back(std::move(item));
   }
   const auto *net = s.as_if<NetSymbol>();
   if(!s.getSyntax() || (net && net->isImplicit && !ctx.semantics.four_state))
