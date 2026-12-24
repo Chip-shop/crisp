@@ -2133,8 +2133,10 @@ TEST_CASE(
     which == "operation-retry" || which == "operation-init-retry";
   const bool fill = which.rfind("fill-", 0) == 0;
   const bool earlier = which == "earlier";
-  const bool retry = op_retry || which == "retry" || which == "fill-retry" ||
-                     which == "fill-write-retry";
+  // A widened latch would ask for a native retry. Native must not decide
+  // these locals, so the property is unsupported and the others remain.
+  const bool latch =
+    which == "retry" || which == "fill-retry" || which == "fill-write-retry";
   const std::string reason =
     which == "operation"   ? "widened assertion local operation"
     : fill                 ? "widened assertion local fill"
@@ -2147,7 +2149,7 @@ TEST_CASE(
   if(op_retry)
     src << "checker unused_chk; endchecker\n";
   src << "module main(input bit clk, a, x);\n";
-  if(retry && !op_retry)
+  if(latch)
     src << "logic q; always_latch if(a) q <= x;\n";
   src << "property test; ";
   if(which == "late-type")
@@ -2182,7 +2184,7 @@ TEST_CASE(
     cmdlinet cmdline;
     REQUIRE_FALSE(cmdline.parse(4, argv, "(frontend):"));
     const bool strict = cmdline.get_value("frontend") == "slang-strict";
-    if(retry && strict)
+    if((op_retry || latch) && strict)
       continue;
     CAPTURE(which, mode);
     null_message_handlert messages;
@@ -2190,7 +2192,7 @@ TEST_CASE(
     {
       const auto model = slang_elaborate(cmdline, messages);
       REQUIRE(model.has_value());
-      REQUIRE((earlier || (!strict && !retry)));
+      REQUIRE((earlier || (!strict && !op_retry)));
       const auto &symbols = model->symbol_table;
       if(!fill && which != "operation")
         for(auto name : {"test", "test.x", "test.y"})
@@ -2208,14 +2210,12 @@ TEST_CASE(
     catch(const ebmc_errort &error)
     {
       CAPTURE(error.what());
-      REQUIRE((!earlier && (strict || retry)));
+      REQUIRE((!earlier && (strict || op_retry)));
       CHECK(error.exit_code() == 2);
       CHECK(
         error.what().find(
-          op_retry ? "widened assertion local operation on retry"
-          : retry  ? (fill ? "assertion local fill on retry"
-                           : "shadowed assertion initializer on retry")
-                   : reason) != std::string::npos);
+          op_retry ? "widened assertion local operation on retry" : reason) !=
+        std::string::npos);
     }
   }
 }

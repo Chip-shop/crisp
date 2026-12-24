@@ -3,6 +3,8 @@
 
 #include "slang_sva.h"
 
+#include <functional>
+
 namespace slang_to_ebmc
 {
 bool display_task(std::string_view);
@@ -176,7 +178,8 @@ class loweringt
     design_indext &,
     const InstanceSymbol &top,
     const std::vector<std::string> &files);
-  symbol_tablet lower_modules(std::vector<modulet> &modules);
+  symbol_tablet
+  lower_modules(std::vector<modulet> &, const std::function<bool()> &);
   void snapshot(const InstanceSymbol &);
 
 public:
@@ -199,7 +202,8 @@ public:
     const cmdlinet &,
     analysis::AnalysisManager &,
     verilog_elaborationt &,
-    slang_scopest * = nullptr);
+    slang_scopest *,
+    const std::function<bool()> &native_retry);
   std::vector<verilog_assert_assume_cover_module_itemt> inject(
     const InstanceSymbol &,
     design_indext &,

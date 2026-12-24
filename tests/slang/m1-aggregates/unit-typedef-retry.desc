@@ -1,6 +1,9 @@
 CORE
 unit-typedef-retry.sv
 --frontend slang --bound 3
-slang frontend: followed-by on retry
-^EXIT=2$
+^\[main\.ok\] .*: PROVED up to bound 3$
+^\[main\.fb\] .*: UNSUPPORTED: followed-by$
+^EXIT=10$
 ^SIGNAL=0$
+--
+using --frontend ebmc

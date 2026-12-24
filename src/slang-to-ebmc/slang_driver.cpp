@@ -10,6 +10,8 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxRewriter.h>
 #include <slang/syntax/SyntaxTree.h>
+#include <verilog/top_level_modules.h>
+#include <verilog/verilog_ebmc_language.h>
 
 #include "slang_clock.h"
 #include "slang_frontend.h"
@@ -33,6 +35,35 @@ source_locationt location(const SourceManager &sources, SourceLocation loc)
   }
   return result;
 }
+
+namespace
+{
+// Tries the native front end on the design, without its messages
+struct native_probet final : verilog_ebmc_languaget
+{
+  using verilog_ebmc_languaget::verilog_ebmc_languaget;
+
+  bool accepts()
+  {
+    try
+    {
+      auto trees = parse();
+      if(cmdline.isset('y') || cmdline.isset("libdir"))
+        resolve_library_modules(trees);
+      auto symbols = elaborate_compilation_units(trees);
+      const auto libraries =
+        cmdline.get_values('l').size() + cmdline.get_values("libfile").size();
+      elaborate_module_hierarchy(
+        trees, ::top_level_modules(trees, cmdline, libraries), symbols);
+      return true;
+    }
+    catch(...)
+    {
+      return false;
+    }
+  }
+};
+} // namespace
 
 [[noreturn]] void lowering_contextt::gap(
   SourceLocation at,
@@ -712,6 +743,23 @@ static std::optional<verilog_elaborationt> elaborate(
     result.top_standard = result.transition_standard =
       is_sv ? verilog_standardt::SV2023 : verilog_standardt::V2005_SMV;
 
+    // Whether native EBMC may and can check this design as a whole
+    const auto native_retry = [&]
+    {
+      null_message_handlert quiet;
+      messaget ignored{quiet};
+      try
+      {
+        check_assertion_bindings(
+          *compilation, driver.sourceManager, assertion_checkt::retry, ignored);
+        check_edges();
+      }
+      catch(const ebmc_errort &)
+      {
+        return false;
+      }
+      return native_probet{cmdline, quiet}.accepts();
+    };
     slang_scopest scopes;
     result.symbol_table = loweringt::run(
       driver,
@@ -724,7 +772,8 @@ static std::optional<verilog_elaborationt> elaborate(
       cmdline,
       analysis,
       result,
-      session && !multi_clock ? &scopes : nullptr);
+      session && !multi_clock ? &scopes : nullptr,
+      native_retry);
     // A module-local cycle check can miss different origins in siblings.
     check_edges();
     if(result.clock_gate)
