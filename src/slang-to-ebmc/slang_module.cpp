@@ -5,6 +5,7 @@
 #include <ebmc/ebmc_error.h>
 #include <slang/analysis/DataFlowAnalysis.h>
 #include <slang/ast/EvalContext.h>
+#include <slang/ast/ValuePath.h>
 #include <slang/ast/symbols/AttributeSymbol.h>
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
@@ -872,6 +873,26 @@ void loweringt::declare_reset(
     collector.statement(test->ifTrue);
     ++collector.arm;
   }
+  // A read after a blocking store would see the observable value, not the
+  // stored one.
+  std::set<const Expression *> targets;
+  std::set<const Symbol *> stored, read;
+  timed->stmt.visit(makeVisitor(
+    [&](auto &v, const AssignmentExpression &a)
+    {
+      const ValuePath target(a.left(), collector.eval);
+      targets.insert(target.rootExpr);
+      if(!a.isNonBlocking())
+        stored.insert(target.rootSymbol());
+      if(a.op)
+        read.insert(target.rootSymbol());
+      v.visitDefault(a);
+    },
+    [&](auto &, const NamedValueExpression &e)
+    {
+      if(!targets.contains(&e))
+        read.insert(&e.symbol);
+    }));
   for(auto &[key, target] : collector.targets)
   {
     const auto &[symbol, index] = key;
@@ -882,7 +903,8 @@ void loweringt::declare_reset(
       design.declaration_attributes.contains(q.name) ||
       (elements.empty() ? !q.is_lvalue
                         : !index || elements.contains(std::nullopt) ||
-                            elements.contains(index)))
+                            elements.contains(index)) ||
+      (stored.contains(symbol) && read.contains(symbol)))
       reject();
     q.is_lvalue = false;
     auto name = "$async_reg$" + id2string(q.base_name);

@@ -1,0 +1,8 @@
+CORE
+blocking-reset.sv
+--frontend slang --top main --bound 4
+async-reset always_ff body not canonical not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
