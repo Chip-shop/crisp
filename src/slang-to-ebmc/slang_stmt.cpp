@@ -1106,10 +1106,35 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
     ctx.recovery.widen(at, "zero-delay initial assignment");
     return statement(timed->stmt, interface_scope);
   }
+  else if(const auto *timed = s.as_if<TimedStatement>();
+          timed && procedure.delayed_checks)
+    return statement(timed->stmt, interface_scope);
   else
     ctx.gap(at, "statement " + std::string(toString(s.kind)));
   result.add_source_location() = location(ctx.sources, at);
   return result;
+}
+
+// An initial block that waits for a time delay and then only asserts, as in
+// `initial begin #1ps; assert(P); end`.
+static bool delayed_checks(const Statement &s, bool delayed = false)
+{
+  if(const auto *block = s.as_if<BlockStatement>())
+    return block->blockKind == StatementBlockKind::Sequential &&
+           delayed_checks(block->body, delayed);
+  if(const auto *list = s.as_if<StatementList>())
+    return !list->list.empty() && delayed_checks(*list->list[0], delayed) &&
+           std::all_of(
+             list->list.begin() + 1,
+             list->list.end(),
+             [](const Statement *item) { return delayed_checks(*item, true); });
+  if(const auto *timed = s.as_if<TimedStatement>())
+    return timed->timing.kind == TimingControlKind::Delay &&
+           delayed_checks(timed->stmt, true);
+  const auto *check = s.as_if<ImmediateAssertionStatement>();
+  return delayed && (s.kind == StatementKind::Empty ||
+                     (check && check->assertionKind == AssertionKind::Assert &&
+                      !check->isDeferred));
 }
 
 namespace
@@ -2419,11 +2444,20 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
       ctx.gap(at, "timed initial with --four-state");
     return timed_initial(p, *it->second);
   }
+  // Time has no relation to the clock here, so the state that the block
+  // checks is unknown. Requiring every state is at least as strong.
+  if(initial && delayed_checks(*body))
+  {
+    ctx.recovery.widen(at, "delayed initial assertion checked in every state");
+    procedure.delayed_checks = true;
+  }
+  const ScopeGuard clear_delay([&] { procedure.delayed_checks = false; });
   verilog_module_itemt item{
-    initial  ? ID_initial
-    : ff     ? ID_verilog_always_ff
-    : legacy ? ID_verilog_always
-             : ID_verilog_always_comb};
+    procedure.delayed_checks ? ID_verilog_always_comb
+    : initial                ? ID_initial
+    : ff                     ? ID_verilog_always_ff
+    : legacy                 ? ID_verilog_always
+                             : ID_verilog_always_comb};
   if(ff || legacy)
   {
     const auto *timed = body->as_if<TimedStatement>();

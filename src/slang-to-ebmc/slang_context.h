@@ -352,6 +352,8 @@ struct procedure_statet
   unsigned loop_depth = 0;
   struct gated_writest *gated_writes = nullptr;
   bool unevaluated_branch = false;
+  // The checks of an initial block after a time delay hold in every state.
+  bool delayed_checks = false;
 
   assertion_sitet assertion_site(bool unguarded = false) const
   {

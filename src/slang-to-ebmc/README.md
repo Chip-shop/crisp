@@ -43,6 +43,7 @@ real designs and `prim_assert.sv` use as follows:
 |---|---|
 | `else $error`, `else $fatal` and other reports in an assertion action | The assertion is checked; its message is dropped |
 | `$warning`, `$error`, `$fatal` in RTL; `final` with a check | Not checked: a `slang [omission]` warning, rejected by `slang-strict` |
+| `initial begin #1ps; assert (P); end` | `P` must hold in every state |
 
 ## Asynchronous resets
 
