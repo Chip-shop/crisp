@@ -1446,6 +1446,10 @@ else
     [[ $("$vmc_check" compose unhashed/manifest.json) == 'VERIFIED SAFE' ]]
     tampered "$unhashed : > first/kstep.lrat" compose tampered/manifest.json
     tampered "$unhashed truncate -s -4 first/sim.lrat" compose tampered/manifest.json
+    # The obligations are about the cone of the proof. A wrong map of it is no proof about the design.
+    grep -Fq '"coi": {"circuit": "red.aig", "map": "coi.map"}' "$cert/manifest.json"
+    tampered "$unhashed sed -i 's/^\(inputs\) \([0-9]*\) \([0-9]*\)/\1 \3 \2/' coi.map" compose tampered/manifest.json
+    has 'cone of influence check failed'
     tampered "$unhashed cp second/circuit.aig first/circuit.aig" compose tampered/manifest.json
     tampered "$unhashed sed -i 's/\"hop\": 2/\"hop\": 0/' manifest.json" compose tampered/manifest.json
     tampered "$unhashed sed -i '0,/\"inputs\": \[\([0-9]*\), \([0-9]*\),/s//\"inputs\": [\2, \1,/' manifest.json" compose tampered/manifest.json
@@ -1475,7 +1479,7 @@ else
     has '  certify.p_sum  proved (composed)  '
     has '  certificate  certify.p_sum  REJECTED  crisp-out/certify-compose/cert/certify.p_sum: '
     # Crisp itself proves that the modules are parts of the design.
-    has '(first/base0, first/kstep, second/base0, second/kstep, sum/base0, sum/kstep)'
+    has '(cone: first/base0, cone: first/kstep, cone: second/base0, cone: second/kstep, cone: sum/base0, cone: sum/kstep)'
 fi
 
 # Spec 50: BTOR2 and AIGER models run directly, with EBMC's property names and

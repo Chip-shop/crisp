@@ -1119,6 +1119,8 @@ private:
         else args.insert(args.end(), {(cert / "top.aag").string(), (cert / "witness").string()});
         const auto log = dir / "vmc-check.log";
         const auto checked = run_tool(local, args, deadline, [&] {
+            // One obligation per thread, each with formulas about the whole circuit.
+            ::setenv("LEAN_NUM_THREADS", std::to_string(local.thread.value).c_str(), 0);
             if (!std::freopen(log.c_str(), "w", stdout) || ::dup2(STDOUT_FILENO, STDERR_FILENO) < 0)
                 throw os_error("redirect vmc-check");
         });
