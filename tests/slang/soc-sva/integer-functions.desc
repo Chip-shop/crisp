@@ -1,0 +1,19 @@
+CORE
+integer-functions.sv
+--frontend slang-strict --top main --bound 2
+^\[main\.wrap\] .*: PROVED up to bound 2$
+^\[main\.widened\] .*: PROVED up to bound 2$
+^\[main\.sign\] .*: PROVED up to bound 2$
+^\[main\.extended\] .*: PROVED up to bound 2$
+^\[main\.truncated\] .*: PROVED up to bound 2$
+^\[main\.high\] .*: PROVED up to bound 2$
+^\[main\.minus\] .*: PROVED up to bound 2$
+^\[main\.wrong_wrap\] .*: REFUTED$
+^\[main\.wrong_sign\] .*: REFUTED$
+^\[main\.wrong_unsigned\] .*: REFUTED$
+^\[main\.wrong_extended\] .*: REFUTED$
+^\[main\.wrong_truncated\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
