@@ -91,10 +91,11 @@ public:
         if (!read_definitions()) return false;
         for (Lit v = 0; v < f_.variables; ++v)
             if (!merge(v)) return false;
-        for (const auto i : units_) known_.try_emplace(of(f_.at(i, 0)), i);
-        const auto end = finish();
+        const auto facts = propagate();
+        const auto end = finish(facts);
         if (!end) return false;
         write(*end, proof);
+        if (!facts.empty()) trim(proof); // most of them are not needed
         return true;
     }
 
@@ -108,7 +109,10 @@ private:
     std::optional<Lit> goal_;
     std::unordered_map<Lit, Lit> differ_;            // d: the two clauses that make x and y differ if d holds
     std::unordered_map<std::uint64_t, Lit> gates_;   // by their inputs
-    std::unordered_map<Lit, Lit> known_;             // representatives that hold, by a unit clause
+    struct Known {
+        Lit clause, lit; // the clause consists of this literal
+    };
+    std::unordered_map<Lit, Known> known_;           // representatives that hold
     std::optional<Lit> constant_;                    // the first unit clause that defines a variable
 
     Lit of(Lit lit) const { return represent_[lit >> 1] ^ (lit & 1); }
@@ -182,6 +186,34 @@ private:
         return true;
     }
 
+    // Find the literals that hold: those of the unit clauses, and the inputs of a gate that holds. Returns the proofs of
+    // the latter.
+    std::vector<Step> propagate() {
+        std::vector<Step> steps;
+        std::vector<Lit> open;
+        const auto learn = [&](Lit clause, Lit lit) {
+            const bool added = known_.try_emplace(of(lit), Known{clause, lit}).second;
+            if (added) open.push_back(of(lit));
+            return added;
+        };
+        for (const auto i : units_) learn(i, f_.at(i, 0));
+        while (!open.empty()) {
+            const auto lit = open.back(), i = definition_[lit >> 1];
+            open.pop_back();
+            if (lit & 1 || i == none || !gate(i)) continue;
+            const auto fact = known_.at(lit);
+            for (const Lit k : {0, 1}) {
+                const auto input = f_.at(i + k, 1);
+                if (!learn(f_.size() + steps.size(), input)) continue;
+                Step step{{input}, {{false, fact.clause}}};
+                to(step.hints, fact.lit);
+                step.hints.push_back({false, i + k});
+                steps.push_back(std::move(step));
+            }
+        }
+        return steps;
+    }
+
     // Uses of the implication from a literal to its representative, and of the converse.
     void to(std::vector<Hint>& hints, Lit lit) const {
         if (of(lit) != lit) hints.push_back({true, lit});
@@ -210,26 +242,26 @@ private:
         return step;
     }
 
-    // The last steps: every literal of the goal is false, or two unit clauses contradict each other.
-    std::optional<std::vector<Step>> finish() const {
-        std::vector<Step> steps;
+    // The last steps, after these ones: every literal of the goal is false, or two known literals contradict each other.
+    std::optional<std::vector<Step>> finish(std::vector<Step> steps) const {
         Step last;
         if (!goal_) {
-            for (const auto& [lit, i] : known_)
+            for (const auto& [lit, fact] : known_)
                 if (const auto other = known_.find(lit ^ 1); other != known_.end()) {
-                    for (const auto unit : {i, other->second}) {
-                        last.hints.push_back({false, unit});
-                        to(last.hints, f_.at(unit, 0));
+                    for (const auto& known : {fact, other->second}) {
+                        last.hints.push_back({false, known.clause});
+                        to(last.hints, known.lit);
                     }
-                    return std::vector{last};
+                    steps.push_back(std::move(last));
+                    return steps;
                 }
             return std::nullopt;
         }
         for (std::size_t k = 0; k < f_.length(*goal_); ++k) {
             const auto lit = f_.at(*goal_, k);
-            if (const auto unit = known_.find(of(lit ^ 1)); unit != known_.end()) {
-                last.hints.push_back({false, unit->second});
-                to(last.hints, f_.at(unit->second, 0));
+            if (const auto fact = known_.find(of(lit ^ 1)); fact != known_.end()) {
+                last.hints.push_back({false, fact->second.clause});
+                to(last.hints, fact->second.lit);
                 from(last.hints, lit ^ 1);
                 continue;
             }
