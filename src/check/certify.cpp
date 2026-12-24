@@ -153,10 +153,13 @@ struct Written {
     Lits latches, inputs;
     Lits now;    // the constraints that hold in the current cycle, too, by index
     Lits strict; // the others
+    std::vector<const Constraint*> constraints; // those of the design among them
+    bool complete = false; // no other constraint has anything to do with the step
 };
 
-// Write the part of the design that a step reads. Leaving a constraint out only makes the step harder to prove.
-Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Constraint>& constraints,
+// Write the part of the design that a step reads, with the constraints that share a key with it, then those that share
+// one with these, and so on for this many rounds. Leaving a constraint out only makes the step harder to prove.
+Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Constraint>& constraints, std::size_t rounds,
                       const fs::path& path) {
     Written result;
     const auto circuit = new_aiger();
@@ -193,16 +196,95 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
     std::vector<const Constraint*> open;
     for (const auto& constraint : constraints)
         if (!step.dropped.count(constraint.name)) open.push_back(&constraint);
-    for (bool changed = true; std::exchange(changed, false);)
-        for (auto& constraint : open) {
-            if (!constraint || std::none_of(constraint->keys.begin(), constraint->keys.end(),
-                                            [&](unsigned key) { return seen.count(key) != 0; })) continue;
-            constrain(constraint->lit, result.now);
-            constraint = nullptr;
-            changed = true;
+    for (std::size_t round = 0;; ++round) {
+        const auto rest = std::partition(open.begin(), open.end(), [&](const Constraint* constraint) {
+            return std::any_of(constraint->keys.begin(), constraint->keys.end(), [&](unsigned key) { return seen.count(key) != 0; });
+        });
+        result.complete = rest == open.begin();
+        if (result.complete || round == rounds) break;
+        for (auto constraint = open.begin(); constraint != rest; ++constraint) {
+            constrain((*constraint)->lit, result.now);
+            result.constraints.push_back(*constraint);
         }
+        open.erase(open.begin(), rest);
+    }
     write(circuit.get(), path);
     return result;
+}
+
+// The cone of influence of all steps in the design, as a circuit of its own.
+struct Cone {
+    std::shared_ptr<aiger> circuit;
+    Lits literal; // by variable of the design: 0 outside the cone, else 1 + its literal in the circuit
+
+    unsigned of(unsigned lit) const { return (literal[lit >> 1] - 1) ^ (lit & 1); }
+    Lits of(Lits lits) const {
+        for (auto& lit : lits) lit = of(lit);
+        return lits;
+    }
+};
+Cone cone(aiger& top, const std::vector<StepCircuit>& steps, const std::vector<Written>& written) {
+    Cone result{new_aiger(), Lits(top.maxvar + 1)};
+    auto& [circuit, literal] = result;
+    literal[0] = 1;
+    const auto mark = [&](unsigned root) {
+        for (Lits stack{root}; !stack.empty();) {
+            const auto lit = stack.back() & ~1u;
+            stack.pop_back();
+            if (std::exchange(literal[lit >> 1], 1)) continue;
+            if (const auto* gate = ::aiger_is_and(&top, lit)) stack.insert(stack.end(), {gate->rhs0, gate->rhs1});
+            else if (const auto* latch = ::aiger_is_latch(&top, lit)) stack.push_back(latch->next);
+        }
+    };
+    mark(top.bad[0].lit);
+    std::set<const Constraint*> kept;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+        mark(steps[i].bad);
+        for (const auto* lemmas : {&steps[i].lemmas, &steps[i].past}) for (const auto lemma : *lemmas) mark(lemma);
+        for (const auto* constraint : written[i].constraints) if (kept.insert(constraint).second) mark(constraint->lit);
+    }
+    // Number the variables as a binary file does. The gates are in dependency order.
+    unsigned next = 2;
+    const auto number = [&](unsigned lit) {
+        if (!literal[lit >> 1]) return false;
+        literal[lit >> 1] = 1 + std::exchange(next, next + 2);
+        return true;
+    };
+    const auto of = [&](unsigned lit) { return result.of(lit); };
+    for (unsigned i = 0; i < top.num_inputs; ++i)
+        if (const auto& input = top.inputs[i]; number(input.lit)) ::aiger_add_input(circuit.get(), of(input.lit), input.name);
+    for (unsigned i = 0; i < top.num_latches; ++i) number(top.latches[i].lit);
+    for (unsigned i = 0; i < top.num_ands; ++i)
+        if (const auto& gate = top.ands[i]; number(gate.lhs)) {
+            const auto [low, high] = std::minmax({of(gate.rhs0), of(gate.rhs1)});
+            ::aiger_add_and(circuit.get(), of(gate.lhs), high, low);
+        }
+    for (unsigned i = 0; i < top.num_latches; ++i) {
+        const auto& latch = top.latches[i];
+        if (!literal[latch.lit >> 1]) continue;
+        ::aiger_add_latch(circuit.get(), of(latch.lit), of(latch.next), latch.name);
+        ::aiger_add_reset(circuit.get(), of(latch.lit), latch.reset > 1 ? of(latch.lit) : latch.reset);
+    }
+    ::aiger_add_bad(circuit.get(), of(top.bad[0].lit), nullptr);
+    for (const auto* constraint : kept) ::aiger_add_constraint(circuit.get(), of(constraint->lit), constraint->name.c_str());
+    return result;
+}
+
+// Write the cone to DIR/red.aig, and where its parts come from to DIR/coi.map.
+void write_cone(const Cone& cone, const aiger& top, const fs::path& dir) {
+    write(cone.circuit.get(), dir / "red.aig");
+    std::ofstream map(dir / "coi.map");
+    map.exceptions(std::ios::badbit | std::ios::failbit);
+    const auto places = [&](const char* kind, const aiger_symbol* symbols, unsigned count) {
+        map << kind;
+        for (unsigned i = 0; i < count; ++i) if (cone.literal[symbols[i].lit >> 1]) map << ' ' << i;
+        map << '\n';
+    };
+    places("latches", top.latches, top.num_latches);
+    places("inputs", top.inputs, top.num_inputs);
+    map << "nodes";
+    for (const auto literal : cone.literal) map << ' ' << literal;
+    map << '\n';
 }
 
 // What a search with ABC found: a run to the bad state, or DIR/inv.aig, an inductive invariant as a circuit whose input k
@@ -521,21 +603,14 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
                                  const Certification& plan, const fs::path& dir, std::size_t threads) {
     const auto& steps = plan.steps;
     const auto constraints = read_constraints(top, defined);
-    std::vector<std::string> entries(steps.size());
-    std::vector<Written> written;
-    for (std::size_t i = 0; i < steps.size(); ++i) {
-        fs::create_directories(dir / steps[i].id);
-        written.push_back(write_circuit(top, circuits[i], constraints, dir / steps[i].id / "circuit.aig"));
-    }
-    const auto entry = [&](std::size_t i, const std::string& id, std::size_t hop, std::string deps, const std::string& witness) {
-        for (const auto& [uses, kind] : {std::pair{&steps[i].uses, "same_cycle"}, {&steps[i].past, "strict_past"}})
-            for (const auto use : *uses)
-                deps += (deps.empty() ? "" : ", ") + ("{\"id\": \"" + steps[use].id + "\", \"kind\": \"" + kind + "\"}");
-        return "{\"id\": \"" + id + "\", \"hop\": " + std::to_string(hop) + ", \"circuit\": \"" + id +
-               "/circuit.aig\", \"proofs\": \"" + id + "\",\n   \"latches\": " + list(written[i].latches) +
-               ",\n   \"inputs\": " + list(written[i].inputs) + ",\n   \"deps\": [" + deps + "], \"now\": " +
-               list(written[i].now) + ", \"witness\": " + witness + "}";
+    struct Entry { // of the manifest: a step or its equal nets
+        std::string id;
+        std::size_t hop;
+        std::string witness, deps; // deps: besides those of the step
+        Lits now;
     };
+    std::vector<std::vector<Entry>> entries(steps.size());
+    std::vector<Written> written(steps.size());
     std::optional<Trace> refuted; // only a proof of one step without cuts is about the runs of the design
     const auto spare = std::max<std::size_t>(1, threads / steps.size());
     parallel(steps.size(), threads, [&](std::size_t i) {
@@ -543,9 +618,14 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
         const auto own = dir / step.id;
         // In the same cycle, a step uses only earlier ones and its own equal nets, so the hops fall along every such use.
         const auto hop = 2 * (steps.size() - 1 - i);
-        if (const auto k = induction(plan, step, written[i], own, spare)) {
-            entries[i] = entry(i, step.id, hop, "", "{\"k\": " + std::to_string(k) + "}");
-            return;
+        fs::create_directories(own);
+        // Most constraints have nothing to do with the property: add more of them until they suffice.
+        for (std::size_t rounds = 0; !written[i].complete; rounds = rounds ? 2 * rounds : 1) {
+            written[i] = write_circuit(top, circuits[i], constraints, rounds, own / "circuit.aig");
+            if (const auto k = induction(plan, step, written[i], own, spare)) {
+                entries[i] = {{step.id, hop, "{\"k\": " + std::to_string(k) + "}", "", written[i].now}};
+                return;
+            }
         }
         if (plan.abc.empty())
             throw std::runtime_error(step.property + " is not " + std::to_string(step.depth) +
@@ -558,26 +638,43 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
             refuted = std::move(found->run);
             return;
         }
-        std::string equal, deps;
+        Entry entry{step.id, hop, '"' + step.id + "/inv.aig\"", "", written[i].now};
         if (!found->equal.empty()) {
             const auto id = step.id + ".equal";
             fs::create_directories(dir / id);
             write_equal(own / "circuit.aig", found->equal, dir / id / "circuit.aig");
-            equal = entry(i, id, hop + 1, "", "{\"k\": 1}") + ",\n  ";
-            deps = "{\"id\": \"" + id + "\", \"kind\": \"same_cycle\"}";
-            written[i].now.push_back(written[i].now.size() + written[i].strict.size());
+            entries[i] = {{id, hop + 1, "{\"k\": 1}", "", written[i].now}};
+            entry.now.push_back(written[i].now.size() + written[i].strict.size());
+            entry.deps = "{\"id\": \"" + id + "\", \"kind\": \"same_cycle\"}";
         }
-        entries[i] = equal + entry(i, step.id, hop, deps, '"' + step.id + "/inv.aig\"");
+        entries[i].push_back(std::move(entry));
     });
     if (refuted) return refuted;
 
+    // The modules are placed on the cone of all steps instead of the design, if it is smaller.
+    const auto part = cone(top, circuits, written);
+    const bool reduced = part.circuit->maxvar < top.maxvar || part.circuit->num_constraints < top.num_constraints;
+    if (reduced) write_cone(part, top, dir);
+    std::string obligations;
+    for (std::size_t i = 0; i < steps.size(); ++i)
+        for (auto [id, hop, witness, deps, now] : entries[i]) {
+            for (const auto& [uses, kind] : {std::pair{&steps[i].uses, "same_cycle"}, {&steps[i].past, "strict_past"}})
+                for (const auto use : *uses)
+                    deps += (deps.empty() ? "" : ", ") + ("{\"id\": \"" + steps[use].id + "\", \"kind\": \"" + kind + "\"}");
+            const auto place = [&](const Lits& lits) { return list(reduced ? part.of(lits) : lits); };
+            obligations += (obligations.empty() ? "\n  " : ",\n  ") + ("{\"id\": \"" + id + "\", \"hop\": ") +
+                           std::to_string(hop) + ", \"circuit\": \"" + id + "/circuit.aig\", \"proofs\": \"" + id +
+                           "\",\n   \"latches\": " + place(written[i].latches) + ",\n   \"inputs\": " +
+                           place(written[i].inputs) + ",\n   \"deps\": [" + deps + "], \"now\": " + list(now) +
+                           ", \"witness\": " + witness + "}";
+        }
     const auto manifest = dir / "manifest.json";
     const auto write_manifest = [&](const std::string& hashes) {
         std::ofstream out(manifest);
         out.exceptions(std::ios::badbit | std::ios::failbit);
-        out << "{\"format\": \"vmc-bundle-v1\",\n \"top\": \"top.aag\",\n \"obligations\": [";
-        for (std::size_t i = 0; i < entries.size(); ++i) out << (i ? ",\n  " : "\n  ") << entries[i];
-        out << "],\n \"lift\": [\"" << steps[plan.goal].id << "\"]" << hashes << "}\n";
+        out << "{\"format\": \"vmc-bundle-v1\",\n \"top\": \"top.aag\",\n ";
+        if (reduced) out << "\"coi\": {\"circuit\": \"red.aig\", \"map\": \"coi.map\"},\n ";
+        out << "\"obligations\": [" << obligations << "],\n \"lift\": [\"" << steps[plan.goal].id << "\"]" << hashes << "}\n";
     };
     write_manifest("");
     write_obligations(plan, {"compose", manifest.string()}, dir);

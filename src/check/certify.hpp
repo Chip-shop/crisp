@@ -35,7 +35,7 @@ struct StepCircuit {
     std::set<std::string> dropped; // the constraints that drive its other cut nets, by name
 };
 
-// Write DIR/manifest.json, the circuits of the steps and all proofs. `defined' are the inputs of the design
+// Write DIR/manifest.json, the cone of the proof in the design, the circuits of the steps and all proofs. `defined' are the inputs of the design
 // that only constraints give a meaning. Returns a run to the bad state if the search for a proof finds one.
 std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>&, const std::set<unsigned>& defined,
                                  const Certification&, const std::filesystem::path& dir, std::size_t threads);

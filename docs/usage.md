@@ -124,8 +124,11 @@ The design is `top.aag`, an AIGER file whose bad state is the violated property.
 gets one certificate for the goal, with one circuit per obligation; `use` is a `same_cycle` dependency there and
 `past` a `strict_past` one.
 
-The proofs are binary LRAT, without the clauses that the refutation does not need. CaDiCaL proves the properties; that
-each module is a part of the design, Crisp proves itself, since copies of a gate with equal inputs are equal.
+The obligations are about the part of the design that the proof needs: the field `coi` of the manifest names this
+circuit, `red.aig`, and `coi.map` says where its latches, inputs and gates come from. `vmc-check` verifies the
+reduction, and its verdict is about `top.aag`. The proofs are binary LRAT, without the clauses that the refutation
+does not need. CaDiCaL proves the properties; that each module is a part of the design, Crisp proves itself, since
+copies of a gate with equal inputs are equal.
 
 The certificate covers `top.aag`, not the translation from Verilog to it. Assumptions are constraints of
 that file, and so are the drivers of cut nets; `vmc-check` does not test whether they contradict each other.
@@ -136,19 +139,21 @@ Crisp needs these programs, from `PATH` or from the file that the variable names
 
 | Program | Variable | Use |
 |---|---|---|
-| `vmc-check` | `CRISP_VMC_CHECK` | the checker |
+| `vmc-check` | `CRISP_VMC_CHECK` | the checker; it must know the field `coi` of a manifest |
 | `cadical` | `CRISP_CADICAL` | CaDiCaL, for the LRAT proofs; Lean 4 includes it |
 | `yosys-abc` | `CRISP_ABC` | optional: ABC, for an invariant when k-induction up to `depth` (without one, 1) fails |
 
-Crisp searches for a proof itself, since EBMC does not export its invariants: with k-induction, then with PDR and
-BMC in ABC, also on the circuit without its equal nets, whose equality is then an obligation of its own. In the
-unbounded modes, a tenth into the `timeout`, this search also starts for properties that the engine has not decided.
+Crisp searches for a proof itself, since EBMC does not export its invariants: with k-induction, first without the
+constraints of the design and then with more and more of those around the property, then with PDR and BMC in ABC,
+also on the circuit without its equal nets, whose equality is then an obligation of its own. In the unbounded modes,
+a tenth into the `timeout`, this search also starts for properties that the engine has not decided.
 A certificate that `vmc-check` accepts decides them (`decided by its certificate`). With `thread 1` the search
 replaces the engine at that point, otherwise both run.
 
-`timeout` covers this search too, and `ram` is 8 GiB larger for it, because Lean reserves address space. Bounded
-results, properties that are not safety properties after Crisp's conversion, event slots and four-state values
-have no certificate. `certify on` requires `veval off`.
+`thread` also limits how many obligations `vmc-check` checks at a time, and with it the memory that it needs, unless
+`LEAN_NUM_THREADS` is set. `timeout` covers this search too, and `ram` is 8 GiB larger for it, because Lean reserves
+address space. Bounded results, properties that are not safety properties after Crisp's conversion, event slots and
+four-state values have no certificate. `certify on` requires `veval off`.
 
 ## RTL checks (`rtl-mode`)
 
