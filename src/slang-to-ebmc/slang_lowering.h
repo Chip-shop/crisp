@@ -203,6 +203,7 @@ public:
     analysis::AnalysisManager &,
     verilog_elaborationt &,
     slang_scopest *,
+    const clock_auditt &,
     const std::function<bool()> &native_retry);
   std::vector<verilog_assert_assume_cover_module_itemt> inject(
     const InstanceSymbol &,

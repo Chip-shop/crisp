@@ -131,6 +131,10 @@ struct clock_auditt
   std::optional<std::pair<SourceLocation, std::string>> unresolved;
   bool unrecognized = false;
   SourceLocation unrecognized_at;
+  // Asynchronous resets that logic derives from top-level inputs alone
+  std::set<const Symbol *> resets;
+  // Clocks that are only another name of a top-level input
+  std::map<const Symbol *, const Symbol *> aliases;
   domaint domain() const
   {
     return unresolved           ? domaint::unresolved

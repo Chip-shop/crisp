@@ -262,11 +262,12 @@ void design_indext::index_process(
         if(reset)
         {
           if(
-            domain.reset_clock && domain.reset_clock != canonical(reset->clock))
+            domain.reset_clock &&
+            !same_clock(domain.reset_clock, canonical(reset->clock)))
             domain.reset_only = false;
           domain.reset_clock = canonical(reset->clock);
         }
-        else if(!signal || (domain.plain && domain.plain != signal))
+        else if(!signal || (domain.plain && !same_clock(domain.plain, signal)))
           domain.reset_only = false;
         else
           domain.plain = signal;
