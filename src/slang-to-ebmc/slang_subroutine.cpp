@@ -274,7 +274,9 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
       if(!call.isSystemCall() && !call.thisClass())
         recursive |=
           index_calls(*std::get<const SubroutineSymbol *>(call.subroutine));
-      pure &= pure_call(call);
+      pure &= pure_call(call) ||
+              (omit_reports && call.isSystemCall() &&
+               severity_task(call.getSubroutineName()));
       visitor.visitDefault(call);
     },
     [&](auto &visitor, const ConditionalStatement &branch)

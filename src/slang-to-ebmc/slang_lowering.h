@@ -6,6 +6,7 @@
 namespace slang_to_ebmc
 {
 bool display_task(std::string_view);
+bool severity_task(std::string_view);
 
 /// The declared names and the clock of a module, for injected properties
 struct slang_scopet

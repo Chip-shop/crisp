@@ -34,6 +34,16 @@ either name or both. This option and `--ignore-diagnostic-tasks` discard informa
 unselected warning messages while preserving supported argument writes. An unselected
 procedural error is rejected.
 
+## Simulation constructs
+
+A cycle model has no simulation time, end or output. The front end treats the constructs that
+real designs and `prim_assert.sv` use as follows:
+
+| Construct | Lowering |
+|---|---|
+| `else $error`, `else $fatal` and other reports in an assertion action | The assertion is checked; its message is dropped |
+| `$warning`, `$error`, `$fatal` in RTL; `final` with a check | Not checked: a `slang [omission]` warning, rejected by `slang-strict` |
+
 ## Asynchronous resets
 
 The front end assumes that asynchronous resets change only at clock edges. For a canonical
