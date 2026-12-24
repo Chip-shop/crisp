@@ -97,7 +97,9 @@ struct expr_lowerert
     SourceLocation,
     const Expression *init = nullptr) const;
   void constant_call_spelling(const CallExpression &call, exprt &value) const;
+  bool x_parameter(const Symbol &) const;
   exprt element_of(const symbolt &, int64_t index, const typet &) const;
+  exprt x_constant(const SVInt &, const typet &, SourceLocation) const;
 
   exprt membership(
     const Expression &left,

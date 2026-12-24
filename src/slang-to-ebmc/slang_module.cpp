@@ -314,6 +314,13 @@ void loweringt::set_parameter_value(const ParameterSymbol &p, symbolt &result)
   const auto &value = p.getValue();
   result.is_macro = true;
   const auto *init = p.getInitializer();
+  if(exprs.x_parameter(p))
+  {
+    // Each read of the parameter spells out its value instead.
+    ctx.recovery.widen(at, "parameter with X bits");
+    result.value = exprs.x_constant(value.integer(), result.type, at);
+    return;
+  }
   result.value = exprs.constant(value, result.type, at, init);
   while(init && init->kind == ExpressionKind::Conversion)
   {

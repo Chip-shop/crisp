@@ -2992,18 +2992,11 @@ endmodule
   CHECK(spelling_of("BN").empty());
   CHECK(spelling_of("c2.PB").empty());
   CHECK(spelling_of("c2.P8").empty());
-  // Parameters whose elaborated value retains x/z still gap in literal().
+  // The elements of an unpacked parameter cannot retain X or Z.
   require_lowering_gap(
     R"(
 module main(input bit clk);
-  localparam logic [7:0] LX = 8'b1x0z_0000;
-endmodule
-)",
-    "X/Z literal");
-  require_lowering_gap(
-    R"(
-module main(input bit clk);
-  localparam logic [7:0] LZ = 8'hzz;
+  localparam logic [7:0] LX [2] = '{8'b1x0z_0000, 8'd0};
 endmodule
 )",
     "X/Z literal");
