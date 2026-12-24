@@ -157,10 +157,97 @@ struct Written {
     bool complete = false; // no other constraint has anything to do with the step
 };
 
+// What EBMC's new IC3 found for a step, as gates on top of those of the design.
+struct Invariant {
+    std::vector<aiger_and> gates;
+    unsigned holds = 1;
+    std::size_t clauses = 0;
+};
+
+// Read the certificate that EBMC wrote to DIR. It is about another netlist of the same design, so its latches and inputs
+// are found by name. A part of the invariant that reads anything else is left out.
+Invariant read_invariant(const aiger& top, const fs::path& dir) {
+    const auto read = [&](const char* file) {
+        auto circuit = new_aiger();
+        if (const char* error = ::aiger_open_and_read_from_file(circuit.get(), (dir / file).c_str()))
+            throw std::runtime_error((dir / file).string() + ": " + error);
+        return circuit;
+    };
+    // Either a circuit whose inputs are the latches of the model and whose outputs all hold, or a copy of the model whose
+    // bad state is one of the property or a violation of the invariant.
+    const bool states = fs::exists(dir / "inv.aig");
+    const auto from = read(states ? "inv.aig" : "strengthened.aig");
+    const auto model = !states ? from : read(fs::exists(dir / "red.aig") ? "red.aig" : "model.aig");
+
+    constexpr unsigned none = ~0u;
+    std::map<std::string, unsigned> named{{"crisp::past[0]", 1}}; // see assume_history: true until a violation
+    const auto name = [&](const aiger_symbol& symbol) {
+        // The number of an input that EBMC left to a constraint depends on the netlist.
+        if (symbol.name && std::string_view(symbol.name).rfind("convert::input", 0) != 0) named.emplace(symbol.name, symbol.lit);
+    };
+    for (unsigned i = 0; i < top.num_latches; ++i) name(top.latches[i]);
+    for (unsigned i = 0; i < top.num_inputs; ++i) name(top.inputs[i]);
+    // In a circular proof, assume_history gives the monitors of the design's properties another name.
+    const std::string history = "crisp::past::";
+    std::set<std::string> renamed;
+    for (unsigned i = 0; i < model->num_latches; ++i)
+        if (const std::string own = model->latches[i].name ? model->latches[i].name : ""; own.rfind(history, 0) == 0)
+            renamed.insert(own.substr(history.size()));
+    Lits value(from->maxvar + 1, none);
+    value[0] = 0;
+    const auto place = [&](unsigned lit, const aiger_symbol& symbol) {
+        const std::string own = symbol.name ? symbol.name : "";
+        const auto found = named.find(own.rfind(history, 0) == 0 ? own.substr(history.size()) : own);
+        if (found != named.end() && !renamed.count(own)) value[lit >> 1] = found->second;
+        // EBMC adds a monitor to a property that needs none. It does not leave its first state before a violation.
+        else if (own.find("::buechi_state[") != own.npos && symbol.reset <= 1) value[lit >> 1] = symbol.reset;
+    };
+    for (unsigned i = 0; i < from->num_inputs; ++i)
+        if (!states) place(from->inputs[i].lit, from->inputs[i]);
+        else if (i < model->num_latches) place(from->inputs[i].lit, model->latches[i]);
+    for (unsigned i = 0; i < from->num_latches; ++i) place(from->latches[i].lit, from->latches[i]);
+
+    Invariant result;
+    std::map<std::pair<unsigned, unsigned>, unsigned> gates; // by inputs
+    for (unsigned i = 0; i < top.num_ands; ++i)
+        gates.emplace(std::minmax(top.ands[i].rhs0, top.ands[i].rhs1), top.ands[i].lhs);
+    const auto land = [&](unsigned a, unsigned b) {
+        if (a == 0 || b == 0) return 0u;
+        if (a == none || b == none) return none;
+        if (a == 1 || b == 1) return a == 1 ? b : a;
+        const unsigned next = 2 * (top.maxvar + 1 + result.gates.size());
+        const auto [found, added] = gates.emplace(std::minmax(a, b), next);
+        if (added) result.gates.push_back({next, a, b});
+        return found->second;
+    };
+    const auto of = [&](unsigned lit) { return value[lit >> 1] == none ? none : value[lit >> 1] ^ (lit & 1); };
+    for (unsigned i = 0; i < from->num_ands; ++i) // in dependency order
+        value[from->ands[i].lhs >> 1] = land(of(from->ands[i].rhs0), of(from->ands[i].rhs1));
+    std::set<unsigned> seen;
+    Lits stack;
+    if (states) for (unsigned i = 0; i < from->num_outputs; ++i) stack.push_back(from->outputs[i].lit);
+    else stack.push_back(from->bad[0].lit ^ 1);
+    while (!stack.empty()) {
+        const auto lit = stack.back();
+        stack.pop_back();
+        if (!seen.insert(lit).second) continue;
+        if (const auto* gate = lit & 1 ? nullptr : ::aiger_is_and(from.get(), lit))
+            stack.insert(stack.end(), {gate->rhs0, gate->rhs1});
+        else if (const auto holds = of(lit); holds != none) {
+            result.holds = land(result.holds, holds);
+            ++result.clauses;
+        }
+    }
+    return result;
+}
+
+constexpr std::size_t large_invariant = 5000; // clauses
+
 // Write the part of the design that a step reads, with the constraints that share a key with it, then those that share
-// one with these, and so on for this many rounds. Leaving a constraint out only makes the step harder to prove.
+// one with these, and so on for this many rounds. Leaving a constraint out only makes the step harder to prove. With an
+// invariant, a violation of it is a bad state, too.
 Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Constraint>& constraints, std::size_t rounds,
-                      const fs::path& path) {
+                      const fs::path& path, const Invariant* invariant = nullptr) {
     Written result;
     const auto circuit = new_aiger();
     std::set<unsigned> seen{0};
@@ -189,8 +276,18 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
         ::aiger_add_constraint(circuit.get(), lit, nullptr);
         add(lit);
     };
-    ::aiger_add_bad(circuit.get(), step.bad, nullptr);
     add(step.bad);
+    unsigned bad = step.bad;
+    if (invariant) {
+        auto gates = invariant->gates;
+        bad = 2 * (top.maxvar + 1 + gates.size()) + 1;
+        gates.push_back({bad ^ 1, step.bad ^ 1, invariant->holds});
+        for (const auto& gate : gates) {
+            ::aiger_add_and(circuit.get(), gate.lhs, gate.rhs0, gate.rhs1);
+            for (const auto lit : {gate.rhs0, gate.rhs1}) if (lit >> 1 <= top.maxvar) add(lit);
+        }
+    }
+    ::aiger_add_bad(circuit.get(), bad, nullptr);
     for (const auto lemma : step.lemmas) constrain(lemma, result.now);
     for (const auto lemma : step.past) constrain(lemma, result.strict);
     std::vector<const Constraint*> open;
@@ -241,6 +338,7 @@ Cone cone(aiger& top, const std::vector<StepCircuit>& steps, const std::vector<W
     for (std::size_t i = 0; i < steps.size(); ++i) {
         mark(steps[i].bad);
         for (const auto* lemmas : {&steps[i].lemmas, &steps[i].past}) for (const auto lemma : *lemmas) mark(lemma);
+        for (const auto* lits : {&written[i].latches, &written[i].inputs}) for (const auto lit : *lits) mark(lit);
         for (const auto* constraint : written[i].constraints) if (kept.insert(constraint).second) mark(constraint->lit);
     }
     // Number the variables as a binary file does. The gates are in dependency order.
@@ -505,10 +603,10 @@ void write_induction(const Certification& tools, const Written& circuit, std::ui
     fs::remove(manifest);
 }
 
-// The smallest k up to the step's depth, in powers of two, for which its property is k-inductive, with the proofs; or 0.
-std::uint64_t induction(const Certification& tools, const ProofStep& step, const Written& circuit, const fs::path& dir,
+// The smallest k up to `depth', in powers of two, for which the property is k-inductive, with the proofs; or 0.
+std::uint64_t induction(const Certification& tools, std::uint64_t depth, const Written& circuit, const fs::path& dir,
                         std::size_t threads) {
-    for (std::uint64_t k = 1;; k = std::min(2 * k, step.depth)) {
+    for (std::uint64_t k = 1;; k = std::min(2 * k, depth)) {
         write_induction(tools, circuit, k, dir);
         const auto search = dir / "search";
         // The step first: it decides whether k is large enough.
@@ -523,7 +621,7 @@ std::uint64_t induction(const Certification& tools, const ProofStep& step, const
                 if (entry.path().extension() == ".lrat") fs::rename(entry.path(), dir / entry.path().filename());
         fs::remove_all(search);
         if (inductive) return k;
-        if (k >= step.depth) return 0;
+        if (k >= depth) return 0;
     }
 }
 
@@ -620,12 +718,26 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
         const auto hop = 2 * (steps.size() - 1 - i);
         fs::create_directories(own);
         // Most constraints have nothing to do with the property: add more of them until they suffice.
-        for (std::size_t rounds = 0; !written[i].complete; rounds = rounds ? 2 * rounds : 1) {
-            written[i] = write_circuit(top, circuits[i], constraints, rounds, own / "circuit.aig");
-            if (const auto k = induction(plan, step, written[i], own, spare)) {
-                entries[i] = {{step.id, hop, "{\"k\": " + std::to_string(k) + "}", "", written[i].now}};
-                return;
+        const auto inductive = [&](std::uint64_t depth, const Invariant* invariant) {
+            written[i].complete = false;
+            for (std::size_t rounds = 0; !written[i].complete; rounds = rounds ? 2 * rounds : 1) {
+                written[i] = write_circuit(top, circuits[i], constraints, rounds, own / "circuit.aig", invariant);
+                if (const auto k = induction(plan, depth, written[i], own, spare)) {
+                    entries[i] = {{step.id, hop, "{\"k\": " + std::to_string(k) + "}", "", written[i].now}};
+                    return true;
+                }
             }
+            return false;
+        };
+        // The invariant of the engine makes the property inductive, but a very large one takes longer than another proof.
+        std::optional<Invariant> known;
+        if (!step.invariant.empty()) known = read_invariant(top, step.invariant);
+        const bool large = known && known->clauses > large_invariant;
+        if (known && !large && inductive(1, &*known)) return;
+        if (inductive(large ? std::max<std::uint64_t>(step.depth, 4) : step.depth, nullptr)) return;
+        if (large) {
+            if (inductive(1, &*known)) return;
+            written[i] = write_circuit(top, circuits[i], constraints, constraints.size(), own / "circuit.aig");
         }
         if (plan.abc.empty())
             throw std::runtime_error(step.property + " is not " + std::to_string(step.depth) +

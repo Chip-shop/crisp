@@ -1034,6 +1034,14 @@ struct Claim {
     std::string witness{};         // of a counterexample: EBMC's AIGER witness, if any
 };
 
+// The certificate that EBMC wrote for a proof with new IC3, see solve() in engine.cpp; empty if there is none.
+std::string invariant_in(const fs::path& dir) {
+    std::error_code none;
+    for (const auto& entry : fs::directory_iterator(dir, none))
+        if (fs::exists(entry.path() / "manifest.json")) return fs::absolute(entry.path()).string();
+    return {};
+}
+
 // Writes certificates to crisp-out/<task>/cert/<property> and runs vmc-check on them there. Only its answer counts:
 // it decides a property that is unknown, a rejected certificate is an error, and a proved or refuted property without
 // a certificate leaves the task incomplete.
@@ -1146,6 +1154,7 @@ struct ObligationRun {
     std::vector<std::string> cuts;       // the patterns passed to EBMC
     std::vector<std::string> resolved;   // EBMC E47 records, in its order
     std::vector<std::pair<std::string, std::string>> assumptions; // TaskEvents::assumptions
+    std::string invariant;               // certify on: see ProofStep
     double seconds = 0;
 };
 
@@ -1420,6 +1429,7 @@ private:
             result.status = "error";
             result.detail = ebmc_failed(dir / "diagnostics.log", label);
         }
+        if (result.status == "proved") result.invariant = invariant_in(dir / "0.ic3");
         if (result.status == "refuted") {
             // An obligation's counterexample is its own evidence; it never refutes the goal (rule 5).
             const auto name = result.instance.empty() ? label : label + "." + result.instance;
@@ -1471,7 +1481,7 @@ private:
                 auto& own = steps_of[o.name.value];
                 own.push_back(steps.size());
                 steps.push_back({o.name.value + (o.for_each ? "." + std::to_string(own.size() - 1) : ""), run.property,
-                                 run.cuts, {}, {}, o.depth ? o.depth->value : 1});
+                                 run.cuts, {}, {}, o.depth ? o.depth->value : 1, run.invariant});
             }
         }
         for (const auto i : chain) {
@@ -1726,12 +1736,18 @@ private:
     }
 };
 
+fs::path ic3_directory(const fs::path& scratch, std::size_t property) {
+    return scratch / (std::to_string(property) + ".ic3");
+}
+
 // certify on: what the certificate of an engine's result needs.
-Claim claim_of(const front::Task& task, const Property& p, const fs::path& witness) {
+// `ic3' is the directory in which EBMC writes the invariant of this property.
+Claim claim_of(const front::Task& task, const Property& p, const fs::path& witness, const fs::path& ic3) {
     Claim claim{p.name, p.status == "proved" || p.status == "refuted" ? p.status : "unknown", {}};
     if (p.status == "refuted") {
         if (fs::exists(witness)) claim.witness = fs::absolute(witness).string(); // the worker has its own directory
-    } else claim.steps = {{"proof", p.name, {}, {}, {}, p.status != "unknown" && task.depth ? task.depth->value : 1}};
+    } else claim.steps = {{"proof", p.name, {}, {}, {}, p.status != "unknown" && task.depth ? task.depth->value : 1,
+                              invariant_in(ic3)}};
     return claim;
 }
 
@@ -1748,13 +1764,17 @@ Wait search_certificates(const front::Task& task, const fs::path& scratch, Clock
     if (wait && (wait->timed_out || !WIFEXITED(wait->status) || WEXITSTATUS(wait->status) != 0)) return *wait;
     std::vector<Claim> claims;
     for (const auto& p : read_events(events).properties)
-        if (p.status == "pending" || p.status == "unknown") claims.push_back(claim_of(task, p, {}));
+        if (p.status == "pending" || p.status == "unknown") claims.push_back(claim_of(task, p, {}, {}));
     if (!wait && task.thread.value == 1) wait = engine.stop(events);
     certifier.run(claims, deadline, [&] {
         if (!ends()) return true;
-        // A search goes on after the engine unless the engine refuted the property: EBMC's trace is the evidence then.
-        for (const auto& p : read_events(events).properties)
-            if (p.status != "refuted" && certifier.verdict(p.name).empty()) return true;
+        // A search goes on after the engine unless EBMC's trace or invariant is the evidence.
+        const auto properties = read_events(events).properties;
+        for (std::size_t i = 0; i < properties.size(); ++i) {
+            const auto& p = properties[i];
+            if (p.status != "refuted" && certifier.verdict(p.name).empty() && invariant_in(ic3_directory(scratch, i)).empty())
+                return true;
+        }
         return wait->timed_out;
     });
     const auto open = [&](const Claim& claim) { return certifier.verdict(claim.property).empty(); };
@@ -1998,7 +2018,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         }
         if (task.certify.value && (p.status == "proved" || p.status == "refuted")) {
             certified.push_back(p.name);
-            if (verdict.empty()) claims.push_back(claim_of(task, p, wave_path(task, p.name).replace_extension(".cex")));
+            if (verdict.empty()) claims.push_back(claim_of(task, p, wave_path(task, p.name).replace_extension(".cex"),
+                                                          ic3_directory(scratch.path, i)));
         }
     }
     if (diagnostics) {
