@@ -1,6 +1,6 @@
 CORE
 derived-reset.sv
--D STATE --slang-clock-mode single --frontend slang --top main --bound 4
+-D SELF --slang-clock-mode single --frontend slang --top main --bound 4
 non-single-clock posedge not supported
 ^EXIT=2$
 ^SIGNAL=0$

@@ -1,0 +1,15 @@
+CORE
+flop-reset.sv
+--frontend slang --top main --bound 5
+^\[main\.held\] .*: PROVED up to bound 5$
+^\[main\.released\] .*: PROVED up to bound 5$
+^\[main\.running\] .*: PROVED up to bound 5$
+^\[main\.scanned\] .*: PROVED up to bound 5$
+^\[main\.wrong_held\] .*: REFUTED$
+^\[main\.wrong_released\] .*: REFUTED$
+^\[main\.wrong_early\] .*: REFUTED$
+^\[main\.wrong_reset\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
