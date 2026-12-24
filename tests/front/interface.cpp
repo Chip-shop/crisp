@@ -340,7 +340,7 @@ const InvalidCase invalid[] = {
     {"54-compose-task-depth", COMPOSE "depth 4\n[obligation a]\nmode kind\nproperty fifo.p\n", 10,
      "mode compose takes depth per obligation"},
     {"55-compose-unknown-key", COMPOSE "[obligation a]\nlevel word\n", 11,
-     "unknown key; expected mode, depth, property, cut, use, for"},
+     "unknown key; expected mode, depth, property, cut, use, past, for"},
     {"56-compose-goal-wildcard", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.p_go?\n"
      "[obligation a]\nmode kind\nproperty fifo.p_goal\n", 5, "goal fifo.p_go?: expected an exact property name"},
     {"57-compose-property-wildcard", COMPOSE "[obligation a]\nmode kind\nproperty fifo.*\n", 12,
@@ -392,7 +392,9 @@ const InvalidCase invalid[] = {
     {"90-four-value", "[options]\nfour-state only\n", 2, "expected off, on"},
     {"91-multi-value", SLANG_BMC "multi-clock single\n", 5, "expected auto, on, off"},
     {"92-multi-kind", "[options]\nfrontend slang\nmode kind\nmulti-clock on\n", 4, "multi-clock requires mode bmc"},
-    {"93-certify-veval", "[options]\ncertify on\nveval on\n", 3, "certify on requires veval off"}
+    {"93-certify-veval", "[options]\ncertify on\nveval on\n", 3, "certify on requires veval off"},
+    {"94-compose-unknown-past", COMPOSE "[obligation a]\nmode kind\npast z\nproperty fifo.p\n", 12,
+     "past: unknown obligation 'z'"}
 };
 #undef SLANG_BMC
 #undef MODEL

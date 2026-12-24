@@ -1,4 +1,5 @@
 #include "certify.hpp"
+#include "equal_nets.hpp"
 #include "sha256.hpp"
 
 #include <solvers/sat/satcheck.h>
@@ -8,10 +9,11 @@
 #include <cerrno>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <mutex>
-#include <numeric>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -19,6 +21,7 @@
 #include <utility>
 
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -33,9 +36,12 @@ namespace crisp::check {
 namespace {
 namespace fs = std::filesystem;
 using Lits = std::vector<unsigned>;
+using Clock = std::chrono::steady_clock;
+using Stop = std::function<bool()>;
 
-// Run a program with its output in `log'; returns its exit status. It ends with this worker's process group.
-int call(std::vector<std::string> args, const fs::path& log) {
+// Run a program with its output in `log'; returns its exit status, or -1 if it was stopped. It ends with this worker's
+// process group.
+int call(std::vector<std::string> args, const fs::path& log, const Stop& stop = {}) {
     std::vector<char*> argv;
     for (auto& arg : args) argv.push_back(arg.data());
     argv.push_back(nullptr);
@@ -48,8 +54,11 @@ int call(std::vector<std::string> args, const fs::path& log) {
     ::posix_spawn_file_actions_destroy(&files);
     if (error) throw std::runtime_error("cannot run " + args[0]);
     int status;
-    while (::waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR) throw std::runtime_error("cannot wait for " + args[0]);
+    for (pid_t ended; (ended = ::waitpid(pid, &status, stop ? WNOHANG : 0)) != pid;) {
+        if (ended < 0 && errno != EINTR) throw std::runtime_error("cannot wait for " + args[0]);
+        if (ended == 0 && stop()) ::kill(pid, SIGKILL);
+        if (ended == 0) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
@@ -137,10 +146,18 @@ std::vector<Constraint> read_constraints(aiger& top, const std::set<unsigned>& d
     return result;
 }
 
-// Write the part of the design that a step reads. `latches' and `inputs' receive its registers and inputs, in the
-// order of the file. Returns the number of constraints. Leaving one out only makes the step harder to prove.
-std::size_t write_circuit(aiger& top, const StepCircuit& step, const std::vector<Constraint>& constraints,
-                          const fs::path& path, Lits& latches, Lits& inputs) {
+// The circuit of one step in its file. Its literals differ from those of the design: `latches' and `inputs' are the
+// design's literals of its registers and inputs, in the order of the file.
+struct Written {
+    Lits latches, inputs;
+    Lits now;    // the constraints that hold in the current cycle, too, by index
+    Lits strict; // the others
+};
+
+// Write the part of the design that a step reads. Leaving a constraint out only makes the step harder to prove.
+Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Constraint>& constraints,
+                      const fs::path& path) {
+    Written result;
     const auto circuit = new_aiger();
     std::set<unsigned> seen{0};
     const auto add = [&](unsigned root) {
@@ -154,21 +171,24 @@ std::size_t write_circuit(aiger& top, const StepCircuit& step, const std::vector
             } else if (const auto* latch = ::aiger_is_latch(&top, lit); latch && !step.free.count(lit)) {
                 ::aiger_add_latch(circuit.get(), lit, latch->next, latch->name);
                 ::aiger_add_reset(circuit.get(), lit, latch->reset);
-                latches.push_back(lit);
+                result.latches.push_back(lit);
                 stack.push_back(latch->next);
             } else {
                 const auto* input = ::aiger_is_input(&top, lit);
                 ::aiger_add_input(circuit.get(), lit, input ? input->name : nullptr);
-                inputs.push_back(lit);
+                result.inputs.push_back(lit);
             }
         }
     };
+    const auto constrain = [&](unsigned lit, Lits& kind) {
+        kind.push_back(circuit->num_constraints);
+        ::aiger_add_constraint(circuit.get(), lit, nullptr);
+        add(lit);
+    };
     ::aiger_add_bad(circuit.get(), step.bad, nullptr);
     add(step.bad);
-    for (const auto lemma : step.lemmas) {
-        ::aiger_add_constraint(circuit.get(), lemma, nullptr);
-        add(lemma);
-    }
+    for (const auto lemma : step.lemmas) constrain(lemma, result.now);
+    for (const auto lemma : step.past) constrain(lemma, result.strict);
     std::vector<const Constraint*> open;
     for (const auto& constraint : constraints)
         if (!step.dropped.count(constraint.name)) open.push_back(&constraint);
@@ -176,64 +196,97 @@ std::size_t write_circuit(aiger& top, const StepCircuit& step, const std::vector
         for (auto& constraint : open) {
             if (!constraint || std::none_of(constraint->keys.begin(), constraint->keys.end(),
                                             [&](unsigned key) { return seen.count(key) != 0; })) continue;
-            ::aiger_add_constraint(circuit.get(), constraint->lit, nullptr);
-            add(constraint->lit);
+            constrain(constraint->lit, result.now);
             constraint = nullptr;
             changed = true;
         }
     write(circuit.get(), path);
-    return circuit->num_constraints;
+    return result;
 }
 
-// An inductive invariant from ABC's PDR, as a circuit whose input k is latch k of `path' and whose outputs all hold.
-// ABC wants latches that start at 0 and no constraints: complement a latch that starts at 1, read an uninitialized
-// one from an input until the latch `started' is set, and let the latch `violated' record a broken constraint.
-void write_invariant(const Certification& tools, const fs::path& path, const fs::path& dir) {
-    const auto circuit = new_aiger();
-    if (const char* error = ::aiger_open_and_read_from_file(circuit.get(), path.c_str()))
-        throw std::runtime_error(path.string() + ": " + error);
-    const auto* from = circuit.get();
+// What a search with ABC found: a run to the bad state, or DIR/inv.aig, an inductive invariant as a circuit whose input k
+// is latch k and whose outputs all hold.
+struct Found {
+    std::optional<Trace> run;
+    Lits equal; // the invariant also needs these nets to be equal, see equal_nets
+};
+
+// Search with an ABC command. ABC wants latches that start at 0 and no constraints: complement a latch that starts at 1,
+// read an uninitialized one from an input until the latch `started' is set, and let the latch `violated' record a
+// broken constraint. Nets that are equal to an earlier one are left out.
+std::optional<Found> run_abc(const Certification& tools, const aiger& from, const Written& step, Lits equal,
+                             const std::string& command, const fs::path& dir, const Stop& stop) {
     const auto search = new_aiger();
-    search->maxvar = from->maxvar;
+    search->maxvar = from.maxvar;
     const Builder to{search.get()};
     const unsigned started = to.fresh();
     ::aiger_add_latch(search.get(), started, 1, "started");
-    Lits value(from->maxvar + 1), constraints;
-    for (unsigned v = 0; v <= from->maxvar; ++v) value[v] = 2 * v;
+    Lits value(from.maxvar + 1), uninitialized, now, constraints;
     const auto of = [&](unsigned lit) { return value[lit >> 1] ^ (lit & 1); };
-    for (unsigned i = 0; i < from->num_inputs; ++i) ::aiger_add_input(search.get(), from->inputs[i].lit, nullptr);
-    for (unsigned i = 0; i < from->num_latches; ++i) {
-        const auto& latch = from->latches[i];
-        if (latch.reset == latch.lit)
-            value[latch.lit >> 1] = to.lor(to.land(started, latch.lit), to.land(started ^ 1, to.input()));
-        else value[latch.lit >> 1] = latch.lit ^ latch.reset;
+    const auto merged = [&](unsigned lit) {
+        if (equal.empty() || equal[lit >> 1] == lit) return false;
+        value[lit >> 1] = of(equal[lit >> 1]);
+        return true;
+    };
+    for (unsigned i = 0; i < from.num_inputs; ++i) {
+        const auto lit = from.inputs[i].lit;
+        ::aiger_add_input(search.get(), lit, nullptr);
+        if (!merged(lit)) value[lit >> 1] = lit;
     }
-    for (unsigned i = 0; i < from->num_ands; ++i)
-        ::aiger_add_and(search.get(), from->ands[i].lhs, of(from->ands[i].rhs0), of(from->ands[i].rhs1));
-    for (unsigned i = 0; i < from->num_latches; ++i) {
-        const auto& latch = from->latches[i];
+    for (unsigned i = 0; i < from.num_latches; ++i) {
+        const auto& latch = from.latches[i];
+        if (merged(latch.lit)) continue;
+        if (latch.reset == latch.lit) {
+            uninitialized.push_back(i);
+            value[latch.lit >> 1] = to.lor(to.land(started, latch.lit), to.land(started ^ 1, to.input()));
+        } else value[latch.lit >> 1] = latch.lit ^ latch.reset;
+    }
+    for (unsigned i = 0; i < from.num_ands; ++i)
+        if (const auto& gate = from.ands[i]; !merged(gate.lhs))
+            value[gate.lhs >> 1] = to.land(of(gate.rhs0), of(gate.rhs1));
+    for (unsigned i = 0; i < from.num_latches; ++i) {
+        const auto& latch = from.latches[i];
+        if (!equal.empty() && equal[latch.lit >> 1] != latch.lit) continue;
         const auto name = "L" + std::to_string(i);
         ::aiger_add_latch(search.get(), latch.lit, of(latch.next) ^ (latch.reset == 1), name.c_str());
     }
-    for (unsigned i = 0; i < from->num_constraints; ++i) constraints.push_back(of(from->constraints[i].lit));
+    for (unsigned i = 0; i < from.num_constraints; ++i) constraints.push_back(of(from.constraints[i].lit));
+    for (const auto i : step.now) now.push_back(constraints[i]);
     const auto legal = to.all(constraints), violated = to.fresh();
     ::aiger_add_latch(search.get(), violated, 1, "violated"); // its next state needs its literal
     search->latches[search->num_latches - 1].next = to.lor(violated, legal ^ 1);
-    ::aiger_add_output(search.get(), to.all({of(from->bad[0].lit), legal, violated ^ 1}), nullptr);
-    const auto model = dir / "pdr.aig", cubes = dir / "pdr.pla", log = dir / "pdr.log";
+    ::aiger_add_output(search.get(), to.all({of(from.bad[0].lit), to.all(now), violated ^ 1}), nullptr);
+    const auto model = dir / "model.aig", cubes = dir / "invariant.pla", run = dir / "run", log = dir / "abc.log";
     write(search.get(), model);
-    call({tools.abc, "-c", "read_aiger " + model.string() + "; pdr -d -o -I " + cubes.string()}, log);
-    if (read_file(log).find("Property proved") == std::string::npos)
-        throw std::runtime_error("ABC's PDR found no invariant for " + path.string());
+    call({tools.abc, "-c", "read_aiger " + model.string() + "; " + command + "; write_cex -a " + run.string()}, log, stop);
+    const auto answer = read_file(log);
+    if (answer.find("was asserted in frame") != std::string::npos) {
+        // One line of register values, then one line of inputs per cycle.
+        std::istringstream lines(read_file(run));
+        std::string line;
+        std::getline(lines, line);
+        Trace trace;
+        while (std::getline(lines, line) && line.size() == search->num_inputs) {
+            auto& cycle = trace.emplace_back();
+            for (std::size_t i = 0; i < step.inputs.size(); ++i) cycle[step.inputs[i]] = line[i] == '1';
+            if (trace.size() > 1) continue;
+            for (std::size_t i = 0; i < uninitialized.size(); ++i)
+                cycle[step.latches[uninitialized[i]]] = line[step.inputs.size() + i] == '1';
+        }
+        return Found{std::move(trace), {}};
+    }
+    // PDR gives a constant output no verdict of its own; it needs no invariant.
+    if (answer.find("Property proved") == std::string::npos && answer.find("All outputs solved") == std::string::npos)
+        return std::nullopt;
 
     const auto invariant = new_aiger();
     const Builder out{invariant.get()};
     Lits latch, reset;
     bool free = false;
-    for (unsigned i = 0; i < from->num_latches; ++i) {
+    for (unsigned i = 0; i < from.num_latches; ++i) {
         latch.push_back(out.input());
-        if (from->latches[i].reset == from->latches[i].lit) free = true;
-        else reset.push_back(latch.back() ^ from->latches[i].reset ^ 1);
+        if (from.latches[i].reset == from.latches[i].lit) free = true;
+        else reset.push_back(latch.back() ^ from.latches[i].reset ^ 1);
     }
     // ABC's invariant speaks of the uninitialized latches only after the first step.
     const auto first = free ? out.all(reset) : 0;
@@ -256,19 +309,66 @@ void write_invariant(const Certification& tools, const fs::path& path, const fs:
             else if (names[i] == "violated") relevant &= !high;
             else {
                 const auto k = std::stoul(names[i].substr(1));
-                cube.push_back(latch.at(k) ^ !high ^ (from->latches[k].reset == 1));
+                cube.push_back(latch.at(k) ^ !high ^ (from.latches[k].reset == 1));
             }
         }
         if (relevant) ::aiger_add_output(invariant.get(), out.lor(first, out.all(cube) ^ 1), nullptr);
     }
+    if (invariant->num_outputs == 0) ::aiger_add_output(invariant.get(), 1, nullptr);
     write(invariant.get(), dir / "inv.aig");
-    for (const auto& file : {model, cubes, log}) fs::remove(file);
+    return Found{std::nullopt, std::move(equal)};
+}
+
+// Several searches for one circuit, at most `threads' at a time; the first that finds something ends the others. If they
+// have to take turns, all but the main one, PDR on the circuit without its equal nets, are short.
+std::optional<Found> search(const Certification& tools, const Written& step, const fs::path& dir, std::size_t threads) {
+    struct Engine {
+        std::string command;
+        bool merge;
+        int part; // of the time that is left
+    };
+    const std::string pdr = "pdr -d -o -I ";
+    const std::vector<Engine> engines{{pdr, false, 16}, {"bmc3 -g", false, 16}, {pdr, true, 1}, {"pdr -nc -d -o -I ", false, 1}};
+    const auto circuit = new_aiger();
+    if (const char* error = ::aiger_open_and_read_from_file(circuit.get(), (dir / "circuit.aig").c_str()))
+        throw std::runtime_error(dir.string() + ": " + error);
+    std::optional<Found> found;
+    std::mutex mutex;
+    std::atomic<bool> done{false};
+    parallel(engines.size(), threads, [&](std::size_t i) {
+        const auto& engine = engines[i];
+        const auto now = Clock::now();
+        const auto limit = threads >= engines.size() ? tools.deadline : now + (tools.deadline - now) / engine.part;
+        const Stop stop = [&done, limit] { return done || Clock::now() >= limit; };
+        Lits equal;
+        if (engine.merge && !stop()) {
+            null_message_handlert silent;
+            equal = equal_nets(*circuit, step.now, silent, stop);
+        }
+        if (stop()) return;
+        const auto own = dir / ("search" + std::to_string(i));
+        fs::create_directories(own);
+        const bool proves = engine.command[0] == 'p';
+        auto result = run_abc(tools, *circuit, step, std::move(equal),
+                              engine.command + (proves ? (own / "invariant.pla").string() : ""), own, stop);
+        // A net that constraints fix may be left out, and the constraint with it: then only proofs count.
+        if (engine.merge && circuit->num_constraints && result && result->run) result.reset();
+        std::lock_guard<std::mutex> lock(mutex);
+        if (result && !done) {
+            if (!result->run) fs::rename(own / "inv.aig", dir / "inv.aig");
+            found = std::move(result);
+            done = true;
+        }
+        fs::remove_all(own);
+    });
+    return found;
 }
 
 // Write FORMULA.lrat, a refutation of FORMULA.cnf. Returns false if the formula is satisfiable.
 bool refute(const Certification& tools, const fs::path& formula) {
     const auto proof = fs::path(formula).replace_extension(".lrat");
-    const int status = call({tools.cadical, "-q", "--lrat", formula.string(), proof.string()}, "/dev/null");
+    // One round of preprocessing first: it shortens the proofs that two copies of a circuit agree.
+    const int status = call({tools.cadical, "-q", "--lrat", formula.string(), proof.string(), "-P1"}, "/dev/null");
     if (status == 20) return true;
     fs::remove(proof);
     if (status != 10) throw std::runtime_error("CaDiCaL failed on " + formula.string());
@@ -290,34 +390,74 @@ std::vector<fs::path> formulas(const fs::path& dir) {
     return found;
 }
 
-// The local proof of one step: k-induction up to its depth, with the proofs, or else an invariant.
-// Returns the manifest's witness field.
-std::string find_witness(const Certification& tools, const ProofStep& step, const fs::path& dir) {
-    const auto circuit = dir / "circuit.aig";
-    for (std::uint64_t k = 1;; k = std::min(2 * k, step.depth)) {
-        write_obligations(tools, {"kind", circuit.string(), dir.string(), std::to_string(k)}, dir);
-        auto cases = formulas(dir);
-        // The step first: it decides whether k is large enough.
-        std::partition(cases.begin(), cases.end(), [](const fs::path& f) { return f.stem() == "kstep"; });
-        const bool inductive = std::all_of(cases.begin(), cases.end(), [&](const auto& f) { return refute(tools, f); });
-        for (const auto& formula : cases) {
-            fs::remove(formula);
-            if (!inductive) fs::remove(fs::path(formula).replace_extension(".lrat"));
-        }
-        if (inductive) return "{\"k\": " + std::to_string(k) + "}";
-        if (k >= step.depth) break;
-    }
-    if (tools.abc.empty())
-        throw std::runtime_error(step.property + " is not " + std::to_string(step.depth) +
-                                 "-inductive, and yosys-abc, which finds invariants, is not in PATH; set CRISP_ABC");
-    write_invariant(tools, circuit, dir);
-    return '"' + step.id + "/inv.aig\"";
-}
-
 std::string list(const Lits& items) {
     std::string text;
     for (const auto item : items) text += (text.empty() ? "" : ", ") + std::to_string(item);
     return "[" + text + "]";
+}
+
+// Write the formulas of k-induction for one step to DIR/search.
+void write_induction(const Certification& tools, const Written& circuit, std::uint64_t k, const fs::path& dir) {
+    const auto search = dir / "search";
+    fs::create_directories(search);
+    if (circuit.strict.empty()) {
+        write_obligations(tools, {"kind", (dir / "circuit.aig").string(), search.string(), std::to_string(k)}, dir);
+        return;
+    }
+    // Only a bundle can say that a constraint does not hold in the current cycle: here, one of the circuit in itself.
+    Lits inputs(circuit.inputs.size()), latches(circuit.latches.size());
+    for (std::size_t i = 0; i < inputs.size(); ++i) inputs[i] = 2 * (i + 1);
+    for (std::size_t i = 0; i < latches.size(); ++i) latches[i] = 2 * (inputs.size() + i + 1);
+    const auto manifest = dir / "search.json";
+    std::ofstream(manifest) << "{\"format\": \"vmc-bundle-v1\", \"top\": \"circuit.aig\", \"proofs\": \"search/top\", "
+                               "\"obligations\": [{\"id\": \"step\", \"hop\": 0, \"circuit\": \"circuit.aig\", "
+                               "\"proofs\": \"search\", \"latches\": "
+                            << list(latches) << ", \"inputs\": " << list(inputs) << ", \"deps\": [], \"now\": "
+                            << list(circuit.now) << ", \"witness\": {\"k\": " << k << "}}]}\n";
+    fs::create_directories(search / "top");
+    write_obligations(tools, {"compose", manifest.string()}, dir);
+    fs::remove(manifest);
+}
+
+// The smallest k up to the step's depth, in powers of two, for which its property is k-inductive, with the proofs; or 0.
+std::uint64_t induction(const Certification& tools, const ProofStep& step, const Written& circuit, const fs::path& dir,
+                        std::size_t threads) {
+    for (std::uint64_t k = 1;; k = std::min(2 * k, step.depth)) {
+        write_induction(tools, circuit, k, dir);
+        const auto search = dir / "search";
+        // The step first: it decides whether k is large enough.
+        std::atomic<bool> inductive{refute(tools, search / "kstep.cnf")};
+        if (inductive)
+            parallel(k, threads, [&](std::size_t i) {
+                const auto base = search / ("base" + std::to_string(i) + ".cnf");
+                if (inductive && fs::exists(base) && !refute(tools, base)) inductive = false;
+            });
+        if (inductive)
+            for (const auto& entry : fs::directory_iterator(search))
+                if (entry.path().extension() == ".lrat") fs::rename(entry.path(), dir / entry.path().filename());
+        fs::remove_all(search);
+        if (inductive) return k;
+        if (k >= step.depth) return 0;
+    }
+}
+
+// Write the circuit in FROM with a new literal, true if all equal nets are equal: as its property in PROPERTY, and as
+// one more constraint in place of FROM.
+void write_equal(const fs::path& from, const Lits& equal, const fs::path& property) {
+    for (const auto& path : {property, from}) {
+        const auto circuit = new_aiger();
+        if (const char* error = ::aiger_open_and_read_from_file(circuit.get(), from.c_str()))
+            throw std::runtime_error(from.string() + ": " + error);
+        const Builder to{circuit.get()};
+        Lits same;
+        for (unsigned v = 0; v < equal.size(); ++v)
+            if (const unsigned a = 2 * v, b = equal[v]; a != b)
+                same.push_back(to.land(to.land(a, b ^ 1) ^ 1, to.land(a ^ 1, b) ^ 1));
+        const auto all = to.all(same);
+        if (path == from) ::aiger_add_constraint(circuit.get(), all, nullptr);
+        else circuit->bad[0].lit = all ^ 1;
+        write(circuit.get(), path);
+    }
 }
 
 } // namespace
@@ -330,8 +470,8 @@ std::shared_ptr<aiger> read_top(const fs::path& dir) {
     return top;
 }
 
-void write_counterexample(const aiger& aig, const fs::path& dir, message_handlert& messages) {
-    for (std::size_t frames = 1;; frames *= 2) {
+void write_counterexample(const aiger& aig, const fs::path& dir, message_handlert& messages, const Trace& hint) {
+    for (std::size_t frames = std::max<std::size_t>(1, hint.size());; frames *= 2) {
         satcheckt solver(messages);
         // The literal of every AIGER variable in every frame. The gates are in dependency order.
         std::vector<bvt> at;
@@ -352,8 +492,13 @@ void write_counterexample(const aiger& aig, const fs::path& dir, message_handler
                 legal = solver.land(legal, of(t, aig.constraints[i].lit));
             bad.push_back(solver.land(legal, of(t, aig.bad[0].lit)));
         }
+        for (std::size_t t = 0; t < hint.size(); ++t)
+            for (const auto& [lit, high] : hint[t]) solver.l_set_to(of(t, lit), high);
         solver.l_set_to_true(solver.lor(bad));
-        if (solver.prop_solve() != propt::resultt::P_SATISFIABLE) continue;
+        if (solver.prop_solve() != propt::resultt::P_SATISFIABLE) {
+            if (hint.empty()) continue;
+            throw std::runtime_error("the counterexample does not hold for " + (dir / "top.aag").string());
+        }
         const auto digit = [&](literalt lit) { return solver.l_get(lit).is_true() ? '1' : '0'; };
         std::ofstream out(dir / "witness");
         out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -368,29 +513,59 @@ void write_counterexample(const aiger& aig, const fs::path& dir, message_handler
     }
 }
 
-void write_proof(aiger& top, const std::vector<StepCircuit>& circuits, const std::set<unsigned>& defined,
-                 const Certification& plan, const fs::path& dir, std::size_t threads) {
+std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& circuits, const std::set<unsigned>& defined,
+                                 const Certification& plan, const fs::path& dir, std::size_t threads) {
     const auto& steps = plan.steps;
     const auto constraints = read_constraints(top, defined);
     std::vector<std::string> entries(steps.size());
+    std::vector<Written> written;
     for (std::size_t i = 0; i < steps.size(); ++i) {
-        const auto& step = steps[i];
-        fs::create_directories(dir / step.id);
-        Lits latches, inputs;
-        Lits now(write_circuit(top, circuits[i], constraints, dir / step.id / "circuit.aig", latches, inputs));
-        std::iota(now.begin(), now.end(), 0);
-        std::string deps;
-        for (const auto use : step.uses)
-            deps += (deps.empty() ? "" : ", ") + ("{\"id\": \"" + steps[use].id + "\", \"kind\": \"same_cycle\"}");
-        // A step uses only earlier ones, so the hops fall along every use.
-        entries[i] = "{\"id\": \"" + step.id + "\", \"hop\": " + std::to_string(steps.size() - 1 - i) +
-                     ", \"circuit\": \"" + step.id + "/circuit.aig\", \"proofs\": \"" + step.id +
-                     "\",\n   \"latches\": " + list(latches) + ",\n   \"inputs\": " + list(inputs) +
-                     ",\n   \"deps\": [" + deps + "], \"now\": " + list(now);
+        fs::create_directories(dir / steps[i].id);
+        written.push_back(write_circuit(top, circuits[i], constraints, dir / steps[i].id / "circuit.aig"));
     }
+    const auto entry = [&](std::size_t i, const std::string& id, std::size_t hop, std::string deps, const std::string& witness) {
+        for (const auto& [uses, kind] : {std::pair{&steps[i].uses, "same_cycle"}, {&steps[i].past, "strict_past"}})
+            for (const auto use : *uses)
+                deps += (deps.empty() ? "" : ", ") + ("{\"id\": \"" + steps[use].id + "\", \"kind\": \"" + kind + "\"}");
+        return "{\"id\": \"" + id + "\", \"hop\": " + std::to_string(hop) + ", \"circuit\": \"" + id +
+               "/circuit.aig\", \"proofs\": \"" + id + "\",\n   \"latches\": " + list(written[i].latches) +
+               ",\n   \"inputs\": " + list(written[i].inputs) + ",\n   \"deps\": [" + deps + "], \"now\": " +
+               list(written[i].now) + ", \"witness\": " + witness + "}";
+    };
+    std::optional<Trace> refuted; // only a proof of one step without cuts is about the runs of the design
+    const auto spare = std::max<std::size_t>(1, threads / steps.size());
     parallel(steps.size(), threads, [&](std::size_t i) {
-        entries[i] += ", \"witness\": " + find_witness(plan, steps[i], dir / steps[i].id) + "}";
+        const auto& step = steps[i];
+        const auto own = dir / step.id;
+        // In the same cycle, a step uses only earlier ones and its own equal nets, so the hops fall along every such use.
+        const auto hop = 2 * (steps.size() - 1 - i);
+        if (const auto k = induction(plan, step, written[i], own, spare)) {
+            entries[i] = entry(i, step.id, hop, "", "{\"k\": " + std::to_string(k) + "}");
+            return;
+        }
+        if (plan.abc.empty())
+            throw std::runtime_error(step.property + " is not " + std::to_string(step.depth) +
+                                     "-inductive, and yosys-abc, which finds invariants, is not in PATH; set CRISP_ABC");
+        auto found = search(plan, written[i], own, spare);
+        if (!found) throw std::runtime_error("ABC found no invariant for " + step.property);
+        if (found->run) {
+            if (steps.size() > 1 || !step.cuts.empty())
+                throw std::runtime_error(step.property + " does not hold in " + step.id);
+            refuted = std::move(found->run);
+            return;
+        }
+        std::string equal, deps;
+        if (!found->equal.empty()) {
+            const auto id = step.id + ".equal";
+            fs::create_directories(dir / id);
+            write_equal(own / "circuit.aig", found->equal, dir / id / "circuit.aig");
+            equal = entry(i, id, hop + 1, "", "{\"k\": 1}") + ",\n  ";
+            deps = "{\"id\": \"" + id + "\", \"kind\": \"same_cycle\"}";
+            written[i].now.push_back(written[i].now.size() + written[i].strict.size());
+        }
+        entries[i] = equal + entry(i, step.id, hop, deps, '"' + step.id + "/inv.aig\"");
     });
+    if (refuted) return refuted;
 
     const auto manifest = dir / "manifest.json";
     const auto write_manifest = [&](const std::string& hashes) {
@@ -398,7 +573,7 @@ void write_proof(aiger& top, const std::vector<StepCircuit>& circuits, const std
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out << "{\"format\": \"vmc-bundle-v1\",\n \"top\": \"top.aag\",\n \"obligations\": [";
         for (std::size_t i = 0; i < entries.size(); ++i) out << (i ? ",\n  " : "\n  ") << entries[i];
-        out << "],\n \"lift\": [\"" << steps.back().id << "\"]" << hashes << "}\n";
+        out << "],\n \"lift\": [\"" << steps[plan.goal].id << "\"]" << hashes << "}\n";
     };
     write_manifest("");
     write_obligations(plan, {"compose", manifest.string()}, dir);
@@ -417,6 +592,7 @@ void write_proof(aiger& top, const std::vector<StepCircuit>& circuits, const std
     for (const auto& [file, hash] : hashes)
         text += (text.empty() ? "" : ",\n  ") + ("\"" + file + "\": \"" + hash + "\"");
     write_manifest(",\n \"sha256\": {\n  " + text + "}");
+    return std::nullopt;
 }
 
 } // namespace crisp::check

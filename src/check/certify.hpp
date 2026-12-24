@@ -5,7 +5,9 @@
 #include "engine.hpp"
 
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -18,20 +20,24 @@ namespace crisp::check {
 // DIR/top.aag: the design, with the goal as its bad state.
 std::shared_ptr<aiger> read_top(const std::filesystem::path& dir);
 
-// Write DIR/witness: the inputs of a run of the design to its bad state.
-void write_counterexample(const aiger& top, const std::filesystem::path& dir, message_handlert&);
+// A run to the bad state in its last cycle: the values of some literals, by cycle.
+using Trace = std::vector<std::map<unsigned, bool>>;
+
+// Write DIR/witness: the inputs of a run of the design to its bad state. A trace that is not empty shortens the search.
+void write_counterexample(const aiger& top, const std::filesystem::path& dir, message_handlert&, const Trace&);
 
 // The circuit of one step is a part of the design. All literals are those of top.aag.
 struct StepCircuit {
     unsigned bad = 0;
     std::vector<unsigned> lemmas;  // assumed
+    std::vector<unsigned> past;    // assumed in earlier cycles only
     std::set<unsigned> free;       // the cut registers
     std::set<std::string> dropped; // the constraints that drive its other cut nets, by name
 };
 
 // Write DIR/manifest.json, the circuits of the steps and all proofs. `defined' are the inputs of the design
-// that only constraints give a meaning.
-void write_proof(aiger& top, const std::vector<StepCircuit>&, const std::set<unsigned>& defined, const Certification&,
-                 const std::filesystem::path& dir, std::size_t threads);
+// that only constraints give a meaning. Returns a run to the bad state if the search for a proof finds one.
+std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>&, const std::set<unsigned>& defined,
+                                 const Certification&, const std::filesystem::path& dir, std::size_t threads);
 
 } // namespace crisp::check

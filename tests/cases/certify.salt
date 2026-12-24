@@ -1,6 +1,7 @@
 # certify on: vmc-check decides a certificate of each verdict.
 [tasks]
 verdicts
+open
 bounded
 
 [options]
@@ -8,6 +9,12 @@ certify on
 verdicts: mode pdr
 verdicts: properties certify.p_even
 verdicts: properties certify.p_low
+# The engine leaves these open; their certificates decide them.
+open: mode kind
+open: depth 1
+open: properties certify.p_even
+open: properties certify.p_low
+open: properties certify.p_twin
 bounded: mode bmc
 bounded: depth 1
 bounded: properties certify.p_low
@@ -22,3 +29,5 @@ reset rst high
 
 [resource]
 timeout 10
+open: thread 1
+open: timeout 30

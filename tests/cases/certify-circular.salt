@@ -1,0 +1,42 @@
+# certify on: a circular composition. Each stage assumes the range of the other one in earlier cycles only.
+[tasks]
+ring
+broken
+
+[options]
+mode compose
+certify on
+goal circular.p_sum
+
+[obligation left]
+mode kind
+depth 1
+past right
+cut u1.out_o
+property circular.u0.p_range
+
+[obligation right]
+mode pdr
+past left
+cut u0.out_o
+property circular.u1.p_range
+
+[obligation sum]
+mode kind
+depth 1
+use left right
+cut u?.out_o
+property circular.p_sum
+
+[files]
+certify-circular.sv
+
+[design]
+top circular
+clock clk
+reset rst high
+# Both stages start out of range: each range would follow from the other one, and neither holds.
+broken: define START 9
+
+[resource]
+timeout 10

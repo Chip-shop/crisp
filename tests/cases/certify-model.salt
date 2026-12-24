@@ -1,0 +1,10 @@
+# certify on: a model file. EBMC's own trace is the counterexample.
+[options]
+mode pdr
+certify on
+
+[files]
+model.aag
+
+[resource]
+timeout 10

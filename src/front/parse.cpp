@@ -256,11 +256,11 @@ void read_obligation(const SettingLine& line, Obligation& obligation) {
     } else if (key == "property") {
         line.expect(2, "one property name");
         line.set(obligation.property, w[1]);
-    } else if (key == "cut" || key == "use") {
-        if (w.size() < 2) line.fail(key == "cut" ? "expected cut NET..." : "expected use OBLIGATION...");
-        auto& list = key == "cut" ? obligation.cuts : obligation.uses;
+    } else if (key == "cut" || key == "use" || key == "past") {
+        if (w.size() < 2) line.fail(key == "cut" ? "expected cut NET..." : "expected " + key + " OBLIGATION...");
+        auto& list = key == "cut" ? obligation.cuts : key == "use" ? obligation.uses : obligation.past;
         for (std::size_t i = 1; i < w.size(); ++i) {
-            if (key == "use" && !identifier(w[i]))
+            if (key != "cut" && !identifier(w[i]))
                 line.fail("invalid obligation name '" + w[i] + "'; expected [A-Za-z_][A-Za-z0-9_]*");
             for (const auto& previous : list)
                 if (previous.value == w[i]) line.fail("duplicate '" + w[i] + "' in the same obligation");
@@ -274,7 +274,7 @@ void read_obligation(const SettingLine& line, Obligation& obligation) {
         line.fail("an obligation cannot override " + key + "; every obligation uses the task's design, "
                   "clock and reset (spec 47 rule 1)");
     } else {
-        line.fail("unknown key; expected mode, depth, property, cut, use, for");
+        line.fail("unknown key; expected mode, depth, property, cut, use, past, for");
     }
 }
 
