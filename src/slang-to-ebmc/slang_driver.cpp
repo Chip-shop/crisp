@@ -451,6 +451,27 @@ static std::optional<verilog_elaborationt> elaborate(
     if(!multi_clock)
       audit.require_single(driver.sourceManager);
   };
+  // Native EBMC ignores $value$plusargs.
+  const auto native_misreads = [&]
+  {
+    bool found = false;
+    compilation->getRoot().visit(makeVisitor(
+      [&](auto &v, const CallExpression &call)
+      {
+        found |= call.isSystemCall() &&
+                 call.getSubroutineName() == "$value$plusargs";
+        v.visitDefault(call);
+      }));
+    return found;
+  };
+  const auto check_native = [&]
+  {
+    check_edges();
+    if(native_misreads())
+      throw ebmc_errort{}.with_exit_code(2)
+        << "slang frontend: --frontend ebmc cannot check a design with "
+           "$value$plusargs";
+  };
   // Classify by the driver's effective severity: slang counts issued errors
   // by default severity, which misses the promoted out-of-range warnings.
   if(
@@ -601,7 +622,7 @@ static std::optional<verilog_elaborationt> elaborate(
                "supported";
         audit = audit_clock_domains(*full);
       }
-      check_edges();
+      check_native();
       check_assertion_bindings(
         *compilation,
         driver.sourceManager,
@@ -690,7 +711,7 @@ static std::optional<verilog_elaborationt> elaborate(
     {
       check_assertion_bindings(
         *compilation, driver.sourceManager, assertion_checkt::retry, message);
-      check_edges();
+      check_native();
       const auto warnings = driver.textDiagClient->getString();
       if(!warnings.empty())
         message.warning() << warnings << messaget::eom;
@@ -752,7 +773,7 @@ static std::optional<verilog_elaborationt> elaborate(
       {
         check_assertion_bindings(
           *compilation, driver.sourceManager, assertion_checkt::retry, ignored);
-        check_edges();
+        check_native();
       }
       catch(const ebmc_errort &)
       {
@@ -804,12 +825,13 @@ static std::optional<verilog_elaborationt> elaborate(
     if(inject)
       return {};
     // Native would check the design without the clock that was rejected here.
-    if(strict || required || e.kind == gap_kindt::timing)
+    if(
+      strict || required || e.kind == gap_kindt::timing || native_misreads())
       throw ebmc_errort{}.with_exit_code(2).with_location(e.location)
         << "slang frontend: " << e.construct << " not supported";
     check_assertion_bindings(
       *compilation, driver.sourceManager, assertion_checkt::retry, message);
-    check_edges();
+    check_native();
     auto &warning = message.warning();
     warning.source_location = e.location;
     warning << "slang frontend: " << e.construct << " at "

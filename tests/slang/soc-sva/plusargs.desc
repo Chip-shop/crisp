@@ -1,0 +1,12 @@
+CORE
+plusargs.sv
+--frontend slang --top main --bound 4
+slang \[omission\] \$value\$plusargs gives a free value
+^\[main\.held\] .*: PROVED up to bound 4$
+^\[main\.wrong_default\] .*: REFUTED$
+^\[main\.wrong_other\] .*: REFUTED$
+^\[main\.wrong_zero\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

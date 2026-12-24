@@ -61,6 +61,7 @@ private:
   using bit_rangest = std::set<std::pair<uint64_t, uint64_t>>;
   static bool covers(const bit_rangest &, uint64_t first, uint64_t last);
   verilog_statementt diagnostic(const CallExpression &);
+  verilog_statementt plusarg(const CallExpression &);
   verilog_statementt assignment(const Expression &e);
   verilog_statementt local_variable(const VariableSymbol &var, bool loop);
   verilog_statementt loop_body(const Statement &);
