@@ -35,17 +35,24 @@ struct ProofStep {
     std::string id, property;      // id: the name of its directory
     std::vector<std::string> cuts;
     std::vector<std::size_t> uses; // the earlier steps whose properties it assumes
+    std::vector<std::size_t> past; // the steps whose properties it assumes in earlier cycles only
     std::uint64_t depth = 1;       // the largest k-induction to try before an invariant
 };
 struct Certification {
-    std::vector<ProofStep> steps;  // the last one proves the goal; none for a counterexample
+    std::vector<ProofStep> steps;  // none for a counterexample
+    std::size_t goal = 0;          // the step that proves the goal
     std::string vmc_check, cadical, abc; // abc: empty if it is not installed
+    Deadline deadline;
+    std::string witness;                 // of a counterexample: the AIGER witness from EBMC, if there is one
 };
 
 // The extra inputs of one obligation of a composed proof (spec 47).
 struct ObligationInputs {
     std::vector<std::string> assume; // proved lemmas: these assertions become assumptions (rule 4)
     std::vector<std::string> cuts;   // nets to free, passed verbatim to EBMC's cutpoints (E47)
+    // Set if the composed proof may be circular: these assertions are assumed in earlier cycles only, and those of
+    // `assume' up to the current cycle.
+    std::optional<std::vector<std::string>> past{};
     std::string for_each;            // EngineRun::instances: the instance PATTERN, relative to the top
     Certification certification{};   // EngineRun::certify
 };

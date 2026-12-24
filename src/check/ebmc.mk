@@ -9,7 +9,7 @@ CRISP_DEPS = sed -i 's|$(CRISP_ROOT)/|$$(CRISP_ROOT)/|g' $(@:.o=.d)
 CRISP_SLANG := $(shell cat "$(CRISP_ROOT)/build/slang-to-ebmc/slang-ebmc.libs")
 LIBS += -pthread
 
-CRISP_ADAPTER := $(addprefix $(CRISP_ROOT)/build/check/,engine.o vacuity.o bounded.o witness.o certify.o)
+CRISP_ADAPTER := $(addprefix $(CRISP_ROOT)/build/check/,engine.o vacuity.o bounded.o witness.o certify.o equal_nets.o)
 $(CRISP_ADAPTER): $(CRISP_ROOT)/build/check/%.o: $(CRISP_ROOT)/src/check/%.cpp $(CRISP_ROOT)/src/check/ebmc.mk
 	@mkdir -p "$(@D)"
 	$(CXX) -I"$(CRISP_ROOT)/src" $(CP_CXXFLAGS) -c $< -o $@

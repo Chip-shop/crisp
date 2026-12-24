@@ -20,13 +20,16 @@
 #include <ebmc/witness_lasso.h>
 #include <langapi/mode.h>
 #include <solvers/prop/literal_expr.h>
+#include <temporal-logic/normalize_property.h>
 #include <temporal-logic/temporal_logic.h>
 #include <trans-netlist/netlist.h>
+#include <trans-word-level/next_symbol.h>
 #include <util/arith_tools.h>
 #include <util/config.h>
 #include <util/exception_utils.h>
 #include <util/format_expr.h>
 #include <util/json.h>
+#include <util/symbol.h>
 #include <util/ui_message.h>
 #include <verilog/cutpoints.h>
 #include <verilog/sva_expr.h>
@@ -365,6 +368,66 @@ std::vector<std::string> assume_lemmas(ebmc_propertiest& properties, const std::
     return missing;
 }
 
+// The proof of a circular composition may assume a property only up to the current cycle (`now') or before it (`past').
+// An EBMC assumption holds in later cycles as well, so state the target as "it holds in every cycle before which all
+// of them held", with one register for the past. Returns why this is not possible.
+std::vector<std::string> assume_history(transition_systemt& system, ebmc_propertiest& properties,
+                                        const std::string& target, const std::vector<std::string>& now,
+                                        const std::vector<std::string>& past, message_handlert& messages) {
+    std::map<std::string, exprt> holds; // by property, in one cycle
+    holds[target];
+    for (const auto* names : {&now, &past})
+        for (const auto& name : *names) holds[name];
+    std::vector<std::string> missing;
+    Property* goal = nullptr;
+    for (auto& [name, expr] : holds) {
+        const auto found = std::find_if(properties.properties.begin(), properties.properties.end(), [&](const Property& p) {
+            return !p.is_assumption() && id2string(p.name) == name;
+        });
+        if (found == properties.properties.end() || !found->is_unknown()) {
+            missing.push_back(name + (found == properties.properties.end() ? " is not an assertion of the elaborated design"
+                                                                           : ": " + found->status_as_string()));
+            continue;
+        }
+        if (name == target) goal = &*found;
+        ebmc_propertiest single;
+        single.properties.push_back(*found);
+        if (needs_buechi(found->normalized_expr)) {
+            // EBMC names a monitor after its property, and the target gets one more when it is checked.
+            auto symbol = system.symbol_table.lookup_ref(found->identifier);
+            symbol.name = "crisp::past::" + name;
+            single.properties.front().identifier = symbol.name;
+            if (system.symbol_table.add(symbol)) throw std::logic_error("duplicate " + id2string(symbol.name));
+            instrument_buechi(system, single, true, messages);
+        }
+        const auto& always = single.properties.front().normalized_expr;
+        if ((always.id() == ID_sva_always || always.id() == ID_G || always.id() == ID_AG) &&
+            !has_temporal_operator(to_unary_expr(always).op()))
+            expr = to_unary_expr(always).op();
+        else missing.push_back(name + " is not a safety property, which a proof with past needs");
+    }
+    if (!missing.empty()) return missing;
+
+    auxiliary_symbolt state{"crisp::past", bool_typet{}, system.main_symbol->mode};
+    state.module = system.main_symbol->name;
+    state.is_state_var = true;
+    const auto held = state.symbol_expr();
+    if (system.symbol_table.add(std::move(state))) throw std::logic_error("duplicate crisp::past");
+    exprt::operandst current{held}, history{held};
+    for (const auto& name : now) {
+        current.push_back(holds.at(name));
+        history.push_back(holds.at(name));
+    }
+    for (const auto& name : past) history.push_back(holds.at(name));
+    const equal_exprt next{next_symbol_exprt{held}, conjunction(history)};
+    auto& trans = system.trans_expr;
+    trans.init() = and_exprt{trans.init(), held};
+    trans.trans() = and_exprt{trans.trans(), next};
+    system.complete_monitors.push_back({held, next, held.identifier()});
+    goal->normalized_expr = normalize_property(sva_always_exprt{implies_exprt{conjunction(current), holds.at(target)}});
+    return {};
+}
+
 // Spec 47 section 3 / EBMC E47: free each cut net as a fresh input of its
 // width in every cycle, after elaboration and before the reset logic. This is
 // the only place Crisp binds to E47. Each cut net is sent as a "cut" event
@@ -514,6 +577,27 @@ exprt::operandst conjuncts(const exprt& expr) {
     return result;
 }
 
+// The trace of a refuted AIGER property, in the witness file that EBMC wrote for it. Empty if there is none.
+template <typename Literal>
+Trace read_witness(const transition_systemt& system, const netlistt& netlist, const std::string& file, const Literal& literal) {
+    Trace trace;
+    std::ifstream in(file);
+    std::string line;
+    if (!system.hwmcc_order || system.hwmcc_order->btor2 || !std::getline(in, line) || !std::getline(in, line)) return trace;
+    const auto read = [&](const std::vector<irep_idt>& names, std::map<unsigned, bool>& cycle) {
+        for (std::size_t i = 0; i < names.size() && i < line.size(); ++i)
+            if (const auto found = netlist.var_map.map.find(names[i]); found != netlist.var_map.map.end() && line[i] != 'x')
+                cycle[literal(found->second.bits.at(0).current)] = line[i] == '1';
+    };
+    std::map<unsigned, bool> start;
+    if (std::getline(in, line)) read(system.hwmcc_order->states, start);
+    while (std::getline(in, line) && line != ".") {
+        trace.push_back(std::exchange(start, {}));
+        read(system.hwmcc_order->inputs, trace.back());
+    }
+    return trace;
+}
+
 // certify on: write the design as an AIGER file and let certify.cpp add the evidence for the verdict. All circuits of
 // a proof are parts of this one netlist. A cut net that is not a register is an input here, and its driver a
 // constraint of its own, which the steps that cut the net leave out.
@@ -522,30 +606,44 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     if (system.slot_trace || task.four_state.value)
         throw std::runtime_error("event slots and four-state values have no certificate");
     const auto& steps = plan.steps;
-    const auto& goal = steps.empty() ? task.properties.front().value : steps.back().property;
-    std::vector<std::vector<cutpointt>> cuts;
-    std::map<irep_idt, exprt::operandst> drivers; // of the cut nets
-    for (const auto& step : steps) {
+    const auto& goal = steps.empty() ? task.properties.front().value : steps[plan.goal].property;
+    // EBMC walks through the whole design for each call, so all plain names are resolved in one.
+    const auto resolve = [&](const std::set<std::string>& patterns) {
         auto trial = system;
         trial.main_symbol = &trial.symbol_table.lookup_ref(system.main_symbol->name);
-        if (!apply_cuts(trial, task, step.cuts, reporter, messages, &cuts.emplace_back()))
-            throw std::runtime_error("cannot apply the cuts of " + step.id);
-    }
+        std::vector<cutpointt> cuts;
+        if (!apply_cuts(trial, task, {patterns.begin(), patterns.end()}, reporter, messages, &cuts))
+            throw std::runtime_error("cannot apply the cuts");
+        return cuts;
+    };
+    std::map<std::string, std::vector<cutpointt>> cuts; // by pattern
+    std::set<std::string> names;
+    for (const auto& step : steps)
+        for (const auto& pattern : step.cuts)
+            if (pattern.find_first_of("*?") == std::string::npos) names.insert(pattern);
+            else if (!cuts.count(pattern)) cuts[pattern] = resolve({pattern});
+    const auto named = names.empty() ? std::vector<cutpointt>{} : resolve(names);
+    for (const auto& cut : named) cuts[cut.name] = {cut};
+    for (const auto& cut : named) cuts.try_emplace(cut.name.substr(cut.name.find('.') + 1), 1, cut); // without the top module
     // The connection of a child's input port is its driver, not a constraint on a free input.
     for (const auto& port : system.verilog_bound_input_ports)
         system.symbol_table.get_writeable_ref(port).is_input = false;
-    for (const auto& records : cuts)
-        for (const auto& cut : records) {
-            if (cut.kind == cutpointt::kindt::STATE || drivers.count(cut.identifier)) continue;
-            auto before = system.trans_expr.invar();
-            apply_cutpoints(system, {cut.name}, {}, messages);
-            auto& driver = drivers[cut.identifier];
-            const auto kept = conjuncts(system.trans_expr.invar());
-            auto next = kept.begin();
-            for (const auto& conjunct : conjuncts(before))
-                if (next != kept.end() && *next == conjunct) ++next;
-                else driver.push_back(conjunct);
-        }
+    std::map<irep_idt, exprt::operandst> drivers; // of the cut nets
+    std::set<std::string> nets;
+    for (const auto& [pattern, records] : cuts)
+        for (const auto& cut : records)
+            if (cut.kind != cutpointt::kindt::STATE && nets.insert(cut.name).second) drivers[cut.identifier];
+    const auto before = conjuncts(system.trans_expr.invar());
+    if (!nets.empty()) apply_cutpoints(system, {nets.begin(), nets.end()}, {}, messages);
+    const auto kept = conjuncts(system.trans_expr.invar());
+    auto next = kept.begin();
+    for (const auto& conjunct : before) {
+        if (next != kept.end() && *next == conjunct) { ++next; continue; }
+        if (conjunct.is_true()) continue;
+        const auto* net = &to_equal_expr(conjunct).lhs(); // EBMC removes equations of the net or of parts of it
+        while (net->id() != ID_symbol) net = &net->operands().front();
+        drivers.at(to_symbol_expr(*net).get_identifier()).push_back(conjunct);
+    }
     if (task.reset) language.apply_reset(task, system);
     auto properties = ebmc_propertiest::from_command_line(cmd, system, messages);
     std::set<std::string> targets{goal};
@@ -597,8 +695,9 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     output_aiger(netlist, properties, (dir / "top.aag").string());
     std::ofstream(dir / "assumptions.json") << assumptions << '\n';
     const auto top = read_top(dir);
+    std::optional<Trace> run;
     if (steps.empty()) {
-        write_counterexample(*top, dir, messages);
+        run = read_witness(system, netlist, plan.witness, aiger_literal);
     } else {
         std::set<unsigned> defined;
         const auto bits = [&](const irep_idt& net, std::set<unsigned>& to) {
@@ -614,13 +713,18 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
             StepCircuit circuit;
             circuit.bad = holds.at(steps[i].property) ^ 1;
             for (const auto use : steps[i].uses) circuit.lemmas.push_back(holds.at(steps[use].property));
-            for (const auto& cut : cuts[i])
-                if (cut.kind == cutpointt::kindt::STATE) bits(cut.identifier, circuit.free);
-                else circuit.dropped.insert("crisp::driver::" + id2string(cut.identifier));
+            for (const auto use : steps[i].past) circuit.past.push_back(holds.at(steps[use].property));
+            for (const auto& pattern : steps[i].cuts)
+                for (const auto& cut : cuts.at(pattern))
+                    if (cut.kind == cutpointt::kindt::STATE) bits(cut.identifier, circuit.free);
+                    else circuit.dropped.insert("crisp::driver::" + id2string(cut.identifier));
             circuits.push_back(std::move(circuit));
         }
-        write_proof(*top, circuits, defined, plan, dir, task.thread.value);
+        run = write_proof(*top, circuits, defined, plan, dir, task.thread.value);
+        if (run)
+            for (const auto& step : steps) fs::remove_all(dir / step.id);
     }
+    if (run) write_counterexample(*top, dir, messages, *run);
     fs::rename(dir, scratch / "cert");
 }
 
@@ -698,7 +802,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             record << std::quoted(id2string(p.name)) << std::quoted(p.location.as_string());
             reporter.send(0, "assumption", record.str());
         }
-    for (const auto& why : assume_lemmas(properties, obligation.assume)) {
+    for (const auto& why : obligation.past
+             ? assume_history(*system, properties, task.properties.front().value, obligation.assume, *obligation.past, messages)
+             : assume_lemmas(properties, obligation.assume)) {
         reporter.send(0, "unsupported", "lemma " + why);
         return;
     }
@@ -739,6 +845,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         // A composed proof's review sheet names where each target is written (spec 47 rule 6).
         if (!task.obligations.empty()) reporter.send(index, "location", p.location.as_string());
     }
+    reporter.send(0, "announced");
     if (ids.empty()) return;
 
     const auto publish_vacuity = [&](const irep_idt& id, const std::string& value) {

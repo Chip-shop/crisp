@@ -205,7 +205,8 @@ void check_options(Task& task) {
 }
 
 // Spec 47 rule 3: the use graph is acyclic and refers only to earlier
-// obligations, so file order is a topological order.
+// obligations, so file order is a topological order. past may refer to any obligation: each use then goes to an
+// earlier cycle, or stays in the cycle and goes to an earlier obligation (McMillan's circular rule).
 void check_uses(const std::vector<Obligation>& obligations) {
     std::map<std::string, std::size_t> index;
     for (std::size_t i = 0; i < obligations.size(); ++i) index.emplace(obligations[i].name.value, i);
@@ -223,7 +224,7 @@ void check_uses(const std::vector<Obligation>& obligations) {
                 const auto start = std::find(path.begin(), path.end(), next->second);
                 for (auto it = start; it != path.end(); ++it) cycle += obligations[*it].name.value + " -> ";
                 obligation_error(use, obligations[node].name.value, "use cycle: " + cycle + use.value +
-                                 "; circular assume-guarantee is not supported (spec 47 rule 3)");
+                                 "; a cycle needs past, which assumes a property in earlier cycles only");
             }
             if (state[next->second] == 0) visit(next->second);
         }
@@ -234,6 +235,9 @@ void check_uses(const std::vector<Obligation>& obligations) {
         if (state[i] == 0) visit(i);
     for (std::size_t i = 0; i < obligations.size(); ++i) {
         const auto& obligation = obligations[i];
+        for (const auto& past : obligation.past)
+            if (!index.count(past.value))
+                obligation_error(past, obligation.name.value, "past: unknown obligation '" + past.value + "'");
         for (const auto& use : obligation.uses) {
             const auto found = index.find(use.value);
             if (found == index.end())

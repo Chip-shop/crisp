@@ -65,6 +65,7 @@ struct Obligation {
     std::optional<Setting<std::uint64_t>> depth;
     std::optional<Setting<std::string>> property;
     std::vector<Setting<std::string>> cuts, uses;
+    std::vector<Setting<std::string>> past; // assumed in all earlier cycles only; may be circular
     std::optional<Setting<std::string>> for_each;
 };
 

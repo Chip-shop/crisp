@@ -1389,7 +1389,7 @@ done
 
 # certify on: without its tools the task does not start.
 CRISP_VMC_CHECK=$work/none run 2 certify
-has 'certify.salt:7: [options] certify on: vmc-check not found; set CRISP_VMC_CHECK or add its directory to PATH' err
+has 'certify.salt:8: [options] certify on: vmc-check not found; set CRISP_VMC_CHECK or add its directory to PATH' err
 # With them, the verified checker decides a certificate of each verdict. A wrong certificate, or none, is reported.
 vmc_check=$(command -v "${CRISP_VMC_CHECK:-vmc-check}") || vmc_check=
 cadical=$(command -v "${CRISP_CADICAL:-cadical}") || cadical=
@@ -1414,6 +1414,13 @@ else
     if command -v "${CRISP_ABC:-yosys-abc}" >/dev/null; then
         [[ -s crisp-out/certify_verdicts/cert/certify.p_even/proof/inv.aig ]]
         has '  certificate  certify.p_even  VERIFIED SAFE  crisp-out/certify_verdicts/cert/certify.p_even'
+        # Properties that k-induction leaves open, one with an obligation of its own for its equal nets.
+        run 1 certify open
+        [[ $(grep -c '  decided by its certificate  ' out) == 3 ]]
+        has '  certificate  certify.p_even  VERIFIED SAFE'
+        has '  certificate  certify.p_low  VERIFIED UNSAFE'
+        has '  certificate  certify.p_twin  VERIFIED SAFE'
+        [[ -s crisp-out/certify_open/cert/certify.p_twin/proof.equal/circuit.aig ]]
     fi
     cert=crisp-out/certify_verdicts/cert/certify.p_low
     [[ $("$vmc_check" cex "$cert/top.aag" "$cert/witness") == 'VERIFIED UNSAFE' ]]
@@ -1440,13 +1447,26 @@ else
     tampered "$unhashed : > first/kstep.lrat" compose tampered/manifest.json
     tampered "$unhashed cp second/circuit.aig first/circuit.aig" compose tampered/manifest.json
     tampered "$unhashed sed -i 's/\"hop\": 2/\"hop\": 0/' manifest.json" compose tampered/manifest.json
-    tampered "$unhashed sed -i '0,/\"inputs\": \[14, 20,/s//\"inputs\": [20, 14,/' manifest.json" compose tampered/manifest.json
+    tampered "$unhashed sed -i '0,/\"inputs\": \[\([0-9]*\), \([0-9]*\),/s//\"inputs\": [\2, \1,/' manifest.json" compose tampered/manifest.json
     # The manifest covers the list of the design's assumptions.
     run 0 compose-assume certified
     cert=crisp-out/compose-assume_certified/cert/compose_assume.p_goal
     has "  certificate  compose_assume.p_goal  VERIFIED SAFE  $cert"
     has '"name": "compose_assume.u_cell.a_room"' "$cert/assumptions.json"
     tampered "echo '[]' > assumptions.json" compose tampered/manifest.json
+    # A circular proof. It is wrong if the stages assume each other in the same cycle, or if neither range holds.
+    run 0 certify-circular ring
+    cert=crisp-out/certify-circular_ring/cert/circular.p_sum
+    has "  certificate  circular.p_sum  VERIFIED SAFE  $cert"
+    [[ $(grep -o strict_past "$cert/manifest.json" | wc -l) == 2 ]]
+    tampered "$unhashed sed -i 's/strict_past/same_cycle/' manifest.json" compose tampered/manifest.json
+    has 'same-cycle use of right needs a larger hop'
+    run 3 certify-circular broken
+    has '  obligation left  refuted'
+    has '  circular.p_sum  unknown'
+    run 1 certify-model
+    has '  certificate  output0  VERIFIED UNSAFE  crisp-out/certify-model/cert/output0'
+    has '  certificate  output1  VERIFIED SAFE  crisp-out/certify-model/cert/output1'
     # Crisp reports the answer of vmc-check, here on empty proofs.
     printf '#!/bin/sh\n: > "$4"\nexit 20\n' > no-proof
     chmod +x no-proof
@@ -1628,7 +1648,7 @@ run 2 clock-gate invalid
 has 'ENV1/ENV2 port binding mismatch' err
 
 # Verilog tasks write no HWMCC witness.
-[[ -z $(find crisp-out -name '*.cex' ! -path 'crisp-out/model_*') ]]
+[[ -z $(find crisp-out -name '*.cex' ! -path 'crisp-out/model_*' ! -path 'crisp-out/certify-model/*') ]]
 
 python3 "$root/tests/cases/progress.py" "$root"
 echo 'EBMC cases passed (Specs 3, 8, 11, 18, 19, 20, 21, 23, 25, 29, 30, 47, 50, 55, and 56).'
