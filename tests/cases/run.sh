@@ -1466,9 +1466,37 @@ else
     [[ $(grep -o strict_past "$cert/manifest.json" | wc -l) == 2 ]]
     tampered "$unhashed sed -i 's/strict_past/same_cycle/' manifest.json" compose tampered/manifest.json
     has 'same-cycle use of right needs a larger hop'
-    run 3 certify-circular broken
+    # The verified checker names the obligations whose traces break the proof. They do not refute the goal.
+    CRISP_ABC=$work/none run 3 certify-circular broken
+    cert=crisp-out/certify-circular_broken/cert/circular.p_sum
     has '  obligation left  refuted'
     has '  circular.p_sum  unknown'
+    has "  certificate  circular.p_sum  VERIFIED BLAME left  $cert/left/witness"
+    has "  certificate  circular.p_sum  VERIFIED BLAME right  $cert/right/witness"
+    [[ $(grep -c '  certificate  ' out) == 2 ]]
+    [[ $("$vmc_check" compose-cex "$cert/manifest.json" left "$cert/left/witness") == 'VERIFIED BLAME left' ]]
+    blame="compose-cex tampered/manifest.json"
+    unhashed="sed -i '/sha256/,\$d' manifest.json; sed -i '\$s/,\$/}/' manifest.json;"
+    for change in ":" "sed -i '4,\$s/1/0/g' left/witness" "sed -i 4d left/witness"; do
+        [[ $change != : ]] && id=left || id=sum # the first one blames an obligation that has nothing to do with the trace
+        tampered "$unhashed $change" $blame $id tampered/left/witness
+        has 'counterexample check failed'
+    done
+    tampered "cp sum/circuit.aig left/circuit.aig" $blame left tampered/left/witness
+    has "SHA-256 of 'left/circuit.aig' does not match"
+    # A reduction that is good enough for a proof: it leaves out a constraint of the design.
+    tampered "$unhashed '$vmc_check' aag red.aig | awk 'NR == 1 { k = \$3 + \$4 + \$5 + \$7 + 2; \$8-- } NR != k' > r; mv r red.aig" \
+        $blame left tampered/left/witness
+    has 'the reduction is not exact, so counterexamples do not carry over'
+    if command -v "${CRISP_ABC:-yosys-abc}" >/dev/null; then
+        # A run of the design that violates the goal does refute it.
+        run 1 certify-circular broken
+        has '  circular.p_sum  refuted'
+        has "  certificate  circular.p_sum  VERIFIED CEX  $cert"
+        has "  certificate  circular.p_sum  VERIFIED BLAME left in the design  $cert"
+        tampered "$unhashed sed -i '4,\$s/1/0/g' witness" $blame tampered/witness
+        has 'REJECTED: not a counterexample'
+    fi
     run 1 certify-model
     has '  certificate  output0  VERIFIED UNSAFE  crisp-out/certify-model/cert/output0'
     has '  certificate  output1  VERIFIED SAFE  crisp-out/certify-model/cert/output1'

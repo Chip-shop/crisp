@@ -116,6 +116,8 @@ property to `crisp-out/<task>/cert/<property>/` and runs `vmc-check` on it, a ch
 | Result | Meaning |
 |---|---|
 | `VERIFIED SAFE`, `VERIFIED UNSAFE` | `vmc-check` accepted the proof or the counterexample |
+| `VERIFIED CEX` | a composed proof fails, and `vmc-check` accepted a counterexample of the design; the goal is `refuted` |
+| `VERIFIED BLAME ID` | a composed proof fails: obligation `ID` violates its contract, see below |
 | `REJECTED` | `vmc-check` refused the certificate; exit status 2 |
 | `none` | no certificate, with the reason; exit status 3 unless a property is refuted |
 
@@ -130,6 +132,23 @@ reduction, and its verdict is about `top.aag`. The proofs are binary LRAT, witho
 does not need. CaDiCaL proves the properties; that each module is a part of the design, Crisp proves itself, since
 copies of a gate with equal inputs are equal.
 
+If a composed proof fails, because an obligation is refuted or open, the certificate says why. It has no proofs; each
+refuted obligation has its trace in `ID/witness`, a run of `ID/circuit.aig`. ABC, if it is installed, searches for a
+counterexample of the whole design for at most 30 s and a quarter of the time left; it is `witness`, a run of `red.aig`.
+
+```text
+  certificate  top.p_goal  VERIFIED CEX  crisp-out/proof/cert/top.p_goal
+  certificate  top.p_goal  VERIFIED BLAME sender in the design  crisp-out/proof/cert/top.p_goal
+  certificate  top.p_goal  VERIFIED BLAME sender  crisp-out/proof/cert/top.p_goal/sender/witness
+```
+
+`VERIFIED BLAME ID in the design`: in this run of the design, the contract of `ID` is the first one that fails.
+`VERIFIED BLAME ID`: the guarantee of `ID` fails in a run of its circuit that satisfies its assumptions, so no proof of
+this obligation exists. This does not refute the goal, and `vmc-check` does not test here that the circuit is a part
+of the design. Check them again with `vmc-check compose-cex manifest.json witness` and
+`vmc-check compose-cex manifest.json ID ID/witness`. Here `red.aig` keeps all constraints of the design: a
+counterexample that breaks one is none, and `vmc-check` rejects a reduction without it.
+
 The certificate covers `top.aag`, not the translation from Verilog to it. Assumptions are constraints of
 that file, and so are the drivers of cut nets; `vmc-check` does not test whether they contradict each other.
 `assumptions.json` lists the assumptions in the design: the name, the location, and the name of the constraint
@@ -139,7 +158,7 @@ Crisp needs these programs, from `PATH` or from the file that the variable names
 
 | Program | Variable | Use |
 |---|---|---|
-| `vmc-check` | `CRISP_VMC_CHECK` | the checker; it must know the field `coi` of a manifest |
+| `vmc-check` | `CRISP_VMC_CHECK` | the checker; it must know the field `coi` of a manifest and `compose-cex` |
 | `cadical` | `CRISP_CADICAL` | CaDiCaL, for the LRAT proofs; Lean 4 includes it |
 | `yosys-abc` | `CRISP_ABC` | optional: ABC, for an invariant when k-induction up to `depth` (without one, 1) fails |
 

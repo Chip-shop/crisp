@@ -598,6 +598,42 @@ Trace read_witness(const transition_systemt& system, const netlistt& netlist, co
     return trace;
 }
 
+// certify on: the values in the trace of a refuted obligation, one line for each: cycle, name, bits from the lowest.
+// write_blame needs only some of them, so a value that is not a plain number is left out.
+void write_violation(const trans_tracet& trace, const fs::path& file) {
+    std::ofstream out(file);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    const auto last = trace.get_min_failing_timeframe().value_or(trace.states.size() - 1);
+    for (std::size_t t = 0; t <= last; ++t)
+        for (const auto& [lhs, rhs, location] : trace.states[t].assignments) {
+            if (lhs.id() != ID_symbol) continue;
+            std::string bits;
+            if (rhs.is_true() || rhs.is_false()) bits = rhs.is_true() ? "1" : "0";
+            else if (const auto width = verilog_bits_opt(rhs.type()); const auto value = numeric_cast<mp_integer>(rhs)) {
+                if (!width) continue;
+                for (mp_integer bit = 0, rest = *value < 0 ? *value + power(2, *width) : *value; bit < *width; ++bit, rest /= 2)
+                    bits += rest.is_odd() ? '1' : '0';
+            } else continue;
+            out << t << ' ' << std::quoted(id2string(to_symbol_expr(lhs).get_identifier())) << ' ' << bits << '\n';
+        }
+}
+
+template <typename Literal>
+Trace read_violation(const netlistt& netlist, const std::string& file, const Literal& literal) {
+    Trace trace;
+    std::ifstream in(file);
+    std::size_t t;
+    std::string name, bits;
+    while (in >> t >> std::quoted(name) >> bits) {
+        trace.resize(std::max(trace.size(), t + 1));
+        const auto found = netlist.var_map.map.find(name);
+        if (found == netlist.var_map.map.end()) continue;
+        for (std::size_t i = 0; i < std::min(bits.size(), found->second.bits.size()); ++i)
+            trace[t][literal(found->second.bits[i].current)] = bits[i] == '1';
+    }
+    return trace;
+}
+
 // certify on: write the design as an AIGER file and let certify.cpp add the evidence for the verdict. All circuits of
 // a proof are parts of this one netlist. A cut net that is not a register is an input here, and its driver a
 // constraint of its own, which the steps that cut the net leave out.
@@ -606,7 +642,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     if (system.slot_trace || task.four_state.value)
         throw std::runtime_error("event slots and four-state values have no certificate");
     const auto& steps = plan.steps;
-    const auto& goal = steps.empty() ? task.properties.front().value : steps[plan.goal].property;
+    const auto& goal = task.properties.front().value;
     // EBMC walks through the whole design for each call, so all plain names are resolved in one.
     const auto resolve = [&](const std::set<std::string>& patterns) {
         auto trial = system;
@@ -720,7 +756,10 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
                     else circuit.dropped.insert("crisp::driver::" + id2string(cut.identifier));
             circuits.push_back(std::move(circuit));
         }
-        run = write_proof(*top, circuits, defined, plan, dir, task.thread.value);
+        std::vector<Trace> violations;
+        for (const auto& step : steps) violations.push_back(read_violation(netlist, step.violation, aiger_literal));
+        if (plan.blame) write_blame(*top, circuits, violations, plan, dir, task.thread.value);
+        else run = write_proof(*top, circuits, defined, plan, dir, task.thread.value);
         if (run)
             for (const auto& step : steps) fs::remove_all(dir / step.id);
     }
@@ -912,6 +951,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             wave.exceptions(std::ios::badbit | std::ios::failbit);
             write_wave(*p.witness_trace, message, ns, wave);
             wave.close();
+            if (task.certify.value && !task.obligations.empty())
+                write_violation(*p.witness_trace, scratch / (std::to_string(index) + ".violation"));
             // Spec 56: the HWMCC witness of a model file, from the front end's
             // own transition system. It is extra evidence, never a condition.
             if (model_input) {
