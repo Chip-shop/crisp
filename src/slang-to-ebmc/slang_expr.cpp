@@ -2985,9 +2985,16 @@ exprt expr_lowerert::element_select(
   // original width and sign until the bounds check.
   if(four_state && index && !array && outside())
     index.reset();
-  auto selector = four_state && index
-                    ? exprt{from_integer(*index, integer_typet{})}
-                    : expression(s.selector());
+  // An index from a constant table, as in data[Perm[k]]. Native would
+  // evaluate the entire table again for each select.
+  const auto written = s.selector().unwrapImplicitConversions().kind;
+  const bool table = index && (written == ExpressionKind::ElementSelect ||
+                               written == ExpressionKind::RangeSelect);
+  auto selector =
+    four_state && index ? exprt{from_integer(*index, integer_typet{})}
+    : table             ? exprt{from_integer(
+                *index, integral_type(types.type(*s.selector().type, at)))}
+                        : expression(s.selector());
   if(!four_state && is_four_valued(selector))
     ctx.gap(at, "four-state select index");
   if(array)
