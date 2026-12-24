@@ -142,6 +142,15 @@ void expr_lowerert::widen(SourceLocation at, std::string what) const
     ctx.recovery.widen(at, std::move(what));
 }
 
+// A value that is free at each evaluation, like any read of X
+static exprt free_value(const typet &type)
+{
+  const auto zero = from_integer(0, type);
+  auto unknown = div_exprt{zero, zero};
+  set_free_x_read(unknown);
+  return std::move(unknown);
+}
+
 static typet vector_type(uint64_t width, bool four_state)
 {
   return four_state ? typet{verilog_unsignedbv_typet{width}}
@@ -1676,6 +1685,12 @@ exprt expr_lowerert::call_expression(const CallExpression &invocation) const
       function != system_functiont::signedness_cast &&
       function != system_functiont::sampled)
       ctx.gap(at, "system call with --four-state");
+  }
+  if(name == "$fopen" && system && !procedure.subroutine)
+  {
+    // No file exists here. The descriptor can take any value.
+    ctx.recovery.widen(at, "free $fopen");
+    return free_value(types.type(*invocation.type, at));
   }
   if(function == system_functiont::enum_method)
   {

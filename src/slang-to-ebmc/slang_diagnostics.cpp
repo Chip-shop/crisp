@@ -58,12 +58,99 @@ verilog_statementt sva_lowerert::diagnostic_assertion(
 
 bool display_task(std::string_view name)
 {
-  return name == "$display" || name == "$write" || name == "$strobe";
+  static const std::set<std::string_view> tasks{
+    "$display",
+    "$write",
+    "$strobe",
+    "$fdisplay",
+    "$fwrite",
+    "$fstrobe",
+    "$fflush",
+    "$fclose"};
+  return tasks.contains(name);
+}
+
+// $sformat into a local string, which has no storage and no other use
+bool formats_string(const CallExpression &call)
+{
+  const auto name = call.getSubroutineName();
+  if((name != "$sformat" && name != "$swrite") || call.arguments().empty())
+    return false;
+  const auto *target = &call.arguments().front()->unwrapImplicitConversions();
+  if(const auto *output = target->as_if<AssignmentExpression>())
+    target = &output->left();
+  const auto *ref = target->as_if<NamedValueExpression>();
+  return ref && ref->type->isString() &&
+         VariableSymbol::isKind(ref->symbol.kind) &&
+         ref->symbol.getParentScope()->asSymbol().kind ==
+           SymbolKind::StatementBlock;
 }
 
 bool severity_task(std::string_view name)
 {
   return name == "$warning" || name == "$error" || name == "$fatal";
+}
+
+// Whether a statement can only report, without updates, waits or user calls.
+// A report that decides a check, not only a message, sets `checks`. With
+// `exprs`, a branch excluded by a constant condition may contain anything.
+static bool
+only_reports(const Statement &s, bool &checks, const expr_lowerert *exprs)
+{
+  const auto reports = [&](const Statement *part)
+  { return !part || only_reports(*part, checks, exprs); };
+  if(s.kind == StatementKind::Empty)
+    return true;
+  if(const auto *block = s.as_if<BlockStatement>())
+    return block->blockKind == StatementBlockKind::Sequential &&
+           reports(&block->body);
+  if(const auto *list = s.as_if<StatementList>())
+    return std::ranges::all_of(list->list, reports);
+  if(const auto *branch = s.as_if<ConditionalStatement>())
+  {
+    if(
+      branch->conditions.size() != 1 || branch->conditions.front().pattern ||
+      has_effect(*branch->conditions.front().expr, false))
+      return false;
+    const auto value =
+      exprs ? exprs->integer_constant(*branch->conditions.front().expr)
+            : std::nullopt;
+    return (value == 0 || reports(&branch->ifTrue)) &&
+           (value.value_or(0) != 0 || reports(branch->ifFalse));
+  }
+  if(const auto *check = s.as_if<ImmediateAssertionStatement>())
+  {
+    checks = true;
+    return !has_effect(check->cond, false) && reports(check->ifTrue) &&
+           reports(check->ifFalse);
+  }
+  const auto *action = s.as_if<ExpressionStatement>();
+  const auto *call = action ? action->expr.as_if<CallExpression>() : nullptr;
+  if(!call || !call->isSystemCall())
+    return false;
+  const auto name = call->getSubroutineName();
+  checks |= severity_task(name);
+  return (display_task(name) || name == "$info" || severity_task(name)) &&
+         std::ranges::none_of(
+           call->arguments(),
+           [](const Expression *arg) { return has_effect(*arg, false); });
+}
+
+bool display_process(const ProceduralBlockSymbol &p)
+{
+  const auto *timed = p.getBody().as_if<TimedStatement>();
+  bool checks = false;
+  return (p.procedureKind == ProceduralBlockKind::Always ||
+          p.procedureKind == ProceduralBlockKind::AlwaysFF) &&
+         timed && !level_sensitive(timed->timing) &&
+         only_reports(timed->stmt, checks, nullptr) && !checks;
+}
+
+// There is no simulation shutdown step in a cycle model. Discard a final
+// block only if it cannot update anything.
+bool statement_lowerert::final_block(const Statement &body, bool &checks) const
+{
+  return only_reports(body, checks, &exprs);
 }
 
 static void check_diagnostic_argument(
@@ -153,7 +240,7 @@ verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
   // Only the explicit diagnostic policy preserves a standalone write.
   // A display task can disappear only if every argument is inert.
   verilog_statementt block{ID_block};
-  for(const auto *arg : call.arguments())
+  for(const auto *arg : call.arguments().subspan(formats_string(call) ? 1 : 0))
   {
     const auto &expr = arg->unwrapImplicitConversions();
     const auto at = expr.sourceRange.start();

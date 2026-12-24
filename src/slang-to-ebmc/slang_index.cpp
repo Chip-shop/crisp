@@ -235,8 +235,9 @@ void design_indext::index_process(
       record(block->as<ClockingBlockSymbol>().getEvent());
   }
   else if(
-    p.procedureKind == ProceduralBlockKind::AlwaysFF ||
-    p.procedureKind == ProceduralBlockKind::Always)
+    (p.procedureKind == ProceduralBlockKind::AlwaysFF ||
+     p.procedureKind == ProceduralBlockKind::Always) &&
+    !display_process(p))
   {
     const auto *stmt = p.getBody().as_if<TimedStatement>();
     if(stmt && !event_clocks)

@@ -6,6 +6,7 @@
 namespace slang_to_ebmc
 {
 bool display_task(std::string_view);
+bool formats_string(const CallExpression &);
 bool severity_task(std::string_view);
 
 /// The declared names and the clock of a module, for injected properties
@@ -67,6 +68,7 @@ private:
   struct branchingt;
   verilog_statementt
   statement(const Statement &s, bool interface_scope = false);
+  bool final_block(const Statement &, bool &checks) const;
   exprt event_term(const TimingControl &timing) const;
   exprt explicit_event(const TimedStatement &) const;
   void timed_initial(const ProceduralBlockSymbol &, const TimingControl &);

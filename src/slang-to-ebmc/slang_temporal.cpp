@@ -1260,6 +1260,11 @@ clock_auditt audit_clock_domains(Compilation &compilation)
       if(!s.isUninstantiated)
         v.visitDefault(s);
     },
+    [&](auto &v, const ProceduralBlockSymbol &p)
+    {
+      if(!display_process(p))
+        v.visitDefault(p);
+    },
     [&](auto &v, const TimedStatement &s)
     {
       const auto reset = async_reset(s, true);
