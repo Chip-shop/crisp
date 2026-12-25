@@ -17,6 +17,11 @@ class message_handlert;
 
 namespace crisp::check {
 
+// The programs that certify on runs and the IC3 backends, from the environment: CRISP_VMC_CHECK, CRISP_CADICAL and
+// CRISP_IC3_BACKEND, which is builtin, abc (CRISP_ABC), ric3 (CRISP_RIC3) or external:COMMAND. Without it, this is builtin,
+// and ABC as well if it is installed. Throws std::runtime_error if something is missing.
+Certification certification_tools();
+
 // DIR/top.aag: the design, with the goal as its bad state.
 std::shared_ptr<aiger> read_top(const std::filesystem::path& dir);
 
@@ -40,9 +45,13 @@ struct StepCircuit {
 std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>&, const std::set<unsigned>& defined,
                                  const Certification&, const std::filesystem::path& dir, std::size_t threads);
 
+// Look for a proof of TOP with the IC3 backend. If CaDiCaL confirms it, write it to DIR as EBMC's --ic3-cert-dir does, for
+// ProofStep::invariant, and return true. A run to the bad state does not count.
+bool find_invariant(aiger& top, const Certification&, const std::filesystem::path& dir);
+
 // Write why a composed proof fails: DIR/manifest.json without proofs, the circuits of the steps with all constraints, and
-// DIR/<step>/witness for each step with a trace that violates it, a run of its own circuit. If ABC finds a run of the
-// design to its bad state in a short time, it is DIR/witness.
+// DIR/<step>/witness for each step with a trace that violates it, a run of its own circuit. If the IC3 backend finds a run of
+// the design to its bad state in a short time, it is DIR/witness.
 void write_blame(aiger& top, const std::vector<StepCircuit>&, const std::vector<Trace>& violations, const Certification&,
                  const std::filesystem::path& dir, std::size_t threads);
 

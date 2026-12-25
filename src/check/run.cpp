@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "certify.hpp"
 #include "engine.hpp"
 #include "process.hpp"
 #include "sha256.hpp"
@@ -348,14 +349,6 @@ Wait local_check(ResidentChild& resident, const front::Task& local, const fs::pa
     return run_worker(local, dir, deadline, events, operation);
 }
 
-// A program that certify on runs: the file that VARIABLE names, or else the one in PATH. Empty if there is none.
-std::string certify_tool(const char* variable, const char* program) {
-    const char* file = std::getenv(variable);
-    if (!file) return find_on_path(program);
-    const auto path = fs::absolute(file);
-    return ::access(path.c_str(), X_OK) == 0 && fs::is_regular_file(path) ? path.string() : "";
-}
-
 void check_options(const front::Task& task) {
     if (!task.params.empty()) {
         const auto& param = task.params.front();
@@ -386,11 +379,12 @@ void check_options(const front::Task& task) {
         throw std::runtime_error("smart only is not supported");
     if (task.certify.value) {
         const auto& source = task.certify.source.value();
-        for (const auto& [variable, program] : {std::pair{"CRISP_VMC_CHECK", "vmc-check"}, {"CRISP_CADICAL", "cadical"}})
-            if (certify_tool(variable, program).empty())
-                throw std::runtime_error(source.file.string() + ":" + std::to_string(source.line) +
-                                         ": [options] certify on: " + program + " not found; set " + variable +
-                                         " or add its directory to PATH, or write certify off");
+        try {
+            certification_tools();
+        } catch (const std::exception& error) {
+            throw std::runtime_error(source.file.string() + ":" + std::to_string(source.line) +
+                                     ": [options] certify on: " + error.what() + ", or write certify off");
+        }
     }
 }
 
@@ -1069,9 +1063,12 @@ public:
             local.properties = {{claim.property, task_.certify.source}};
             const auto until = now + (deadline - now) / rounds * (i / threads_ + 1);
             ObligationInputs inputs;
-            inputs.certification = {claim.steps, claim.goal, certify_tool("CRISP_VMC_CHECK", "vmc-check"),
-                                    certify_tool("CRISP_CADICAL", "cadical"), certify_tool("CRISP_ABC", "yosys-abc"),
-                                    until, claim.witness, claim.status == "blame"};
+            auto& plan = inputs.certification = certification_tools();
+            plan.steps = claim.steps;
+            plan.goal = claim.goal;
+            plan.deadline = until;
+            plan.witness = claim.witness;
+            plan.blame = claim.status == "blame";
             const auto dir = scratch_ / ("certify" + std::to_string(runs_++));
             pool_.add({local, dir, until, EngineRun::certify, inputs,
                        [this, local, dir, until, claim, &lines](const Wait& wait, const TaskEvents&, double) {
@@ -1129,7 +1126,7 @@ private:
         // Run vmc-check and return its answer, or an empty one if it did not end well.
         const auto log = dir / "vmc-check.log";
         const auto ask = [&](std::vector<std::string> args) {
-            args.insert(args.begin(), certify_tool("CRISP_VMC_CHECK", "vmc-check"));
+            args.insert(args.begin(), certification_tools().vmc_check);
             const auto checked = run_tool(local, args, deadline, [&] {
                 // One obligation per thread, each with formulas about the whole circuit.
                 ::setenv("LEAN_NUM_THREADS", std::to_string(local.thread.value).c_str(), 0);
@@ -1523,15 +1520,14 @@ private:
     }
 
     // certify on: the obligations behind a proof that fails, if there is a trace against one of them, or one is open
-    // and ABC can search for a run of the design that violates the goal. One whose
+    // and the IC3 backend can search for a run of the design that violates the goal. One whose
     // assumptions are not known, because EBMC did not list the instances of an obligation that it uses, is left out.
     std::optional<Claim> blame() const {
         std::vector<std::size_t> chain;
-        const bool search = !certify_tool("CRISP_ABC", "yosys-abc").empty();
         bool failed = false;
         for (std::size_t i = 0; i < outcomes_.size(); ++i) {
             if (outcomes_[i].listed) chain.push_back(i);
-            for (const auto& run : outcomes_[i].runs) failed |= !run.violation.empty() || (search && run.status == "unknown");
+            for (const auto& run : outcomes_[i].runs) failed |= !run.violation.empty() || run.status == "unknown";
         }
         if (!failed) return std::nullopt;
         for (std::size_t before = 0; before != chain.size();) {
