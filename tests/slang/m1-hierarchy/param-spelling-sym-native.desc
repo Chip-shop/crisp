@@ -10,7 +10,7 @@ activate-multi-line-match
 \* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=U_NONE module=Verilog::\$root pretty_name=main\.U_NONE$
 \* value: 5\n      \* #verilog_value: 5\n  flags: macro mode=Verilog base_name=U5 module=Verilog::\$root pretty_name=main\.U5$
 \* value: 5\n      \* #verilog_value: 5\n  flags: macro mode=Verilog base_name=N5 module=Verilog::\$root pretty_name=main\.N5$
-\* value: A\n      \* #verilog_value: 4'hA\n  flags: macro mode=Verilog base_name=EL module=Verilog::\$root pretty_name=main\.EL$
+\* value: 1010\n  flags: macro mode=Verilog base_name=EL module=Verilog::\$root pretty_name=main\.EL$
 \* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=F_SAME module=Verilog::\$root pretty_name=main\.F_SAME$
 \* value: 5\n      \* #verilog_value: 4'h5\n  flags: macro mode=Verilog base_name=PB module=Verilog::\$root pretty_name=main\.c1\.PB$
 \* value: AB\n      \* #verilog_value: 8'hAB\n  flags: macro mode=Verilog base_name=P8 module=Verilog::\$root pretty_name=main\.c1\.P8$

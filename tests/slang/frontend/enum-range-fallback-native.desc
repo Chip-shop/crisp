@@ -1,6 +1,6 @@
 CORE
 enum-range-fallback.sv
---frontend ebmc --top main --bound 3
+--frontend ebmc --top main --bound 3 --allow-constant-oob-read
 ^\[main\.p_wide\] .*: PROVED up to bound 3$
 ^\[main\.p_range\] .*: PROVED up to bound 3$
 ^\[main\.p_ovf\] .*: PROVED up to bound 3$

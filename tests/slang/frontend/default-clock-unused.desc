@@ -2,12 +2,11 @@ CORE
 default-clock-unused.sv
 --frontend slang --slang-default-clock clk --bound 5
 ^file .*default-clock-unused.sv line 6 column \d+: slang frontend: property without a clocking event \(AssertionNoClock\); using --frontend ebmc for this design$
-^file .*default-clock-unused.sv line 5: syntax error, unexpected '@'
-^EXIT=1$
+^\[main\.p\] .*: PROVED up to bound 5$
+^EXIT=0$
 ^SIGNAL=0$
 --
 slang frontend: unclocked properties use default clocking
 --
-Today's exact output: the native parser has no clocking event in a sequence
-declaration, so the fallback ends in its parse error. The row pins that the
-option vetoes an unused declaration clocked by another event.
+The row pins that the option vetoes an unused declaration clocked by another
+event.

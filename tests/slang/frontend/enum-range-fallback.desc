@@ -1,6 +1,6 @@
 CORE
 enum-range-fallback.sv
---frontend slang --top main --bound 3
+--frontend slang --top main --bound 3 --allow-constant-oob-read
 ^file .*enum-range-fallback\.sv line 2 column \d+: slang frontend: enum value out of range or overflow \(EnumValueOutOfRange/EnumValueOverflow\); using --frontend ebmc for this design$
 ^\[main\.p_wide\] .*: PROVED up to bound 3$
 ^\[main\.p_range\] .*: PROVED up to bound 3$

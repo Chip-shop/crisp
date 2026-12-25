@@ -1192,9 +1192,9 @@ has '1 task, 1 proved, 0 passed, 0 refuted, 0 unknown'
 run 3 veval drivers
 has "drivers_top.u_child.p_child  unknown"
 has "drivers_top.u_child: no local conclusion (EBMC failed: "
-has "error: cannot mix continuous and procedural assignments to variable 'v'"
+has "error: variable 'v' driven by always_comb procedure cannot be written to by any other process"
 has 'crisp: EBMC failed for drivers_top.u_child:' err
-[[ $(grep -c 'cannot mix continuous and procedural assignments' err) == 1 ]]
+[[ $(grep -c 'cannot be written to by any other process' err) == 1 ]]
 # veval itself needs no ltl2tgba on PATH.
 mkdir -p no-spot
 status=0

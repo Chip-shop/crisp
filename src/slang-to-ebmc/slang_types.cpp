@@ -465,7 +465,8 @@ std::optional<typet> type_lowerert::declaration_type(
       base = evaluated_enum_base(*spec);
     if(!base || name == ctx.design.block_ids.end() || !spec->dimensions.empty())
       ctx.gap(spec->sourceRange().start(), "enum declaration");
-    verilog_enum_typet result{std::move(*base), {}};
+    verilog_enum_typet result{
+      std::move(*base), verilog_enum_typet::enum_namest{}};
     result.set(ID_base_name, name->second);
     result.set(ID_verilog_scope_prefix, current.lexical_prefix);
     for(const auto *member : spec->members)

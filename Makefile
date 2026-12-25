@@ -20,7 +20,7 @@ FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
 # IC3 for certify on. It needs no code of EBMC, only the AIGER library and the MiniSat that are part of hw-cbmc's tree.
 IC3 := $(addprefix build/ic3/,gates.o cone_solver.o circuit.o ic3.o backend.o)
 IC3_LIBRARIES := $(addprefix build/ic3/,aiger.o Solver.o Options.o System.o)
-IC3_MINISAT := $(HWCBMC)/src/ic3/minisat
+IC3_MINISAT := $(HWCBMC)/src/old-ic3/minisat
 IC3_INCLUDES := -isystem $(HWCBMC)/3p -isystem $(IC3_MINISAT) -isystem $(CBMC)/src
 APP_OBJECTS := build/main.o build/check/run.o build/check/process.o $(FRONT_OBJECTS) $(IC3)
 

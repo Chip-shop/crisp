@@ -10,6 +10,7 @@
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
+#include <verilog/aval_bval_encoding.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bind.h>
 #include <verilog/verilog_tristate.h>
@@ -248,7 +249,8 @@ void loweringt::set_net_type(
     const auto kind = kinds.find(net.netType.netKind);
     if(
       kind == kinds.end() ||
-      !is_tristate_net_type(result.type, ctx.semantics.four_state) ||
+      !is_tristate_net_type(result.type) ||
+      (!ctx.semantics.four_state && is_four_valued(result.type)) ||
       aggregate(result.type))
       ctx.gap(at, "net " + std::string(net.name));
     const auto id = kind->second;

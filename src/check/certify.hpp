@@ -45,7 +45,7 @@ struct StepCircuit {
 std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>&, const std::set<unsigned>& defined,
                                  const Certification&, const std::filesystem::path& dir, std::size_t threads);
 
-// Look for a proof of TOP with the IC3 backend. If CaDiCaL confirms it, write it to DIR as EBMC's --ic3-cert-dir does, for
+// Look for a proof of TOP with the IC3 backend. If CaDiCaL confirms it, write it to DIR for
 // ProofStep::invariant, and return true. A run to the bad state does not count.
 bool find_invariant(aiger& top, const Certification&, const std::filesystem::path& dir);
 
