@@ -252,7 +252,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
                   "(allow-constant-oob-read)(coi)(coi-seed)(frontend):"
                   "(slang-clock-mode):(slang-multi-clock)(four-state)(trace)(clock-aliases)"
-                  "(clock-gate-contract):(clock-gate-start-reset)(ic3-cert-dir):") ||
+                  "(clock-gate-contract):(clock-gate-start-reset)") ||
         config.set(cmd))
         throw std::runtime_error("EBMC rejected the task options");
     return cmd;
@@ -1043,12 +1043,11 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         check_resident(*resident->session, request, *system, properties, messages, report);
         if (messages.failed()) throw std::runtime_error("EBMC reported an error");
     } else if (task.mode.value == Mode::pdr && (ids.size() > 1 || task.certify.value)) {
-        // Keep the per-property PDR verdicts available even if a later primary check times out. With certify on, EBMC
-        // writes the invariant of each proof to a directory of its own.
+        // Keep the per-property PDR verdicts available even if a later primary check times out. With certify on, the
+        // invariant of each proof of the IC3 backend is in a directory of its own.
         for (const auto& p : properties.properties) {
             if (p.is_assumption() || p.is_disabled()) continue;
             auto single = single_target(properties, p);
-            auto own = cmd;
             if (task.certify.value && operation != EngineRun::control) {
                 const auto dir = scratch / (std::to_string(ids.at(p.identifier)) + ".ic3");
                 if (prove_with_backend(cmd, task, *system, single, deadline, dir / "backend", messages)) {
@@ -1056,9 +1055,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                     report(*system, single, single.properties.back());
                     continue;
                 }
-                own.set("ic3-cert-dir", dir.string());
             }
-            check_assertions(own, *system, single, task, messages, report, observe_lasso);
+            check_assertions(cmd, *system, single, task, messages, report, observe_lasso);
         }
     } else {
         check_assertions(cmd, *system, properties, task, messages, report, observe_lasso);

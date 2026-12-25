@@ -1,0 +1,11 @@
+CORE
+enum-next-loop.sv
+--frontend slang --bound 1
+^\[m\.p\] .*: PROVED up to bound 1$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+--
+The loop variable stays a constant. Otherwise its value grows exponentially
+and the test does not finish.

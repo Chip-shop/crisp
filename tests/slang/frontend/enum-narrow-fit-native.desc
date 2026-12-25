@@ -1,6 +1,6 @@
 CORE
 enum-narrow-fit.sv
---frontend ebmc --top main --bound 3
+--frontend ebmc --top main --bound 3 --allow-constant-oob-read
 ^\[main\.p_fit\] .*: PROVED up to bound 3$
 ^\[main\.p_wrong\] .*: REFUTED$
 ^EXIT=10$

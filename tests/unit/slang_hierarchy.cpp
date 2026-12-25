@@ -3500,7 +3500,7 @@ TEST_CASE(
         "using --frontend ebmc for this design") != std::string::npos);
   }
   // A fitting narrower literal (5'h01 in logic [5:0]) is rejected in strict
-  // mode, lowered directly in relaxed mode (no fallback), and matches native.
+  // mode and by native (6.19), and lowered directly in relaxed mode.
   {
     temporary_filet narrow{"enum-narrow-fit", ".sv"};
     const auto n_path = narrow();
@@ -3541,19 +3541,11 @@ TEST_CASE(
     REQUIRE_FALSE(native_cmd.parse(6, native_argv, "(frontend):(top):"));
     null_message_handlert quiet;
     verilog_ebmc_languaget native_lang{native_cmd, quiet};
-    const auto native_sys = native_lang.transition_system();
-    REQUIRE(native_sys.has_value());
+    CHECK_THROWS(native_lang.transition_system());
 
     const auto &s_sym = model->symbol_table.lookup_ref("Verilog::$root.main.A");
-    const auto &n_sym =
-      native_sys->symbol_table.lookup_ref("Verilog::$root.main.A");
     CHECK(to_unsignedbv_type(s_sym.type).get_width() == 6);
-    CHECK(
-      to_unsignedbv_type(s_sym.type).get_width() ==
-      to_unsignedbv_type(n_sym.type).get_width());
-    CHECK(
-      to_constant_expr(s_sym.value).get_value() ==
-      to_constant_expr(n_sym.value).get_value());
+    CHECK(to_constant_expr(s_sym.value).get_value() == "1");
   }
   // Mixed with a non-eligible error, relaxed mode stays fatal.
   {
@@ -3751,8 +3743,15 @@ endmodule
       REQUIRE(n_sym != nullptr);
       CHECK(s_sym->is_type == n_sym->is_type);
       CHECK(s_sym->is_macro == n_sym->is_macro);
-      irept s_type = s_sym->type;
-      irept n_type = n_sym->type;
+      // The type checker keeps the four-valued types, and the name of the
+      // type of one-bit vectors.
+      auto s_type = make_two_valued(s_sym->type);
+      auto n_type = make_two_valued(n_sym->type);
+      if(n_type.id() == ID_bool)
+      {
+        s_type.remove(ID_C_verilog_type);
+        n_type.remove(ID_C_verilog_type);
+      }
       strip_locations(strip_locations, s_type);
       strip_locations(strip_locations, n_type);
       CHECK(s_type == n_type);

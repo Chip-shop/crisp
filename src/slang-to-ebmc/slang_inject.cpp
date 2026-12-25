@@ -275,9 +275,9 @@ try
   std::vector<itemt> parsed;
   for(const auto &item : items)
     parsed.emplace_back(item.text);
-  // Only SV2023 opens that retained a slang snapshot have the declarations
-  // and clock facts needed to bind against the frozen design.
-  if(design.transition_standard != verilog_standardt::SV2023)
+  // Only SystemVerilog opens that retained a slang snapshot have the
+  // declarations and clock facts needed to bind against the frozen design.
+  if(design.transition_standard < verilog_standardt::SV2005)
     refuse("property injection requires SystemVerilog");
   if(!session)
     refuse("design required whole-design native fallback");
