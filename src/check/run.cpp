@@ -1157,7 +1157,10 @@ private:
             };
             if (fs::exists(cert / "witness")) blame({}, cert / "witness");
             for (const auto& step : claim.steps)
-                if (!step.violation.empty()) blame(step.id, cert / step.id / "witness");
+                if (const auto witness = cert / step.id / "witness"; fs::exists(witness)) blame(step.id, witness);
+                else if (!step.violation.empty())
+                    lines.push_back({claim.property, "none", "obligation " + step.id + " is refuted, but no run of the design was "
+                                     "found that shows it: its cut nets may take values that the design does not allow", "not applicable"});
             if (lines.empty()) fs::remove_all(cert); // the search found no run of the design
             return;
         }
