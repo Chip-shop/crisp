@@ -43,7 +43,11 @@ struct ProofStep {
 struct Certification {
     std::vector<ProofStep> steps;  // none for a counterexample
     std::size_t goal = 0;          // the step that proves the goal
-    std::string vmc_check, cadical, abc; // abc: empty if it is not installed
+    std::string vmc_check, cadical;
+    // The IC3 backends, see src/ic3/backend.hpp. None is trusted. At least one is there.
+    bool builtin = false;
+    std::vector<std::string> external; // a command, or empty
+    std::string abc;                   // the program, or empty
     Deadline deadline;
     std::string witness;                 // of a counterexample: the AIGER witness from EBMC, if there is one
     bool blame = false;                  // the claim is why the composed proof fails
@@ -56,7 +60,7 @@ struct ObligationInputs {
     // Set if the composed proof may be circular: these assertions are assumed in earlier cycles only, and those of
     // `assume' up to the current cycle.
     std::optional<std::vector<std::string>> past{};
-    std::string for_each;            // EngineRun::instances: the instance PATTERN, relative to the top
+    std::string for_each{};          // EngineRun::instances: the instance PATTERN, relative to the top
     Certification certification{};   // EngineRun::certify
 };
 

@@ -1420,7 +1420,7 @@ else
         run 1 certify open
         [[ $(grep -c '  decided by its certificate  ' out) == 3 ]]
         has '  certificate  certify.p_even  VERIFIED SAFE'
-        [[ -s crisp-out/certify_open/cert/certify.p_even/proof/inv.aig ]] # an invariant from ABC
+        [[ -s crisp-out/certify_open/cert/certify.p_even/proof/inv.aig ]] # an invariant
         has '  certificate  certify.p_low  VERIFIED UNSAFE'
         has '  certificate  certify.p_twin  VERIFIED SAFE'
         [[ -s crisp-out/certify_open/cert/certify.p_twin/proof.equal/circuit.aig ]]
@@ -1467,7 +1467,8 @@ else
     tampered "$unhashed sed -i 's/strict_past/same_cycle/' manifest.json" compose tampered/manifest.json
     has 'same-cycle use of right needs a larger hop'
     # The verified checker names the obligations whose traces break the proof. They do not refute the goal.
-    CRISP_ABC=$work/none run 3 certify-circular broken
+    lost='external:false {model} {certificate}' # a backend that never has an answer
+    CRISP_IC3_BACKEND=$lost run 3 certify-circular broken
     cert=crisp-out/certify-circular_broken/cert/circular.p_sum
     has '  obligation left  refuted'
     has '  circular.p_sum  unknown'
@@ -1488,18 +1489,40 @@ else
     tampered "$unhashed '$vmc_check' aag red.aig | awk 'NR == 1 { k = \$3 + \$4 + \$5 + \$7 + 2; \$8-- } NR != k' > r; mv r red.aig" \
         $blame left tampered/left/witness
     has 'the reduction is not exact, so counterexamples do not carry over'
-    if command -v "${CRISP_ABC:-yosys-abc}" >/dev/null; then
-        # A run of the design that violates the goal does refute it.
-        run 1 certify-circular broken
-        has '  circular.p_sum  refuted'
-        has "  certificate  circular.p_sum  VERIFIED CEX  $cert"
-        has "  certificate  circular.p_sum  VERIFIED BLAME left in the design  $cert"
-        tampered "$unhashed sed -i '4,\$s/1/0/g' witness" $blame tampered/witness
-        has 'REJECTED: not a counterexample'
-    fi
+    # A run of the design that violates the goal does refute it.
+    CRISP_ABC=$work/none run 1 certify-circular broken
+    has '  circular.p_sum  refuted'
+    has "  certificate  circular.p_sum  VERIFIED CEX  $cert"
+    has "  certificate  circular.p_sum  VERIFIED BLAME left in the design  $cert"
+    tampered "$unhashed sed -i '4,\$s/1/0/g' witness" $blame tampered/witness
+    has 'REJECTED: not a counterexample'
     run 1 certify-model
     has '  certificate  output0  VERIFIED UNSAFE  crisp-out/certify-model/cert/output0'
     has '  certificate  output1  VERIFIED SAFE  crisp-out/certify-model/cert/output1'
+    # Any IC3 backend may look for invariants and runs. None is trusted.
+    for backend in quantum 'external:prover {model}'; do
+        CRISP_IC3_BACKEND=$backend run 2 certify open
+        has CRISP_IC3_BACKEND err
+    done
+    # This one claims that all states are an invariant.
+    cat >liar <<'EOF'
+#!/bin/sh
+head -n 1 "$1" | { read -r _ _ _ latches _; awk -v "n=$latches" 'BEGIN { print "aag", n, n, 0, 1, 0; while (n > i) print 2 * ++i; print 1 }'; } >"$2"
+EOF
+    chmod +x liar
+    backends=(builtin)
+    command -v "${CRISP_ABC:-yosys-abc}" >/dev/null && backends+=(abc)
+    [[ -x $root/build/tests/crisp-ic3 ]] && backends+=("external:$root/build/tests/crisp-ic3 {model} {certificate}")
+    for backend in "${backends[@]}"; do
+        CRISP_IC3_BACKEND=$backend run 1 certify open
+        has '  certificate  certify.p_even  VERIFIED SAFE'
+        has '  certificate  certify.p_twin  VERIFIED SAFE'
+        has '  certificate  certify.p_low  VERIFIED UNSAFE'
+    done
+    cert=crisp-out/certify_open/cert/certify.p_even
+    tampered "$unhashed '$work/liar' proof/circuit.aig proof/inv.aig" compose tampered/manifest.json
+    CRISP_IC3_BACKEND="external:$work/liar {model} {certificate}" run 3 certify open
+    [[ $(grep -c 'VERIFIED' out) == 0 ]]
     # Crisp reports the answer of vmc-check, here on empty proofs.
     printf '#!/bin/sh\n: > "$4"\nexit 20\n' > no-proof
     chmod +x no-proof

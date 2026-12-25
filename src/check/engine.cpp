@@ -13,6 +13,7 @@
 #include <ebmc/format_hooks.h>
 #include <ebmc/hwmcc_witness.h>
 #include <ebmc/instrument_buechi.h>
+#include <ebmc/instrument_past.h>
 #include <ebmc/netlist.h>
 #include <ebmc/output_aiger.h>
 #include <ebmc/property_checker.h>
@@ -23,6 +24,7 @@
 #include <temporal-logic/normalize_property.h>
 #include <temporal-logic/temporal_logic.h>
 #include <trans-netlist/netlist.h>
+#include <trans-word-level/cone_of_influence.h>
 #include <trans-word-level/next_symbol.h>
 #include <util/arith_tools.h>
 #include <util/config.h>
@@ -634,6 +636,68 @@ Trace read_violation(const netlistt& netlist, const std::string& file, const Lit
     return trace;
 }
 
+// output_aiger numbers netlist variable v as AIGER variable v + 1.
+unsigned aiger_literal(literalt l) { return l.is_constant() ? unsigned(l.is_true()) : 2 * (l.var_no() + 1) + l.sign(); }
+
+// Replace temporal operators by monitors.
+void instrument(const front::Task& task, transition_systemt& system, ebmc_propertiest& properties, message_handlert& messages) {
+    for (auto& p : properties.properties) {
+        if (front::model_task(task) || !needs_buechi(p.normalized_expr)) continue;
+        ebmc_propertiest single;
+        single.properties.push_back(p);
+        instrument_buechi(system, single, true, messages);
+        p = single.properties.front();
+    }
+}
+
+// The literal that holds as long as a property does.
+unsigned holding(const netlistt& netlist, const Property& p) {
+    if (p.is_unsupported() || p.is_failure()) throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
+    const auto& expr = netlist.properties.at(p.identifier);
+    if (!expr || (expr->id() != ID_sva_always && expr->id() != ID_G && expr->id() != ID_AG) ||
+        to_unary_expr(*expr).op().id() != ID_literal)
+        throw std::runtime_error(id2string(p.name) + " is not a safety property");
+    return aiger_literal(to_literal_expr(to_unary_expr(*expr).op()).get_literal());
+}
+
+// The inputs that only constraints give a meaning.
+std::set<unsigned> constrained_inputs(const netlistt& netlist) {
+    std::set<unsigned> defined;
+    for (const auto v : netlist.var_map.nondets) defined.insert(aiger_literal(literalt{v, false}));
+    for (const auto v : netlist.var_map.inputs) // convert::inputN is a bit that EBMC left to a constraint
+        if (id2string(netlist.var_map.reverse_map.at(v).id).rfind("convert::input", 0) == 0)
+            defined.insert(aiger_literal(literalt{v, false}));
+    return defined;
+}
+
+// certify on, mode pdr: let the IC3 backend try to prove the last property before EBMC does, on the same part of the
+// design. The invariant is written to DIR, as that of EBMC. False if there is no proof, whatever the reason: then EBMC
+// decides.
+bool prove_with_backend(const cmdlinet& cmd, const front::Task& task, const transition_systemt& model,
+                        ebmc_propertiest properties, Deadline deadline, const fs::path& dir, message_handlert& messages) {
+    if (model.slot_trace || task.four_state.value) return false;
+    try {
+        auto system = model;
+        system.main_symbol = &system.symbol_table.lookup_ref(model.main_symbol->name);
+        instrument(task, system, properties, messages);
+        instrument_past(system, properties);
+        exprt::operandst seeds;
+        for (const auto& p : properties.properties) seeds.push_back(p.normalized_expr);
+        system.trans_expr = cone_of_influence(system.trans_expr, seeds, {}, {}, true).trans; // for a proof
+        finite_arrays(system, properties);
+        const auto netlist = make_netlist(system, properties, cmd, messages);
+        holding(netlist, properties.properties.back());
+        fs::create_directories(dir);
+        output_aiger(netlist, properties, (dir / "top.aag").string());
+        auto tools = certification_tools();
+        const auto now = std::chrono::steady_clock::now();
+        tools.deadline = now + (deadline - now) / 4;
+        if (find_invariant(*read_top(dir), tools, dir)) return true;
+    } catch (...) {} // EBMC reports what is wrong with the property
+    fs::remove_all(dir);
+    return false;
+}
+
 // certify on: write the design as an AIGER file and let certify.cpp add the evidence for the verdict. All circuits of
 // a proof are parts of this one netlist. A cut net that is not a register is an input here, and its driver a
 // constraint of its own, which the steps that cut the net leave out.
@@ -693,13 +757,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
             assumptions.push_back(json_objectt{{"name", json_stringt{p.name}},
                                                {"location", json_stringt{p.location.as_string()}},
                                                {"constraint", json_stringt{p.identifier}}});
-    for (auto& p : properties.properties) {
-        if (front::model_task(task) || !needs_buechi(p.normalized_expr)) continue;
-        ebmc_propertiest single;
-        single.properties.push_back(p);
-        instrument_buechi(system, single, true, messages);
-        p = single.properties.front();
-    }
+    instrument(task, system, properties, messages);
     for (const auto& [net, driver] : drivers) {
         Property p;
         p.identifier = p.name = "crisp::driver::" + id2string(net);
@@ -710,20 +768,10 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     finite_arrays(system, properties);
     const auto netlist = make_netlist(system, properties, cmd, messages);
 
-    // output_aiger numbers netlist variable v as AIGER variable v + 1.
-    const auto aiger_literal = [](literalt l) {
-        return l.is_constant() ? unsigned(l.is_true()) : 2 * (l.var_no() + 1) + l.sign();
-    };
     std::map<std::string, unsigned> holds; // by property
     for (auto& p : properties.properties) {
         if (p.is_assumption()) continue;
-        if (p.is_unsupported() || p.is_failure())
-            throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
-        const auto& expr = netlist.properties.at(p.identifier);
-        if (expr && (expr->id() == ID_sva_always || expr->id() == ID_G || expr->id() == ID_AG) &&
-            to_unary_expr(*expr).op().id() == ID_literal)
-            holds[id2string(p.name)] = aiger_literal(to_literal_expr(to_unary_expr(*expr).op()).get_literal());
-        else throw std::runtime_error(id2string(p.name) + " is not a safety property");
+        holds[id2string(p.name)] = holding(netlist, p);
         if (id2string(p.name) != goal) p.disable();
     }
     const fs::path dir = "cert"; // in this worker's own directory
@@ -735,14 +783,10 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     if (steps.empty()) {
         run = read_witness(system, netlist, plan.witness, aiger_literal);
     } else {
-        std::set<unsigned> defined;
+        auto defined = constrained_inputs(netlist);
         const auto bits = [&](const irep_idt& net, std::set<unsigned>& to) {
             for (const auto& bit : netlist.var_map.map.at(net).bits) to.insert(aiger_literal(bit.current));
         };
-        for (const auto v : netlist.var_map.nondets) defined.insert(aiger_literal(literalt{v, false}));
-        for (const auto v : netlist.var_map.inputs) // convert::inputN is a bit that EBMC left to a constraint
-            if (id2string(netlist.var_map.reverse_map.at(v).id).rfind("convert::input", 0) == 0)
-                defined.insert(aiger_literal(literalt{v, false}));
         for (const auto& driver : drivers) bits(driver.first, defined);
         std::vector<StepCircuit> circuits;
         for (std::size_t i = 0; i < steps.size(); ++i) {
@@ -1003,10 +1047,17 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         // writes the invariant of each proof to a directory of its own.
         for (const auto& p : properties.properties) {
             if (p.is_assumption() || p.is_disabled()) continue;
-            const auto single = single_target(properties, p);
+            auto single = single_target(properties, p);
             auto own = cmd;
-            if (task.certify.value && operation != EngineRun::control)
-                own.set("ic3-cert-dir", (scratch / (std::to_string(ids.at(p.identifier)) + ".ic3")).string());
+            if (task.certify.value && operation != EngineRun::control) {
+                const auto dir = scratch / (std::to_string(ids.at(p.identifier)) + ".ic3");
+                if (prove_with_backend(cmd, task, *system, single, deadline, dir / "backend", messages)) {
+                    single.properties.back().proved("ic3");
+                    report(*system, single, single.properties.back());
+                    continue;
+                }
+                own.set("ic3-cert-dir", dir.string());
+            }
             check_assertions(own, *system, single, task, messages, report, observe_lasso);
         }
     } else {

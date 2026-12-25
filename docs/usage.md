@@ -133,8 +133,8 @@ does not need. CaDiCaL proves the properties; that each module is a part of the 
 copies of a gate with equal inputs are equal.
 
 If a composed proof fails, because an obligation is refuted or open, the certificate says why. It has no proofs; each
-refuted obligation has its trace in `ID/witness`, a run of `ID/circuit.aig`. ABC, if it is installed, searches for a
-counterexample of the whole design for at most 30 s and a quarter of the time left; it is `witness`, a run of `red.aig`.
+refuted obligation has its trace in `ID/witness`, a run of `ID/circuit.aig`. ABC, or else the IC3 backend, searches for
+a counterexample of the whole design for at most 30 s and a quarter of the time left; it is `witness`, a run of `red.aig`.
 
 ```text
   certificate  top.p_goal  VERIFIED CEX  crisp-out/proof/cert/top.p_goal
@@ -160,15 +160,34 @@ Crisp needs these programs, from `PATH` or from the file that the variable names
 |---|---|---|
 | `vmc-check` | `CRISP_VMC_CHECK` | the checker; it must know the field `coi` of a manifest and `compose-cex` |
 | `cadical` | `CRISP_CADICAL` | CaDiCaL, for the LRAT proofs; Lean 4 includes it |
-| `yosys-abc` | `CRISP_ABC` | optional: ABC, for an invariant when k-induction up to `depth` (without one, 1) fails |
+| `yosys-abc` | `CRISP_ABC` | optional: ABC, for more searches, see below |
 
-In `mode pdr`, also of an obligation, the certificate contains the invariant that EBMC found, which makes the property
-1-inductive. Without one, or if it has more than 5000 clauses, Crisp searches for a proof itself: with k-induction,
-first without the constraints of the design and then with more and more of those around the property, then with the
-large invariant, then with PDR and BMC in ABC, also on the circuit without its equal nets, whose equality is then an
-obligation of its own. In the unbounded modes, a tenth into the `timeout`, this search also starts for properties that
+In `mode pdr`, also of an obligation, Crisp's own IC3 tries first, for a quarter of the time left, and then EBMC decides.
+The certificate contains the invariant that one of them found, which makes the property 1-inductive. Without one, or if
+it has more than 5000 clauses, Crisp searches for a proof itself: with k-induction up to `depth` (without one, 1), first
+without the constraints of the design and then with more and more of those around the property, then with the large
+invariant, then with the IC3 backend and with PDR and BMC in ABC, also on the circuit without its equal nets, whose
+equality is then an obligation of its own. In the unbounded modes, a tenth into the `timeout`, this search also starts for properties that
 the engine has not decided. A certificate that `vmc-check` accepts decides them (`decided by its certificate`). With
 `thread 1` the search replaces the engine at that point, otherwise both run.
+
+`CRISP_IC3_BACKEND` selects the engine of these searches. No backend is trusted: a proof in `mode pdr` counts only once
+CaDiCaL confirms its invariant, and every certificate still has to pass `vmc-check`.
+
+| `CRISP_IC3_BACKEND` | Engine |
+|---|---|
+| not set | Crisp's own IC3 (`src/ic3`), and ABC if it is installed |
+| `builtin` | Crisp's own IC3 only |
+| `abc` | ABC only |
+| `ric3` | rIC3, from `PATH` or `CRISP_RIC3` |
+| `external:COMMAND` | any program, e.g. `external:build/tests/crisp-ic3 {model} {certificate}` |
+
+COMMAND is split at spaces and runs without a shell. `{model}` is a binary AIGER file with one property. The program
+writes to `{certificate}` an AIGER witness, or a circuit in AIGER that proves the property: either an invariant, whose
+input `k` is latch `k` of the model and whose outputs all hold, or a copy of the model whose bad state cannot be reached
+in one step from the other states. In a copy, the symbol `= LITERAL` of a latch or input names the literal in the model,
+as in the certificates of the hardware model checking competition; without symbols, the order counts. Without a file, the
+program has no answer. Crisp ends its process group when the time is up, and when Crisp itself ends.
 
 `thread` also limits how many obligations `vmc-check` checks at a time, and with it the memory that it needs, unless
 `LEAN_NUM_THREADS` is set. `timeout` covers this search too, and `ram` is 8 GiB larger for it, because Lean reserves
