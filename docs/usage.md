@@ -133,8 +133,9 @@ does not need. CaDiCaL proves the properties; that each module is a part of the 
 copies of a gate with equal inputs are equal.
 
 If a composed proof fails, because an obligation is refuted or open, the certificate says why. It has no proofs; each
-refuted obligation has its trace in `ID/witness`, a run of `ID/circuit.aig`. ABC, or else the IC3 backend, searches for
-a counterexample of the whole design for at most 30 s and a quarter of the time left; it is `witness`, a run of `red.aig`.
+refuted obligation has its trace in `ID/witness`, a run of `red.aig` in which only the module of `ID` has to follow the
+design: every latch of the other modules is an input. ABC, or else the IC3 backend, searches for a counterexample of the
+whole design for at most 30 s and a quarter of the time left; it is `witness`, a run of `red.aig`.
 
 ```text
   certificate  top.p_goal  VERIFIED CEX  crisp-out/proof/cert/top.p_goal
@@ -143,9 +144,11 @@ a counterexample of the whole design for at most 30 s and a quarter of the time 
 ```
 
 `VERIFIED BLAME ID in the design`: in this run of the design, the contract of `ID` is the first one that fails.
-`VERIFIED BLAME ID`: the guarantee of `ID` fails in a run of its circuit that satisfies its assumptions, so no proof of
-this obligation exists. This does not refute the goal, and `vmc-check` does not test here that the circuit is a part
-of the design. Check them again with `vmc-check compose-cex manifest.json witness` and
+`VERIFIED BLAME ID`: the module of `ID`, as it is in the design, violates its contract. In this run, the guarantees that
+`ID` uses hold as long as it may assume them, and its own guarantee fails. `vmc-check` reads the guarantees from the
+manifest (`guarantee`, nets of the design) and judges the run on the design, so a wrong `ID/circuit.aig` cannot blame a
+module. This does not refute the goal. If no such run is found, the result is `none`: the cut nets may take values that
+the design does not allow, because the contract is too weak. Check them again with `vmc-check compose-cex manifest.json witness` and
 `vmc-check compose-cex manifest.json ID ID/witness`. Here `red.aig` keeps all constraints of the design: a
 counterexample that breaks one is none, and `vmc-check` rejects a reduction without it.
 
@@ -158,7 +161,7 @@ Crisp needs these programs, from `PATH` or from the file that the variable names
 
 | Program | Variable | Use |
 |---|---|---|
-| `vmc-check` | `CRISP_VMC_CHECK` | the checker; it must know the field `coi` of a manifest and `compose-cex` |
+| `vmc-check` | `CRISP_VMC_CHECK` | the checker; it must know the fields `coi` and `guarantee` of a manifest and `compose-cex` |
 | `cadical` | `CRISP_CADICAL` | CaDiCaL, for the LRAT proofs; Lean 4 includes it |
 | `yosys-abc` | `CRISP_ABC` | optional: ABC, for more searches, see below |
 

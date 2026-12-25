@@ -1478,11 +1478,17 @@ else
     [[ $("$vmc_check" compose-cex "$cert/manifest.json" left "$cert/left/witness") == 'VERIFIED BLAME left' ]]
     blame="compose-cex tampered/manifest.json"
     unhashed="sed -i '/sha256/,\$d' manifest.json; sed -i '\$s/,\$/}/' manifest.json;"
-    for change in ":" "sed -i '4,\$s/1/0/g' left/witness" "sed -i 4d left/witness"; do
-        [[ $change != : ]] && id=left || id=sum # the first one blames an obligation that has nothing to do with the trace
-        tampered "$unhashed $change" $blame $id tampered/left/witness
+    tampered "$unhashed" $blame sum tampered/left/witness
+    has 'the witness has 5 latches, and the module 1'
+    for change in "sed -i '4,\$s/1/0/g' left/witness" "sed -i 4d left/witness"; do
+        tampered "$unhashed $change" $blame left tampered/left/witness
         has 'counterexample check failed'
     done
+    # Both ranges broken, and a circuit of `sum' that no longer assumes them: the design decides, not the circuit.
+    tampered "$unhashed '$vmc_check' aag sum/circuit.aig | sed '1s/ 4\$//; 14,17d' > c; mv c sum/circuit.aig
+        sed -i 's/\"now\": \[0, 1, 2, 3\]/\"now\": []/' manifest.json; printf '1\\nb0\\n0\\n001100000000\\n001011111111\\n.\\n' > sum/witness" \
+        $blame sum tampered/sum/witness
+    has 'step 1 breaks the guarantee of left, which sum may assume'
     tampered "cp sum/circuit.aig left/circuit.aig" $blame left tampered/left/witness
     has "SHA-256 of 'left/circuit.aig' does not match"
     # A reduction that is good enough for a proof: it leaves out a constraint of the design.

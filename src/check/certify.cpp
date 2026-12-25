@@ -628,8 +628,8 @@ void write_equal(const fs::path& from, const Lits& equal, const fs::path& proper
 }
 
 // Write FILE, the inputs of a run of AIG to its bad state. In the last cycle, the constraints in `strict', by index, need
-// not hold.
-void write_run(const aiger& aig, const fs::path& file, message_handlert& messages, const Trace& hint, const Lits& strict) {
+// not hold. Returns false if there is none with the values of a `hint' in as many cycles.
+bool write_run(const aiger& aig, const fs::path& file, message_handlert& messages, const Trace& hint, const Lits& strict) {
     for (std::size_t frames = std::max<std::size_t>(1, hint.size());; frames *= 2) {
         satcheckt solver(messages);
         // The literal of every AIGER variable in every frame. The gates are in dependency order.
@@ -660,7 +660,7 @@ void write_run(const aiger& aig, const fs::path& file, message_handlert& message
         solver.l_set_to_true(solver.lor(bad));
         if (solver.prop_solve() != propt::resultt::P_SATISFIABLE) {
             if (hint.empty()) continue;
-            throw std::runtime_error("the counterexample does not hold for " + file.string());
+            return false;
         }
         const auto digit = [&](literalt lit) { return solver.l_get(lit).is_true() ? '1' : '0'; };
         std::ofstream out(file);
@@ -672,7 +672,7 @@ void write_run(const aiger& aig, const fs::path& file, message_handlert& message
             for (unsigned i = 0; i < aig.num_inputs; ++i) out << digit(of(t, aig.inputs[i].lit));
         }
         out << "\n.\n";
-        return;
+        return true;
     }
 }
 
@@ -682,6 +682,7 @@ struct Entry {
     std::size_t hop;
     std::string witness, deps; // deps: besides those of the step
     Lits now;
+    Lits guarantee = {}; // for a blame
 };
 
 // In the same cycle, a step uses only earlier ones and its own equal nets, so the hops fall along every such use.
@@ -696,7 +697,7 @@ void write_manifest(const aiger& top, const std::vector<ProofStep>& steps, const
     if (reduced) write_cone(part, top, dir);
     std::string obligations;
     for (std::size_t i = 0; i < steps.size(); ++i)
-        for (auto [id, hop, witness, deps, now] : entries[i]) {
+        for (auto [id, hop, witness, deps, now, guarantee] : entries[i]) {
             for (const auto& [uses, kind] : {std::pair{&steps[i].uses, "same_cycle"}, {&steps[i].past, "strict_past"}})
                 for (const auto use : *uses)
                     deps += (deps.empty() ? "" : ", ") + ("{\"id\": \"" + steps[use].id + "\", \"kind\": \"" + kind + "\"}");
@@ -705,7 +706,7 @@ void write_manifest(const aiger& top, const std::vector<ProofStep>& steps, const
                            std::to_string(hop) + ", \"circuit\": \"" + id + "/circuit.aig\", \"proofs\": \"" + id +
                            "\",\n   \"latches\": " + place(written[i].latches) + ",\n   \"inputs\": " +
                            place(written[i].inputs) + ",\n   \"deps\": [" + deps + "], \"now\": " + list(now) +
-                           ", \"witness\": " + witness + "}";
+                           (guarantee.empty() ? "" : ", \"guarantee\": " + place(guarantee)) + ", \"witness\": " + witness + "}";
         }
     const auto manifest = dir / "manifest.json";
     const auto write = [&](const std::string& hashes) {
@@ -777,7 +778,8 @@ std::shared_ptr<aiger> read_top(const fs::path& dir) {
 }
 
 void write_counterexample(const aiger& aig, const fs::path& dir, message_handlert& messages, const Trace& hint) {
-    write_run(aig, dir / "witness", messages, hint, {});
+    if (!write_run(aig, dir / "witness", messages, hint, {}))
+        throw std::runtime_error("the counterexample does not hold for " + (dir / "witness").string());
 }
 
 std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& circuits, const std::set<unsigned>& defined,
@@ -881,6 +883,29 @@ bool find_invariant(aiger& top, const Certification& tools, const fs::path& dir)
     return induction(tools, 4, written, dir, 1) != 0;
 }
 
+// The design with the environment of one step left open: its bad state is that of the step, and a latch that the step does
+// not own is an input. The guarantees that the step uses are constraints, after those of the design.
+std::shared_ptr<aiger> open_design(const aiger& host, const Lits& own, const Lits& lemmas, const Lits& past, unsigned bad) {
+    const auto circuit = ic3::new_circuit();
+    const std::set<unsigned> mine(own.begin(), own.end());
+    for (unsigned i = 0; i < host.num_inputs; ++i) ::aiger_add_input(circuit.get(), host.inputs[i].lit, nullptr);
+    for (unsigned i = 0; i < host.num_latches; ++i) {
+        const auto& latch = host.latches[i];
+        if (!mine.count(latch.lit)) {
+            ::aiger_add_input(circuit.get(), latch.lit, nullptr);
+            continue;
+        }
+        ::aiger_add_latch(circuit.get(), latch.lit, latch.next, nullptr);
+        ::aiger_add_reset(circuit.get(), latch.lit, latch.reset);
+    }
+    for (unsigned i = 0; i < host.num_ands; ++i)
+        ::aiger_add_and(circuit.get(), host.ands[i].lhs, host.ands[i].rhs0, host.ands[i].rhs1);
+    for (unsigned i = 0; i < host.num_constraints; ++i) ::aiger_add_constraint(circuit.get(), host.constraints[i].lit, nullptr);
+    for (const auto* lits : {&lemmas, &past}) for (const auto lit : *lits) ::aiger_add_constraint(circuit.get(), lit, nullptr);
+    ::aiger_add_bad(circuit.get(), bad, nullptr);
+    return circuit;
+}
+
 void write_blame(aiger& top, const std::vector<StepCircuit>& circuits, const std::vector<Trace>& violations,
                  const Certification& plan, const fs::path& dir, std::size_t threads) {
     const auto& steps = plan.steps;
@@ -888,34 +913,41 @@ void write_blame(aiger& top, const std::vector<StepCircuit>& circuits, const std
     std::vector<std::vector<Entry>> entries(steps.size());
     std::vector<Written> written(steps.size());
     parallel(steps.size(), threads, [&](std::size_t i) {
-        const auto own = dir / steps[i].id, file = own / "circuit.aig";
+        const auto own = dir / steps[i].id;
         fs::create_directories(own);
         // All constraints, or a run that breaks a missing one would blame the module.
-        written[i] = write_circuit(top, circuits[i], constraints, all_constraints, file);
-        entries[i] = {{steps[i].id, hop_of(i, steps.size()), "{\"k\": 1}", "", written[i].now}};
-        if (steps[i].violation.empty()) return;
-        // The trace has the values of the design's literals; the file has numbers of its own.
-        const auto circuit = ic3::read_circuit(file);
-        Trace run(violations[i].size());
-        for (std::size_t t = 0; t < run.size(); ++t) {
-            const auto place = [&](const Lits& lits, const aiger_symbol* symbols) {
-                for (std::size_t k = 0; k < lits.size(); ++k)
-                    if (const auto found = violations[i][t].find(lits[k]); found != violations[i][t].end())
-                        run[t][symbols[k].lit] = found->second;
-            };
-            place(written[i].inputs, circuit->inputs);
-            if (t == 0) place(written[i].latches, circuit->latches);
-        }
-        null_message_handlert silent;
-        write_run(*circuit, own / "witness", silent, run, written[i].strict);
+        written[i] = write_circuit(top, circuits[i], constraints, all_constraints, own / "circuit.aig");
+        entries[i] = {{steps[i].id, hop_of(i, steps.size()), "{\"k\": 1}", "", written[i].now, {circuits[i].bad ^ 1}}};
     });
 
     // A counterexample carries over from the cone only if it has all constraints.
     const auto part = cone(top, circuits, written, constraints, true);
     write_manifest(top, steps, entries, written, part, "", dir, [&](const fs::path&) {
-        // The run is one of the circuit that the modules are placed on.
-        const auto model = fs::exists(dir / "red.aig") ? part.circuit : std::shared_ptr<aiger>(std::shared_ptr<aiger>(), &top);
+        // The runs are those of the circuit that the modules are placed on.
+        const bool reduced = fs::exists(dir / "red.aig");
+        const auto model = reduced ? part.circuit : std::shared_ptr<aiger>(std::shared_ptr<aiger>(), &top);
         const auto& host = *model;
+        const auto of = [&](unsigned lit) { return reduced ? part.of(lit) : lit; };
+        const auto all_of = [&](const Lits& lits) { return reduced ? part.of(lits) : lits; };
+        parallel(steps.size(), threads, [&](std::size_t i) {
+            if (steps[i].violation.empty()) return;
+            const auto& step = circuits[i];
+            const auto design = open_design(host, all_of(written[i].latches), all_of(step.lemmas), all_of(step.past), of(step.bad));
+            Lits strict;
+            for (auto k = design->num_constraints - step.past.size(); k < design->num_constraints; ++k) strict.push_back(k);
+            Trace run(violations[i].size());
+            for (std::size_t t = 0; t < run.size(); ++t)
+                for (const auto* lits : {&written[i].inputs, &written[i].latches})
+                    for (const auto lit : *lits)
+                        if (const auto found = violations[i][t].find(lit); found != violations[i][t].end())
+                            run[t][of(lit)] = found->second;
+            // The engine left the cut nets open. The design may not allow their values, but others, maybe in more cycles.
+            const auto file = dir / steps[i].id / "witness";
+            null_message_handlert silent;
+            if (write_run(*design, file, silent, run, strict)) return;
+            for (auto cycles = run.size(); cycles <= std::max<std::size_t>(16, 2 * run.size()); cycles *= 2)
+                if (write_run(*design, file, silent, Trace(cycles), strict)) return;
+        });
         Written all;
         for (unsigned i = 0; i < host.num_inputs; ++i) all.inputs.push_back(host.inputs[i].lit);
         for (unsigned i = 0; i < host.num_latches; ++i) all.latches.push_back(host.latches[i].lit);
