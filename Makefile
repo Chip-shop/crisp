@@ -17,9 +17,14 @@ EBMC_MAKE = $(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check
 VERSION ?= dev
 CALVER := ^[0-9]{2}\.([1-9]|1[0-2])\.([1-9]|[12][0-9]|3[01])(\.[1-9][0-9]*)?$$
 FRONT_OBJECTS := build/front/parse.o build/front/prepare.o
-APP_OBJECTS := build/main.o build/check/run.o build/check/process.o $(FRONT_OBJECTS)
+# IC3 for certify on. It needs no code of EBMC, only the AIGER library and the MiniSat that are part of hw-cbmc's tree.
+IC3 := $(addprefix build/ic3/,gates.o cone_solver.o circuit.o ic3.o backend.o)
+IC3_LIBRARIES := $(addprefix build/ic3/,aiger.o Solver.o Options.o System.o)
+IC3_MINISAT := $(HWCBMC)/src/ic3/minisat
+IC3_INCLUDES := -isystem $(HWCBMC)/3p -isystem $(IC3_MINISAT) -isystem $(CBMC)/src
+APP_OBJECTS := build/main.o build/check/run.o build/check/process.o $(FRONT_OBJECTS) $(IC3)
 
-.PHONY: crisp clean ebmc slang-ebmc test test-front test-witness test-slang test-slang-unit test-veval test-smart deps smart smart-deps slang dist FORCE
+.PHONY: crisp clean ebmc slang-ebmc test test-front test-ic3 test-witness test-slang test-slang-unit test-veval test-smart deps smart smart-deps slang dist FORCE
 # The default target: Crisp, EBMC with the Slang front end, and the slang program that rtl-mode strict runs.
 crisp: build/crisp build/ebmc-slang slang
 
@@ -70,13 +75,43 @@ FORCE:
 # Crisp's own outputs only; submodule builds and the release inputs in build/ stay.
 clean:
 	rm -rf build/crisp build/ebmc-slang $(SLANG_EBMC) build/main.o build/main.d build/version.h build/version.h.new \
-		build/check build/front build/veval build/tests build/dist
+		build/check build/front build/ic3 build/veval build/tests build/dist
 
 build/main.o build/check/run.o: build/version.h
 build/main.o build/check/run.o: CPPFLAGS += -Ibuild
 build/%.o: src/%.cpp Makefile
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++17 -Wall -Wextra -Wpedantic -MMD -MP -Isrc -c $< -o $@
+
+$(IC3): | $(CBMC)/src/Makefile
+$(IC3) build/ic3/main.o: CPPFLAGS += $(IC3_INCLUDES) -O2
+build/ic3/aiger.o: $(HWCBMC)/3p/aiger-1.9/aiger.c | $(CBMC)/src/Makefile
+	@mkdir -p $(@D)
+	$(CC) -O2 $(CFLAGS) -c $< -o $@
+# With the flags of hw-cbmc's own build. The program and the tests link this copy, Crisp has the one in EBMC.
+IC3_MINISAT_FLAGS := $(IC3_INCLUDES) -std=c++17 -O3 -DNDEBUG -D__STDC_LIMIT_MACROS -D__STDC_FORMAT_MACROS -w
+build/ic3/%.o: $(IC3_MINISAT)/minisat/core/%.cc | $(CBMC)/src/Makefile
+	@mkdir -p $(@D)
+	$(CXX) $(IC3_MINISAT_FLAGS) $(CXXFLAGS) -c $< -o $@
+build/ic3/%.o: $(IC3_MINISAT)/minisat/utils/%.cc | $(CBMC)/src/Makefile
+	@mkdir -p $(@D)
+	$(CXX) $(IC3_MINISAT_FLAGS) $(CXXFLAGS) -c $< -o $@
+
+# IC3 as a program of its own: an external backend for certify on, and for benchmarks.
+build/tests/crisp-ic3: build/ic3/main.o $(IC3) build/check/process.o $(IC3_LIBRARIES)
+	@mkdir -p $(@D)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS) -pthread
+
+# The tests of src/ic3, with the sanitizers in all of the code that they run, also in the libraries. Clang is for a GCC
+# without their runtime. The AIGER library fails two of the checks: it copies 0 bytes from a null pointer, and calls getc
+# through a pointer of another type.
+SANITIZE_CXX ?= $(if $(filter /%,$(shell $(CXX) -print-file-name=libasan.so)),$(CXX),clang++)
+IC3_SANITIZE := -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
+build/tests/test-ic3: tests/ic3/test.cpp $(IC3:build/%.o=src/%.cpp) src/check/process.cpp $(wildcard src/ic3/*.hpp) Makefile | $(CBMC)/src/Makefile
+	@mkdir -p $(@D)
+	$(SANITIZE_CXX) $(IC3_SANITIZE) -fno-sanitize=nonnull-attribute,function -w -x c -c $(HWCBMC)/3p/aiger-1.9/aiger.c -o $@.o
+	$(SANITIZE_CXX) $(IC3_MINISAT_FLAGS) $(IC3_SANITIZE) -Isrc -o $@ $(filter %.cpp,$^) $(IC3_MINISAT)/minisat/core/Solver.cc \
+		$(IC3_MINISAT)/minisat/utils/Options.cc $(IC3_MINISAT)/minisat/utils/System.cc $@.o $(LDFLAGS) $(LDLIBS) -pthread
 
 build/tests/front.o: tests/front/interface.cpp Makefile
 	@mkdir -p $(@D)
@@ -87,6 +122,9 @@ build/tests/test-front: build/tests/front.o $(FRONT_OBJECTS)
 
 test-front: build/crisp slang build/tests/test-front
 	bash tests/front/run.sh
+
+test-ic3: build/tests/test-ic3
+	build/tests/test-ic3
 
 test-witness: build/crisp
 	+$(EBMC_MAKE) "$(abspath build/tests/test-witness)"
@@ -107,7 +145,7 @@ test-veval: build/ebmc-slang
 	$(CMAKE) -S "$(VEVAL)/test" -B build/tests/veval -DBIN="$(abspath build/tests)" -DEBMC="$(abspath $<)"
 	TMPDIR="$(abspath build/tests/veval)" ctest --test-dir build/tests/veval --output-on-failure -j "$(JOBS)"
 
-test: test-front test-witness
+test: test-front test-ic3 test-witness
 	bash tests/cases/run.sh
 
 $(SLANG)/CMakeLists.txt:
@@ -142,7 +180,7 @@ dist: crisp smart
 	tar -C $(dir $(DIST)) -czf $(DIST).tar.gz $(notdir $(DIST))
 	cd $(dir $(DIST)) && sha256sum $(notdir $(DIST)).tar.gz > SHA256SUMS
 
--include $(APP_OBJECTS:.o=.d) build/tests/front.d
+-include $(APP_OBJECTS:.o=.d) build/tests/front.d build/ic3/main.d
 
 $(SMART)/CMakeLists.txt:
 	git submodule update --init -- $(SMART)
