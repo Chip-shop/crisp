@@ -809,8 +809,52 @@ void loweringt::reset_collectort::assignment(const Statement &stmt)
 {
   const auto *e = stmt.as_if<ExpressionStatement>();
   const auto *a = e ? e->expr.as_if<AssignmentExpression>() : nullptr;
-  const Expression *target = a ? &a->left() : nullptr;
-  if(target && !depth)
+  if(!a || !a->isNonBlocking() || a->timingControl)
+    reject();
+  const auto variable = [&](const Expression &expr) -> const ValueSymbol &
+  {
+    const auto *lhs = expr.as_if<NamedValueExpression>();
+    if(
+      !lhs || lhs->symbol.kind != SymbolKind::Variable ||
+      lhs->symbol.getParentScope()->getContainingInstanceOrChecker() !=
+        p.getParentScope()->getContainingInstance() ||
+      !ctx.identifiers.contains(&lhs->symbol))
+      reject();
+    return lhs->symbol;
+  };
+  const auto constant = a->right().eval(eval);
+  if(
+    (!constant.isInteger() && !constant.isUnpacked()) ||
+    !eval.getAllDiagnostics().empty())
+    reject();
+  const Expression *target = &a->left();
+  if(const auto *concat = target->as_if<ConcatenationExpression>())
+  {
+    // Split a single reset image across whole registers, MSB first.
+    if(
+      depth || reset.tests.size() != 1 || !constant.isInteger() ||
+      constant.hasUnknown() || has_effect(a->right(), false))
+      reject();
+    auto high = int32_t(constant.integer().getBitWidth());
+    for(const auto *part : concat->operands())
+    {
+      const auto &symbol = variable(*part);
+      auto &entry = targets[{&symbol, std::nullopt}];
+      const auto width = int32_t(part->type->getBitWidth());
+      if(!entry.branches.empty() || width <= 0 || width > high)
+        reject();
+      entry.branches.emplace_back(reset.tests[arm]->conditions[0].expr, nullptr);
+      entry.packed_reset = lowering.exprs.constant(
+        constant.integer().slice(high - 1, high - width),
+        lowering.types.type(*part->type, p.location),
+        p.location);
+      high -= width;
+    }
+    if(high)
+      reject();
+    return;
+  }
+  if(!depth)
     target = &whole_value(*target);
   const Expression *select = target;
   while(target)
@@ -821,29 +865,17 @@ void loweringt::reset_collectort::assignment(const Statement &stmt)
       target = &range->value();
     else
       break;
-  const auto *lhs = target ? target->as_if<NamedValueExpression>() : nullptr;
-  if(
-    !lhs || !a->isNonBlocking() || a->timingControl ||
-    lhs->symbol.kind != SymbolKind::Variable ||
-    lhs->symbol.getParentScope()->getContainingInstanceOrChecker() !=
-      p.getParentScope()->getContainingInstance() ||
-    !ctx.identifiers.contains(&lhs->symbol))
-    reject();
-  const auto constant = a->right().eval(eval);
-  if(
-    (!constant.isInteger() && !constant.isUnpacked()) ||
-    !eval.getAllDiagnostics().empty())
-    reject();
+  const auto &symbol = variable(*target);
   if(depth)
     return element(*a, constant);
   lowering_contextt::bit_boundst bounds;
-  if(select != lhs)
+  if(select != target)
   {
-    if(lhs->symbol.getInitializer())
+    if(symbol.getInitializer())
       reject();
     bounds = part(*select);
   }
-  auto &entry = targets[{&lhs->symbol, bounds}];
+  auto &entry = targets[{&symbol, bounds}];
   if(entry.branches.size() != arm)
     reject();
   if(bounds)

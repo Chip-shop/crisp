@@ -9,7 +9,13 @@ module main(input bit clk, rst, input bit [3:0] d, input bit [1:0] w);
     if (rst && !earlier && !q) seen <= 1;
   end
   always_comb unseen: assert (!seen);
-  cleared: assert property (@(posedge clk) !rst || !q);
+  // A concatenation splits the reset value from the most significant bit.
+  reg [1:0] upper;
+  reg [2:0] lower;
+  always_ff @(posedge clk or posedge rst)
+    if (rst) {upper, lower} <= 5'b10011;
+    else {upper, lower} <= '0;
+  cleared: assert property (@(posedge clk) !rst || (!q && upper == 2 && lower == 3));
 
   // A reset loop gives the same image for every kind of array.
   reg [3:0] up [0:3], down [3:0];
