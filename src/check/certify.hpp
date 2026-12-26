@@ -5,6 +5,7 @@
 #include "engine.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -51,9 +52,9 @@ bool find_invariant(aiger& top, const Certification&, const std::filesystem::pat
 
 // Write why a composed proof fails: DIR/manifest.json without proofs, the circuits of the steps with all constraints, and
 // DIR/<step>/witness for each step with a trace that violates it: a run of the design in which the latches of the other
-// steps are inputs, if Crisp finds one. If the IC3 backend finds a run of the design to its bad state in a short time, it
-// is DIR/witness.
+// steps are inputs, if Crisp finds one. If the IC3 backend finds a run of the design to its bad state in a short time, and
+// `confirm' returns one for it, the latter is DIR/witness.
 void write_blame(aiger& top, const std::vector<StepCircuit>&, const std::vector<Trace>& violations, const Certification&,
-                 const std::filesystem::path& dir, std::size_t threads);
+                 const std::function<std::optional<Trace>(Trace)>& confirm, const std::filesystem::path& dir, std::size_t threads);
 
 } // namespace crisp::check

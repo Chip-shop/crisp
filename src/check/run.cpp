@@ -1026,7 +1026,7 @@ struct Claim {
     std::string property, status;
     std::vector<ProofStep> steps;  // of a proof
     std::size_t goal = 0;          // the step that proves the property
-    std::string witness{};         // of a counterexample: EBMC's AIGER witness, if any
+    std::string witness{};         // of a counterexample: EBMC's trace or AIGER witness, if any
 };
 
 // The certificate that EBMC wrote for a proof with new IC3, see solve() in engine.cpp; empty if there is none.
@@ -2100,8 +2100,9 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         }
         if (task.certify.value && (p.status == "proved" || p.status == "refuted")) {
             certified.push_back(p.name);
-            if (verdict.empty()) claims.push_back(claim_of(task, p, wave_path(task, p.name).replace_extension(".cex"),
-                                                          ic3_directory(scratch.path, i)));
+            const auto witness = front::model_task(task) ? wave_path(task, p.name).replace_extension(".cex")
+                                                         : scratch.path / (std::to_string(i) + ".violation");
+            if (verdict.empty()) claims.push_back(claim_of(task, p, witness, ic3_directory(scratch.path, i)));
         }
     }
     if (diagnostics) {

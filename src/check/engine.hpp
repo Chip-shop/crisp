@@ -49,7 +49,7 @@ struct Certification {
     std::vector<std::string> external; // a command, or empty
     std::string abc;                   // the program, or empty
     Deadline deadline;
-    std::string witness;                 // of a counterexample: the AIGER witness from EBMC, if there is one
+    std::string witness;                 // of a counterexample: the trace or AIGER witness from EBMC, if there is one
     bool blame = false;                  // the claim is why the composed proof fails
 };
 

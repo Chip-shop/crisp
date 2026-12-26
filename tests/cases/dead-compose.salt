@@ -1,0 +1,23 @@
+# See dead.salt. The property of the obligation is the goal.
+[tasks]
+plain
+certified
+
+[options]
+mode compose
+goal main.p
+certified: certify on
+
+[obligation take]
+mode pdr
+property main.p
+
+[files]
+dead.sv
+
+[design]
+top main
+clock clk
+
+[resource]
+timeout 10
