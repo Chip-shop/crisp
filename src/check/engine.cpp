@@ -44,6 +44,7 @@
 #include <slang-to-ebmc/slang_frontend.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
@@ -55,6 +56,8 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -650,6 +653,69 @@ void instrument(const front::Task& task, transition_systemt& system, ebmc_proper
     }
 }
 
+// The net that an equation defines, or a part of it; empty if the conjunct is a general constraint.
+irep_idt owner(const exprt& conjunct) {
+    if (conjunct.id() != ID_equal) return {};
+    const auto* net = &to_equal_expr(conjunct).lhs();
+    while (net->id() == ID_typecast || net->id() == ID_extractbit || net->id() == ID_extractbits ||
+           net->id() == ID_index || net->id() == ID_member) net = &net->operands().front();
+    return net->id() == ID_symbol || net->id() == ID_next_symbol ? net->get(ID_identifier) : irep_idt{};
+}
+
+using Nets = std::unordered_set<irep_idt>;
+
+template <typename Visit> void visit_nets(const exprt& expr, const Visit& visit) {
+    expr.visit_pre([&](const exprt& node) {
+        if (node.id() == ID_symbol || node.id() == ID_next_symbol) visit(node.get(ID_identifier));
+    });
+}
+
+// Only for a search: keep the equations of the nets that the seeds depend on, and the general constraints about them, such
+// as the reset. A net that was cut has no equation, or one of the `drivers'. This leaves conjuncts out, so a proof carries over to
+// the design, but a run does not. Returns the nets that are left.
+Nets proof_cone(transt& trans, const exprt::operandst& seeds, const std::map<irep_idt, exprt::operandst>& drivers) {
+    struct Part {
+        exprt* section;
+        exprt::operandst conjuncts;
+        std::vector<bool> keep;
+    };
+    std::array<Part, 3> parts{{{&trans.invar(), {}, {}}, {&trans.init(), {}, {}}, {&trans.trans(), {}, {}}}};
+    std::unordered_map<irep_idt, std::vector<std::pair<Part*, std::size_t>>> equations;
+    for (auto& part : parts) {
+        part.conjuncts = conjuncts(*part.section);
+        part.keep.resize(part.conjuncts.size());
+        for (std::size_t i = 0; i < part.conjuncts.size(); ++i)
+            if (const auto net = owner(part.conjuncts[i]); !net.empty()) equations[net].emplace_back(&part, i);
+            else visit_nets(part.conjuncts[i], [&](const irep_idt& read) { equations[read].emplace_back(&part, i); });
+    }
+    Nets cone;
+    std::vector<irep_idt> todo;
+    const auto add = [&](const exprt& expr) {
+        visit_nets(expr, [&](const irep_idt& net) { if (cone.insert(net).second) todo.push_back(net); });
+    };
+    for (const auto& seed : seeds) add(seed);
+    while (!todo.empty()) {
+        const auto net = todo.back();
+        todo.pop_back();
+        if (const auto driver = drivers.find(net); driver != drivers.end())
+            for (const auto& equation : driver->second) add(equation);
+        const auto found = equations.find(net);
+        if (found == equations.end()) continue;
+        for (const auto& [part, i] : found->second)
+            if (!part->keep[i]) {
+                part->keep[i] = true;
+                add(part->conjuncts[i]);
+            }
+    }
+    for (auto& part : parts) {
+        exprt::operandst kept;
+        for (std::size_t i = 0; i < part.conjuncts.size(); ++i)
+            if (part.keep[i]) kept.push_back(std::move(part.conjuncts[i]));
+        *part.section = conjunction(kept);
+    }
+    return cone;
+}
+
 // The literal that holds as long as a property does.
 unsigned holding(const netlistt& netlist, const Property& p) {
     if (p.is_unsupported() || p.is_failure()) throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
@@ -885,6 +951,19 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
                                                {"location", json_stringt{p.location.as_string()}},
                                                {"constraint", json_stringt{p.identifier}}});
     instrument(task, system, properties, messages);
+    Nets used;
+    if (plan.export_only) {
+        // Do not bit-blast what the goal and the assumptions do not depend on. Nothing here reaches a certificate.
+        instrument_past(system, properties);
+        exprt::operandst seeds;
+        for (const auto& p : properties.properties) {
+            if (p.is_unsupported() || p.is_failure())
+                throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
+            seeds.push_back(p.normalized_expr);
+        }
+        used = proof_cone(system.trans_expr, seeds, drivers);
+        for (auto net = drivers.begin(); net != drivers.end();) net = used.count(net->first) ? std::next(net) : drivers.erase(net);
+    }
     for (const auto& [net, driver] : drivers) {
         Property p;
         p.identifier = p.name = "crisp::driver::" + id2string(net);
@@ -892,19 +971,11 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
         assume(p);
         properties.properties.push_back(std::move(p));
     }
-    if (plan.export_only) {
-        // Avoid bit-blasting unrelated definitions. Keep all general
-        // constraints and seed every assumption, including cut drivers.
-        exprt::operandst seeds;
-        for (const auto& p : properties.properties) {
-            if (p.is_unsupported() || p.is_failure())
-                throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
-            seeds.push_back(p.normalized_expr);
-        }
-        system.trans_expr = cone_of_influence(system.trans_expr, seeds).trans;
-    }
     finite_arrays(system, properties);
-    const auto netlist = make_netlist(system, properties, cmd, messages);
+    const auto netlist = plan.export_only
+        ? make_netlist(system.symbol_table, system.main_symbol->name, system.trans_expr, properties.make_property_map(),
+                       cmd, messages, &used)
+        : make_netlist(system, properties, cmd, messages);
 
     std::map<std::string, unsigned> holds; // by property
     for (auto& p : properties.properties) {
@@ -956,7 +1027,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
         };
         for (const auto& driver : drivers) bits(driver.first, defined);
         if (plan.export_only) {
-            write_export(*top, defined, scratch / "cone.aig");
+            write_export(*top, defined, plan.rounds, scratch / "cone.aig");
             return;
         }
         std::vector<StepCircuit> circuits;

@@ -216,4 +216,24 @@ EOF
     grep -aq 'c[0-9]* .*env' cone.aig
     if grep -aEq 'crisp::driver::.*u\.(b|spare)' cone.aig; then exit 1; fi
 done
+# An export has only the logic of the property. The constraints that define free signals come in rounds: without
+# them it has more runs, and never fewer.
+cat > rounds.sv <<'SV'
+module shell(input bit clk, rst, input bit [3:0] a, b, output bit [3:0] idle);
+    bit [3:0] q;
+    always_ff @(posedge clk) begin q <= a / b; idle <= idle + a; end
+    seq: assert property (@(posedge clk) disable iff (rst) q <= 9);
+endmodule
+SV
+sed -e 's/shell\.hold/shell.seq/; s/export\.sv/rounds.sv/; /^cut /d; /candidate/,/^property/!{/open/,/^property/d}' export.salt > rounds.salt
+for rounds in 0 1 9; do
+    "$root/build/crisp" --export-aiger "rounds$rounds.aig" --export-rounds "$rounds" rounds.salt
+    head -n 1 "rounds$rounds.aig" | awk -v rounds="$rounds" '{ exit !($4 < 8 && ($8 > 0) == (rounds > 0)) }'
+    if grep -aq 'l[0-9]* .*idle' "rounds$rounds.aig"; then exit 1; fi
+    # The initial reset is a constraint about a signal that the property reads.
+    [[ $rounds == 0 ]] || grep -aq 'l[0-9]* .*reset_done' "rounds$rounds.aig"
+done
+status=0
+"$root/build/crisp" --export-aiger rounds.aig --export-rounds x rounds.salt >/dev/null 2>&1 || status=$?
+[[ $status == 2 ]]
 echo 'Front CLI tests passed (spec 9.1–9.13).'

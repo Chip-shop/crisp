@@ -1957,10 +1957,11 @@ void Reporter::send(std::size_t index, const char* status, const std::string& de
     }
 }
 
-void export_aiger(front::Task task, const fs::path& path) {
+void export_aiger(front::Task task, const fs::path& path, std::size_t rounds) {
     ObligationInputs inputs;
     auto& plan = inputs.certification;
     plan.export_only = true;
+    plan.rounds = rounds;
     for (const auto& obligation : task.obligations) {
         if (obligation.for_each) throw std::runtime_error("export requires explicit cut paths");
         auto& step = plan.steps.emplace_back();

@@ -2,6 +2,7 @@
 #include "check/run.hpp"
 #include "version.h"
 
+#include <charconv>
 #include <iostream>
 
 namespace {
@@ -9,10 +10,12 @@ using namespace crisp::front;
 
 constexpr char usage[] =
     "Usage: crisp [--multi-clock] [--four-state] FILE.salt [TASK...]\n"
-    "       crisp --export-aiger PATH FILE.salt [TASK]\n"
+    "       crisp --export-aiger PATH [--export-rounds N] FILE.salt [TASK]\n"
     "       crisp --help\n"
     "       crisp --version\n\n"
     "  --export-aiger Write a compose goal cone. Cuts in obligation open have no driver.\n"
+    "                 It is for a search: a counterexample in it need not be one of the design.\n"
+    "  --export-rounds  How far to follow unnamed constraints, for example of memory reads (default 0).\n"
     "  --multi-clock  Force event slots, overriding multi-clock auto or off.\n"
     "  --four-state   Preserve X and Z values for the selected tasks.\n"
     "Both require frontend slang, mode bmc and an explicit depth in [options].\n";
@@ -90,6 +93,7 @@ int main(int argc, char** argv) {
     CliOptions cli;
     const char* file = nullptr;
     const char* output = nullptr;
+    std::size_t rounds = 0;
     std::vector<std::string> names;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -99,6 +103,13 @@ int main(int argc, char** argv) {
                 return 2;
             }
             output = argv[i];
+        } else if (arg == "--export-rounds") {
+            const std::string_view count = ++i < argc ? argv[i] : "";
+            const auto [end, error] = std::from_chars(count.data(), count.data() + count.size(), rounds);
+            if (error != std::errc{} || end != count.data() + count.size()) {
+                std::cerr << "crisp: expected --export-rounds N\n";
+                return 2;
+            }
         } else if (arg == "--multi-clock" || arg == "--four-state") {
             auto& flag = arg == "--multi-clock" ? cli.multi_clock : cli.four_state;
             if (flag) {
@@ -128,7 +139,7 @@ int main(int argc, char** argv) {
         try {
             if (tasks.size() != 1 || tasks.front().mode.value != Mode::compose)
                 throw std::runtime_error("--export-aiger requires one compose task");
-            crisp::check::export_aiger(tasks.front(), output);
+            crisp::check::export_aiger(tasks.front(), output, rounds);
             return 0;
         } catch (const std::exception& error) {
             std::cerr << "crisp: " << error.what() << '\n';

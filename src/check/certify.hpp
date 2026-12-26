@@ -37,7 +37,8 @@ struct Numbering {
 // DIR/top.aig: the design of a proof, already in these numbers. It is smaller than top.aag and faster to check.
 void write_top(aiger& top, const std::filesystem::path& dir);
 
-void write_export(aiger&, const std::set<unsigned>& defined, const std::filesystem::path&);
+// Write the cone of the goal for a search, with this many rounds of constraints that have no name.
+void write_export(aiger&, const std::set<unsigned>& defined, std::size_t rounds, const std::filesystem::path&);
 
 // A run to the bad state in its last cycle: the values of some literals, by cycle.
 using Trace = std::vector<std::map<unsigned, bool>>;

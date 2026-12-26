@@ -220,7 +220,8 @@ constexpr const char *ascii_top = "top.aag", *binary_top = "top.aig"; // the des
 
 // Write the part of the design that a step reads, with the constraints that share a key with it, then those that share
 // one with these, and so on for this many rounds. Leaving a constraint out only makes the step harder to prove. With an
-// invariant, a violation of it is a bad state, too.
+// invariant, a violation of it is a bad state, too. An export has all named constraints that are connected to it: only
+// those without a name count as rounds.
 Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Constraint>& constraints, std::size_t rounds,
                       const fs::path& path, const Invariant* invariant = nullptr, bool exporting = false) {
     Written result;
@@ -273,11 +274,12 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
         const auto rest = std::partition(open.begin(), open.end(), [&](const Constraint* constraint) {
             const bool assumption = exporting && !constraint->name.empty() && constraint->name.rfind("crisp::driver::", 0) != 0;
             if (exporting && constraint->lit == 0) return true;
+            if (exporting && constraint->name.empty() && round >= rounds) return false;
             const auto& keys = rounds < related_constraints && !assumption ? constraint->keys : constraint->reads;
             return rounds == all_constraints || std::any_of(keys.begin(), keys.end(), [&](unsigned key) { return seen[key >> 1] != 0; });
         });
         result.complete = rest == open.begin();
-        if (result.complete || round == rounds) break;
+        if (result.complete || (round == rounds && !exporting)) break;
         for (auto constraint = open.begin(); constraint != rest; ++constraint) {
             const auto& name = (*constraint)->name;
             constrain((*constraint)->lit, result.now, exporting && !name.empty() ? name.c_str() : nullptr);
@@ -803,10 +805,10 @@ void write_top(aiger& top, const fs::path& dir) {
     ic3::write_circuit(top, dir / binary_top);
 }
 
-void write_export(aiger& top, const std::set<unsigned>& defined, const fs::path& path) {
+void write_export(aiger& top, const std::set<unsigned>& defined, std::size_t rounds, const fs::path& path) {
     StepCircuit step;
     step.bad = top.bad[0].lit;
-    write_circuit(top, step, read_constraints(top, defined), top.num_constraints, path, nullptr, true);
+    write_circuit(top, step, read_constraints(top, defined), rounds, path, nullptr, true);
 }
 
 void write_counterexample(aiger& aig, const fs::path& dir, message_handlert& messages, const Trace& hint) {

@@ -16,7 +16,7 @@ struct Summary {
     }
 };
 
-void export_aiger(front::Task, const std::filesystem::path&);
+void export_aiger(front::Task, const std::filesystem::path&, std::size_t rounds);
 void run(const front::Task&, Summary&, bool multiple_tasks);
 
 } // namespace crisp::check
