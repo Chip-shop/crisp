@@ -907,7 +907,8 @@ std::shared_ptr<aiger> open_design(const aiger& host, const Lits& own, const Lit
 }
 
 void write_blame(aiger& top, const std::vector<StepCircuit>& circuits, const std::vector<Trace>& violations,
-                 const Certification& plan, const fs::path& dir, std::size_t threads) {
+                 const Certification& plan, const std::function<std::optional<Trace>(Trace)>& confirm, const fs::path& dir,
+                 std::size_t threads) {
     const auto& steps = plan.steps;
     const auto constraints = read_constraints(top, {});
     std::vector<std::vector<Entry>> entries(steps.size());
@@ -963,8 +964,15 @@ void write_blame(aiger& top, const std::vector<StepCircuit>& circuits, const std
             found = run_backend(*backend, model, all, {}, search, [&] { return Clock::now() >= limit; }, why);
         } catch (const std::exception&) {} // the certificate says enough without it
         fs::remove_all(search);
+        if (!found || !found->run) return;
+        const auto confirmed = confirm(std::move(*found->run));
+        if (!confirmed) return;
+        Trace run(confirmed->size());
+        for (std::size_t t = 0; t < run.size(); ++t)
+            for (const auto& [lit, high] : (*confirmed)[t])
+                if (!reduced || part.literal[lit >> 1]) run[t][of(lit)] = high;
         null_message_handlert silent;
-        if (found && found->run) write_run(host, dir / "witness", silent, *found->run, {});
+        write_run(host, dir / "witness", silent, run, {});
     });
 }
 } // namespace crisp::check

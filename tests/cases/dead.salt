@@ -1,0 +1,38 @@
+# A dead end is a counterexample in an AIGER file, but not in Verilog.
+[tasks]
+pdr
+kind
+bdd
+bmc
+certified_pdr
+certified_kind
+certified_bdd
+certified_bmc
+
+[options]
+pdr: mode pdr
+kind: mode kind
+kind: depth 1
+bdd: mode bdd
+bmc: mode bmc
+bmc: depth 5
+certified_pdr: mode pdr
+certified_kind: mode kind
+certified_kind: depth 1
+certified_bdd: mode bdd
+certified_bmc: mode bmc
+certified_bmc: depth 5
+certified_pdr: certify on
+certified_kind: certify on
+certified_bdd: certify on
+certified_bmc: certify on
+
+[files]
+dead.sv
+
+[design]
+top main
+clock clk
+
+[resource]
+timeout 10

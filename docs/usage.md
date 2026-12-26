@@ -157,6 +157,11 @@ that file, and so are the drivers of cut nets; `vmc-check` does not test whether
 `assumptions.json` lists the assumptions in the design: the name, the location, and the name of the constraint
 in `top.aag`. For a proof, the manifest has its SHA-256, so `vmc-check` rejects a changed list.
 
+A counterexample in AIGER ends at the bad state. In Verilog it has to go on forever, and the assumptions may allow no next
+cycle: such a dead end violates nothing. So if a search finds a counterexample of a Verilog design, EBMC then has to find
+an infinite run that violates the property, which becomes the witness; otherwise the property stays `unknown`. A run in
+`ID/witness` is not checked for this, as it says nothing about the goal. In a model file, the bad state is enough.
+
 Crisp needs these programs, from `PATH` or from the file that the variable names:
 
 | Program | Variable | Use |

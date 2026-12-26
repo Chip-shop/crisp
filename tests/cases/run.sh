@@ -1387,6 +1387,15 @@ for fixture in 1:counter:ic3 0:buechi:pdr 1:buechi:free_pdr 0:properties:pdr 1:r
     done
 done
 
+# Only dead ends violate this property: no engine refutes it, and with certify on, no counterexample in the AIGER file does.
+dead() {
+    run 3 "$@"
+    has '  main.p  unknown'
+    if grep -E 'VERIFIED|REJECTED' out >&2; then exit 1; fi
+}
+for task in pdr kind bdd bmc; do dead dead "$task"; done
+dead dead-compose plain
+
 # certify on: without its tools the task does not start.
 CRISP_VMC_CHECK=$work/none run 2 certify
 has 'certify.salt:8: [options] certify on: vmc-check not found; set CRISP_VMC_CHECK or add its directory to PATH' err
@@ -1502,6 +1511,8 @@ else
     has "  certificate  circular.p_sum  VERIFIED BLAME left in the design  $cert"
     tampered "$unhashed sed -i '4,\$s/1/0/g' witness" $blame tampered/witness
     has 'REJECTED: not a counterexample'
+    for task in pdr kind bdd bmc; do dead dead "certified_$task"; done
+    dead dead-compose certified
     run 1 certify-model
     has '  certificate  output0  VERIFIED UNSAFE  crisp-out/certify-model/cert/output0'
     has '  certificate  output1  VERIFIED SAFE  crisp-out/certify-model/cert/output1'

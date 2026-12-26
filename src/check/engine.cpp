@@ -600,8 +600,8 @@ Trace read_witness(const transition_systemt& system, const netlistt& netlist, co
     return trace;
 }
 
-// certify on: the values in the trace of a refuted obligation, one line for each: cycle, name, bits from the lowest.
-// write_blame needs only some of them, so a value that is not a plain number is left out.
+// certify on: the values in a counterexample up to its bad state, one line for each: cycle, name, bits from the lowest.
+// A certificate needs only some of them, so a value that is not a plain number is left out.
 void write_violation(const trans_tracet& trace, const fs::path& file) {
     std::ofstream out(file);
     out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -698,6 +698,25 @@ bool prove_with_backend(const cmdlinet& cmd, const front::Task& task, const tran
     return false;
 }
 
+// certify on: EBMC refutes a property of a Verilog design only with a run that goes on forever, but a run in the AIGER file
+// ends at its bad state, and the assumptions may stop it there. Let EBMC look for an infinite run, as it does for a
+// refutation of its own, with a bad state in one of the first CYCLES cycles if they are more than its budget.
+std::optional<trans_tracet> infinite_run(const cmdlinet& cmd, transition_systemt& system, const ebmc_propertiest& batch,
+                                         const Property& goal, std::size_t cycles, message_handlert& messages) {
+    auto query = single_target(batch, goal);
+    for (const auto& p : query.properties) if (p.is_assumption() && !p.is_assumed()) return std::nullopt; // unsupported
+    instrument_buechi(system, query, true, messages);
+    auto& target = query.properties.back();
+    target.refuted();
+    target.witness_depth_hint = cycles - 1;
+    const bool deep = cycles > witness_lasso_budget(cmd, std::nullopt).value();
+    property_checker_resultt result{query};
+    certify_property_witnesses(cmd, system, result, deep ? std::optional(cycles - 1) : std::nullopt, messages);
+    auto& checked = result.properties.back();
+    if (!refuted(checked) || !checked.witness_trace || !certified(*checked.witness_trace)) return std::nullopt;
+    return std::move(checked.witness_trace);
+}
+
 // certify on: write the design as an AIGER file and let certify.cpp add the evidence for the verdict. All circuits of
 // a proof are parts of this one netlist. A cut net that is not a register is an input here, and its driver a
 // constraint of its own, which the steps that cut the net leave out.
@@ -707,6 +726,11 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
         throw std::runtime_error("event slots and four-state values have no certificate");
     const auto& steps = plan.steps;
     const auto& goal = task.properties.front().value;
+    std::optional<transition_systemt> uncut; // to confirm a run that the search for a certificate finds
+    if (!steps.empty()) {
+        uncut = system;
+        uncut->main_symbol = &uncut->symbol_table.lookup_ref(system.main_symbol->name);
+    }
     // EBMC walks through the whole design for each call, so all plain names are resolved in one.
     const auto resolve = [&](const std::set<std::string>& patterns) {
         auto trial = system;
@@ -780,8 +804,22 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     std::ofstream(dir / "assumptions.json") << assumptions << '\n';
     const auto top = read_top(dir);
     std::optional<Trace> run;
+    // The run that certifies the refutation, given one that Crisp found; nothing if EBMC does not confirm it.
+    const auto confirm = [&](Trace found) -> std::optional<Trace> {
+        if (task.reset) language.apply_reset(task, *uncut);
+        const auto batch = ebmc_propertiest::from_command_line(cmd, *uncut, messages);
+        const auto target = std::find_if(batch.properties.begin(), batch.properties.end(), [&](const Property& p) {
+            return !p.is_assumption() && id2string(p.name) == goal;
+        });
+        if (finite_prefix_eligible(*uncut, *target)) return found; // a model file: the bad state is enough
+        const auto trace = infinite_run(cmd, *uncut, batch, *target, found.size(), messages);
+        if (!trace) return std::nullopt;
+        write_violation(*trace, scratch / "infinite-run");
+        return read_violation(netlist, scratch / "infinite-run", aiger_literal);
+    };
     if (steps.empty()) {
-        run = read_witness(system, netlist, plan.witness, aiger_literal);
+        run = front::model_task(task) ? read_witness(system, netlist, plan.witness, aiger_literal)
+                                      : read_violation(netlist, plan.witness, aiger_literal);
     } else {
         auto defined = constrained_inputs(netlist);
         const auto bits = [&](const irep_idt& net, std::set<unsigned>& to) {
@@ -802,10 +840,13 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
         }
         std::vector<Trace> violations;
         for (const auto& step : steps) violations.push_back(read_violation(netlist, step.violation, aiger_literal));
-        if (plan.blame) write_blame(*top, circuits, violations, plan, dir, task.thread.value);
+        if (plan.blame) write_blame(*top, circuits, violations, plan, confirm, dir, task.thread.value);
         else run = write_proof(*top, circuits, defined, plan, dir, task.thread.value);
-        if (run)
+        if (run) {
             for (const auto& step : steps) fs::remove_all(dir / step.id);
+            if (!(run = confirm(std::move(*run))))
+                throw std::runtime_error("EBMC finds no infinite run with the bad state that the search for a proof reached");
+        }
     }
     if (run) write_counterexample(*top, dir, messages, *run);
     fs::rename(dir, scratch / "cert");
@@ -995,7 +1036,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             wave.exceptions(std::ios::badbit | std::ios::failbit);
             write_wave(*p.witness_trace, message, ns, wave);
             wave.close();
-            if (task.certify.value && !task.obligations.empty())
+            if (task.certify.value && !model_input)
                 write_violation(*p.witness_trace, scratch / (std::to_string(index) + ".violation"));
             // Spec 56: the HWMCC witness of a model file, from the front end's
             // own transition system. It is extra evidence, never a condition.
