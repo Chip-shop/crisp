@@ -102,12 +102,12 @@ build/tests/crisp-ic3: build/ic3/main.o $(IC3) build/check/process.o $(IC3_LIBRA
 	@mkdir -p $(@D)
 	$(CXX) $(LDFLAGS) -o $@ $^ $(LDLIBS) -pthread
 
-# The tests of src/ic3, with the sanitizers in all of the code that they run, also in the libraries. Clang is for a GCC
-# without their runtime. The AIGER library fails two of the checks: it copies 0 bytes from a null pointer, and calls getc
-# through a pointer of another type.
+# The tests of src/ic3 and src/check/lrat.cpp, with the sanitizers in all of the code that they run, also in the
+# libraries. Clang is for a GCC without their runtime. The AIGER library fails two of the checks: it copies 0 bytes from a
+# null pointer, and calls getc through a pointer of another type.
 SANITIZE_CXX ?= $(if $(filter /%,$(shell $(CXX) -print-file-name=libasan.so)),$(CXX),clang++)
 IC3_SANITIZE := -g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
-build/tests/test-ic3: tests/ic3/test.cpp $(IC3:build/%.o=src/%.cpp) src/check/process.cpp $(wildcard src/ic3/*.hpp) Makefile | $(CBMC)/src/Makefile
+build/tests/test-ic3: tests/ic3/test.cpp $(IC3:build/%.o=src/%.cpp) src/check/process.cpp src/check/lrat.cpp src/check/lrat.hpp $(wildcard src/ic3/*.hpp) Makefile | $(CBMC)/src/Makefile
 	@mkdir -p $(@D)
 	$(SANITIZE_CXX) $(IC3_SANITIZE) -fno-sanitize=nonnull-attribute,function -w -x c -c $(HWCBMC)/3p/aiger-1.9/aiger.c -o $@.o
 	$(SANITIZE_CXX) $(IC3_MINISAT_FLAGS) $(IC3_SANITIZE) -Isrc -o $@ $(filter %.cpp,$^) $(IC3_MINISAT)/minisat/core/Solver.cc \

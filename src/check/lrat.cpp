@@ -38,9 +38,14 @@ struct Formula {
 
     explicit Formula(const std::filesystem::path& path) {
         std::ifstream in(path, std::ios::binary);
-        std::string word;
+        std::string p, cnf;
         std::size_t clauses = 0;
-        if (!(in >> word >> word >> variables >> clauses)) throw std::runtime_error("cannot read " + path.string());
+        const auto require = [&](bool valid) {
+            if (!valid) throw std::runtime_error("cannot read " + path.string());
+        };
+        // `none' and the number before it are no literals, and a clause has at least the two characters "0\n".
+        require(bool(in >> p >> cnf >> variables >> clauses) && p == "p" && cnf == "cnf" && variables < none / 2 &&
+                clauses < none / 2 && clauses <= std::filesystem::file_size(path) / 2);
         starts.reserve(clauses + 1);
         lits.reserve(3 * clauses);
         auto& text = *in.rdbuf();
@@ -49,9 +54,12 @@ struct Formula {
             const int c = text.sbumpc();
             if (c >= '0' && c <= '9') {
                 number = 10 * number + (c - '0');
+                require(number <= variables);
                 digits = true;
-            } else if (c == '-') negative = true;
-            else if (digits) {
+            } else if (c == '-') {
+                require(!negative && !digits);
+                negative = true;
+            } else if (digits) {
                 if (number) lits.push_back(2 * (number - 1) + negative);
                 else {
                     starts.push_back(lits.size());
@@ -59,7 +67,7 @@ struct Formula {
                 }
                 number = 0;
                 negative = digits = false;
-            } else if (c == std::char_traits<char>::eof()) throw std::runtime_error("incomplete formula " + path.string());
+            } else require(!negative && (c == ' ' || c == '\n'));
         }
     }
     std::size_t size() const { return starts.size() - 1; }
