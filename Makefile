@@ -188,9 +188,6 @@ malt: $(CADICAL_LIB_DIR)/libcadical.a
 		cargo build --release --locked --bin malt --jobs "$(JOBS)" --target-dir "$(abspath build/malt)"
 	install -Dm755 build/malt/release/malt dist/bin/malt
 
-src/components/vmc-check/lakefile.toml:
-	git submodule update --init -- src/components/vmc-check
-
 ifeq ($(VMC_CHECK_BIN),)
 vmc-check: $(VMC_CHECK_DIR)/lakefile.toml
 	cd "$(VMC_CHECK_DIR)" && lake build vmc-check

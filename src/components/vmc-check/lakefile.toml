@@ -1,0 +1,13 @@
+name = "vmc-check"
+version = "0.5.3"
+defaultTargets = ["VmcProto", "VmcCheck", "vmc-check"]
+
+[[lean_lib]]
+name = "VmcProto"
+
+[[lean_lib]]
+name = "VmcCheck"
+
+[[lean_exe]]
+name = "vmc-check"
+root = "Main"

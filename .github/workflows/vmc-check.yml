@@ -1,0 +1,33 @@
+name: vmc-check (Lean 4)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/components/vmc-check/**'
+      - '.github/workflows/vmc-check.yml'
+  pull_request:
+    paths:
+      - 'src/components/vmc-check/**'
+      - '.github/workflows/vmc-check.yml'
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/components/vmc-check
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1
+        with:
+          lean-package-dir: src/components/vmc-check
+      - name: Build library and executable
+        run: lake build
+      - name: Run leanchecker kernel audit
+        run: |
+          lake env leanchecker VmcCheck
+          lake env leanchecker Main
+      - name: Run self-contained smoke tests
+        run: python3 tests/smoke.py
