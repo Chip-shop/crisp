@@ -1,5 +1,6 @@
 #include "engine.hpp"
 #include "certify.hpp"
+#include "ic3/circuit.hpp"
 #include "vacuity.hpp"
 #include "wave.hpp"
 #include "witness.hpp"
@@ -659,13 +660,112 @@ unsigned holding(const netlistt& netlist, const Property& p) {
     return aiger_literal(to_literal_expr(to_unary_expr(*expr).op()).get_literal());
 }
 
+// The circuit that output_aiger writes for one goal, without the outputs, but in the numbers of a binary file. Its ASCII
+// file takes most of the time for a large design.
+std::shared_ptr<aiger> binary_design(const netlistt& netlist, const ebmc_propertiest& properties, Numbering& numbers) {
+    const auto& vars = netlist.var_map;
+    // The resets. What they do not say about the first cycle is a constraint, guarded by a latch that is 1 only then.
+    std::map<literalt::var_not, unsigned> resets;
+    std::set<literalt::var_not> expanded;
+    bvt guarded;
+    for (bvt open = netlist.initial; !open.empty();) {
+        const auto l = open.back();
+        open.pop_back();
+        if (l.is_true()) continue;
+        if (!l.is_constant() && vars.latches.count(l.var_no())) {
+            if (resets.emplace(l.var_no(), !l.sign()).first->second != unsigned(!l.sign())) guarded.push_back(l);
+        } else if (!l.is_constant() && !l.sign() && netlist.get_node(l).is_and()) {
+            if (expanded.insert(l.var_no()).second) open.insert(open.end(), {netlist.get_node(l).a, netlist.get_node(l).b});
+        } else guarded.push_back(l);
+    }
+
+    numbers.literal.assign(netlist.nodes.size() + 1, Numbering::none);
+    numbers.literal[0] = 0;
+    unsigned next = 2;
+    const auto number = [&](literalt::var_not v) { return numbers.literal.at(v + 1) = std::exchange(next, next + 2); };
+    const auto of = [&](literalt l) { return numbers.of(aiger_literal(l)); };
+    const auto printable = [](std::string name) {
+        for (auto& c : name) if (static_cast<unsigned char>(c) < ' ') c = '_';
+        return name.empty() ? "_" : name;
+    };
+    const auto name = [&](literalt::var_not v) {
+        const auto& bit = vars.reverse_map.at(v);
+        return printable(id2string(bit.id) + '[' + std::to_string(bit.bit_nr) + ']');
+    };
+    const auto result = ic3::new_circuit();
+    auto* const aig = result.get();
+    for (const auto v : vars.inputs) ::aiger_add_input(aig, number(v), name(v).c_str());
+    for (const auto v : vars.nondets) ::aiger_add_input(aig, number(v), nullptr);
+    for (const auto v : vars.latches) number(v);
+    const auto first = guarded.empty() ? 0 : std::exchange(next, next + 2);
+    const auto land = [&](unsigned lhs, unsigned a, unsigned b) { ::aiger_add_and(aig, lhs, std::max(a, b), std::min(a, b)); };
+    for (literalt::var_not v = 0; v < netlist.nodes.size(); ++v) // in dependency order, or `of' throws
+        if (const auto& node = netlist.nodes[v]; node.is_and()) {
+            const auto a = of(node.a), b = of(node.b);
+            land(number(v), a, b);
+        }
+    for (const auto v : vars.latches) {
+        const auto lit = of(literalt{v, false});
+        ::aiger_add_latch(aig, lit, of(vars.get_next(vars.reverse_map.at(v))), name(v).c_str());
+        const auto reset = resets.find(v);
+        ::aiger_add_reset(aig, lit, reset == resets.end() ? lit : reset->second);
+    }
+    for (const auto& p : properties.properties) {
+        if (p.is_disabled()) continue;
+        const auto holds = numbers.of(holding(netlist, p));
+        if (p.is_assumption()) ::aiger_add_constraint(aig, holds, printable(id2string(p.identifier)).c_str());
+        else ::aiger_add_bad(aig, holds ^ 1, printable(id2string(p.identifier)).c_str());
+    }
+    for (const auto l : netlist.constraints) if (!l.is_true()) ::aiger_add_constraint(aig, of(l), nullptr);
+    for (const auto l : netlist.transition) ::aiger_add_constraint(aig, of(l), nullptr);
+    if (first) {
+        ::aiger_add_latch(aig, first, 0, nullptr);
+        ::aiger_add_reset(aig, first, 1);
+    }
+    for (const auto l : guarded) {
+        const auto violated = std::exchange(next, next + 2);
+        land(violated, first, of(l) ^ 1);
+        ::aiger_add_constraint(aig, violated ^ 1, nullptr);
+    }
+    if (result->num_bad != 1) throw std::runtime_error("the goal is not a single bad state");
+    return result;
+}
+
+// Whether two circuits differ only in the numbers of their variables, and in the outputs, which mean nothing here.
+bool same_design(const aiger& a, const aiger& b) {
+    std::vector<unsigned> to(std::size_t(a.maxvar) + 1, Numbering::none), from(std::size_t(b.maxvar) + 1, Numbering::none);
+    const auto pair = [&](unsigned x, unsigned y) { // the same variables, in both directions
+        auto &there = to.at(x >> 1), &back = from.at(y >> 1);
+        if (there == Numbering::none && back == Numbering::none) there = y ^ (x & 1), back = x ^ (y & 1);
+        return there == (y ^ (x & 1)) && back == (x ^ (y & 1));
+    };
+    const auto equal = [&](const aiger_symbol* x, unsigned n, const aiger_symbol* y, unsigned m) {
+        bool same = n == m;
+        for (unsigned i = 0; same && i < n; ++i)
+            same = pair(x[i].lit, y[i].lit) && std::string_view(x[i].name ? x[i].name : "") == (y[i].name ? y[i].name : "");
+        return same;
+    };
+    bool same = pair(0, 0) && equal(a.inputs, a.num_inputs, b.inputs, b.num_inputs) &&
+                equal(a.latches, a.num_latches, b.latches, b.num_latches) && a.num_ands == b.num_ands;
+    for (unsigned i = 0; same && i < a.num_ands; ++i) {
+        const auto &x = a.ands[i], &y = b.ands[i];
+        const auto known = [&](unsigned lit) { return to.at(lit >> 1) == Numbering::none ? Numbering::none : to[lit >> 1] ^ (lit & 1); };
+        same = std::minmax({known(x.rhs0), known(x.rhs1)}) == std::minmax({y.rhs0, y.rhs1}) && pair(x.lhs, y.lhs);
+    }
+    for (unsigned i = 0; same && i < a.num_latches; ++i) {
+        const auto &x = a.latches[i], &y = b.latches[i];
+        same = pair(x.next, y.next) && (x.reset > 1 ? y.reset == y.lit : x.reset == y.reset);
+    }
+    return same && equal(a.bad, a.num_bad, b.bad, b.num_bad) && equal(a.constraints, a.num_constraints, b.constraints, b.num_constraints);
+}
+
 // The inputs that only constraints give a meaning.
-std::set<unsigned> constrained_inputs(const netlistt& netlist) {
+template <typename Literal> std::set<unsigned> constrained_inputs(const netlistt& netlist, const Literal& literal) {
     std::set<unsigned> defined;
-    for (const auto v : netlist.var_map.nondets) defined.insert(aiger_literal(literalt{v, false}));
+    for (const auto v : netlist.var_map.nondets) defined.insert(literal(literalt{v, false}));
     for (const auto v : netlist.var_map.inputs) // convert::inputN is a bit that EBMC left to a constraint
         if (id2string(netlist.var_map.reverse_map.at(v).id).rfind("convert::input", 0) == 0)
-            defined.insert(aiger_literal(literalt{v, false}));
+            defined.insert(literal(literalt{v, false}));
     return defined;
 }
 
@@ -814,9 +914,24 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     }
     const fs::path dir = "cert"; // in this worker's own directory
     fs::create_directories(dir);
-    output_aiger(netlist, properties, (dir / "top.aag").string());
+    // A proof is about a binary file with its own numbers. All literals of the netlist go through this map.
+    std::optional<Numbering> numbers;
+    std::shared_ptr<aiger> top;
+    if (!steps.empty() && !plan.blame && !plan.export_only) {
+        top = binary_design(netlist, properties, numbers.emplace());
+        write_top(*top, dir);
+        for (auto& [name, lit] : holds) lit = numbers->of(lit);
+    }
+    // CRISP_CHECK_TOP is a hidden switch for tests: compare the binary file with that of EBMC.
+    if (!numbers || std::getenv("CRISP_CHECK_TOP")) {
+        output_aiger(netlist, properties, (dir / "top.aag").string());
+        const auto text = read_top(dir);
+        if (!numbers) top = text;
+        else if (!fs::remove(dir / "top.aag") || !same_design(*text, *top))
+            throw std::runtime_error("top.aig is not the design that EBMC writes");
+    }
     if (!plan.export_only) std::ofstream(dir / "assumptions.json") << assumptions << '\n';
-    const auto top = read_top(dir);
+    const auto literal = [&](literalt l) { return numbers ? numbers->of(aiger_literal(l)) : aiger_literal(l); };
     std::optional<Trace> run;
     // The run that certifies the refutation, given one that Crisp found; nothing if EBMC does not confirm it.
     const auto confirm = [&](Trace found) -> std::optional<Trace> {
@@ -829,15 +944,15 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
         const auto trace = infinite_run(cmd, *uncut, batch, *target, found.size(), messages);
         if (!trace) return std::nullopt;
         write_violation(*trace, scratch / "infinite-run");
-        return read_violation(netlist, scratch / "infinite-run", aiger_literal);
+        return read_violation(netlist, scratch / "infinite-run", literal);
     };
     if (steps.empty()) {
-        run = front::model_task(task) ? read_witness(system, netlist, plan.witness, aiger_literal)
-                                      : read_violation(netlist, plan.witness, aiger_literal);
+        run = front::model_task(task) ? read_witness(system, netlist, plan.witness, literal)
+                                      : read_violation(netlist, plan.witness, literal);
     } else {
-        auto defined = constrained_inputs(netlist);
+        auto defined = constrained_inputs(netlist, literal);
         const auto bits = [&](const irep_idt& net, std::set<unsigned>& to) {
-            for (const auto& bit : netlist.var_map.map.at(net).bits) to.insert(aiger_literal(bit.current));
+            for (const auto& bit : netlist.var_map.map.at(net).bits) to.insert(literal(bit.current));
         };
         for (const auto& driver : drivers) bits(driver.first, defined);
         if (plan.export_only) {
@@ -857,7 +972,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
             circuits.push_back(std::move(circuit));
         }
         std::vector<Trace> violations;
-        for (const auto& step : steps) violations.push_back(read_violation(netlist, step.violation, aiger_literal));
+        for (const auto& step : steps) violations.push_back(read_violation(netlist, step.violation, literal));
         if (plan.blame) write_blame(*top, circuits, violations, plan, confirm, dir, task.thread.value);
         else run = write_proof(*top, circuits, defined, plan, dir, task.thread.value);
         if (run) {

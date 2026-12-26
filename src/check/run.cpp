@@ -978,28 +978,35 @@ public:
 
     // `poll' is called again and again; false ends all runs.
     void run(const std::function<bool()>& poll = [] { return true; }) {
-        while (!waiting_.empty() || !running_.empty()) {
-            if (!poll()) {
-                waiting_.clear();
-                running_.clear();
-                return;
-            }
-            while (!waiting_.empty() && running_.size() < limit_) start();
-            bool idle = true;
-            for (auto next = running_.begin(); next != running_.end();) {
-                const auto current = next++;
-                const auto wait = current->worker ? current->worker->poll(current->events)
-                                                  : std::optional<Wait>{Wait{0, true}};
-                if (!wait) continue;
-                idle = false;
-                std::list<Running> ended;
-                ended.splice(ended.begin(), running_, current);
-                const std::chrono::duration<double> elapsed = Clock::now() - current->began;
-                current->worker.reset();
-                current->job.done(*wait, read_events(current->events), elapsed.count());
-            }
-            if (idle) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        while (busy()) {
+            if (!poll()) return stop();
+            if (!step()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
+    }
+
+    bool busy() const { return !waiting_.empty() || !running_.empty(); }
+    void stop() {
+        waiting_.clear();
+        running_.clear();
+    }
+
+    // Start the runs that have room and finish those that ended. False if none did.
+    bool step() {
+        while (!waiting_.empty() && running_.size() < limit_) start();
+        bool ended_any = false;
+        for (auto next = running_.begin(); next != running_.end();) {
+            const auto current = next++;
+            const auto wait = current->worker ? current->worker->poll(current->events)
+                                              : std::optional<Wait>{Wait{0, true}};
+            if (!wait) continue;
+            ended_any = true;
+            std::list<Running> ended;
+            ended.splice(ended.begin(), running_, current);
+            const std::chrono::duration<double> elapsed = Clock::now() - current->began;
+            current->worker.reset();
+            current->job.done(*wait, read_events(current->events), elapsed.count());
+        }
+        return ended_any;
     }
 
 private:
@@ -1138,7 +1145,7 @@ private:
         fs::remove_all(cert);
         fs::rename(dir / "cert", cert);
         // Run vmc-check and return its answer, or an empty one if it did not end well.
-        const auto log = dir / "vmc-check.log";
+        const auto log = fs::absolute(cert / "vmc-check.log");
         const auto ask = [&](std::vector<std::string> args) {
             args.insert(args.begin(), certification_tools().vmc_check);
             const auto checked = run_tool(local, args, deadline, [&] {
@@ -1264,7 +1271,8 @@ public:
         std::optional<Claim> failure;
         if (proof) {
             goal.status = "proved";
-            controls(*proof, goal);
+            if (certifier && task_.thread.value == 1) certifier->run({claim(*proof)}, deadline_);
+            controls(*proof, goal, task_.thread.value > 1 && certifier ? &*certifier : nullptr);
         } else if (certifier && (failure = blame())) {
             certifier->run({*failure}, deadline_);
             // A counterexample of the design is one of the goal. A refuted obligation says nothing about the goal.
@@ -1285,7 +1293,6 @@ public:
                 std::cout << (name == names.begin() ? "" : ", ") << *name;
             std::cout << '\n';
         }
-        if (certifier && proof) certifier->run({claim(*proof)}, deadline_);
         if (certifier && (proof || failure)) certifier->report(goal.name, progress_, summary);
     }
 
@@ -1624,8 +1631,9 @@ private:
         return std::nullopt;
     }
 
-    // Spec 47 section 4, item 9: reported, never gating.
-    void controls(std::size_t proof, Property& goal) {
+    // Spec 47 section 4, item 9: reported, never gating. A certificate decides, so it does not wait for them: they run
+    // beside its search, and end with it but have at least 2 s.
+    void controls(std::size_t proof, Property& goal, Certifier* certifier) {
         const auto& outcome = outcomes_[proof];
         const auto& o = *outcome.obligation;
         const auto now = Clock::now();
@@ -1653,15 +1661,28 @@ private:
             if (kept.size() == outcome.lemmas.size()) continue;
             for (auto& rerun : reruns[i]) {
                 rerun.status = "unknown";
+                rerun.detail = timeout_;
                 run_one(outcome, rerun.instance, kept, o.name.value + ".without-" + o.uses[i].value, deadline,
                         [&rerun](ObligationRun run) { rerun = std::move(run); }, EngineRun::control);
             }
         }
-        try {
-            pool_.run();
-        } catch (const std::exception& error) {
-            std::cerr << "crisp: warning: controls failed for " << goal.name << ": " << error.what() << '\n';
+        const auto guarded = [&](const auto& work) {
+            try {
+                work();
+            } catch (const std::exception& error) {
+                std::cerr << "crisp: warning: controls failed for " << goal.name << ": " << error.what() << '\n';
+                pool_.stop();
+            }
+        };
+        std::optional<Deadline> end;
+        if (certifier) {
+            end = Clock::now() + std::chrono::seconds(2);
+            certifier->run({claim(proof)}, deadline_, [&] {
+                guarded([&] { pool_.step(); });
+                return true;
+            });
         }
+        guarded([&] { pool_.run([&] { return !end || Clock::now() < *end; }); });
         for (std::size_t i = 0; i < o.uses.size(); ++i) {
             auto rerun = first_failed(reruns[i]);
             const bool undecided = rerun.detail == timeout_;

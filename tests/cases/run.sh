@@ -1444,19 +1444,31 @@ else
     run 3 certify bounded
     has '  certificate  certify.p_low  none  a bounded result has no certificate'
 
-    run 0 certify-compose
+    # The design of a proof is a binary file, and the same as the one that EBMC writes.
+    CRISP_CHECK_TOP=1 run 0 certify-compose
     cert=crisp-out/certify-compose/cert/certify.p_sum
     has "  certificate  certify.p_sum  VERIFIED SAFE  $cert"
+    [[ $(head -c 4 "$cert/top.aig") == 'aig ' && ! -e $cert/top.aag && ! -e $cert/formulas.json ]]
+    [[ $(< "$cert/vmc-check.log") == 'VERIFIED SAFE' ]]
+    grep -Fq '"top": "top.aig"' "$cert/manifest.json"
     [[ $("$vmc_check" compose "$cert/manifest.json") == 'VERIFIED SAFE' ]]
     [[ $("$vmc_check" kind "$cert/first/circuit.aig" "$cert/first") == 'VERIFIED SAFE' ]]
     [[ $(tr -d ' \n' < "$cert/assumptions.json") == '[]' ]]
-    tampered "printf 'c\\na comment\\n' >> top.aag" compose tampered/manifest.json
+    tampered "printf 'c\\na comment\\n' >> top.aig" compose tampered/manifest.json
     # The hashes only detect damage. The proofs decide without them, too.
     unhashed="sed -i '/sha256/,\$d; /lift/s/,\$/}/' manifest.json;"
     rm -rf unhashed
     cp -r "$cert" unhashed
     (cd unhashed && eval "$unhashed")
     [[ $("$vmc_check" compose unhashed/manifest.json) == 'VERIFIED SAFE' ]]
+    # Another next state of a register in the cone is another design. In ASCII, the design itself is still accepted.
+    latch=$(awk '$1 == "latches" { print $2 }' "$cert/coi.map")
+    for change in 0 1; do
+        rewrite="'$vmc_check' aag top.aig | awk 'NR == 1 { n = \$3 + 2 + $latch } NR == n && $change { \$2 += \$2 % 2 ? -1 : 1 } 1' > t; mv t top.aig"
+        if ((change)); then tampered "$unhashed $rewrite" compose tampered/manifest.json
+        else (cd unhashed && eval "$rewrite"); [[ $("$vmc_check" compose unhashed/manifest.json) == 'VERIFIED SAFE' ]]; fi
+    done
+    has 'cone of influence check failed'
     tampered "$unhashed : > first/kstep.lrat" compose tampered/manifest.json
     tampered "$unhashed truncate -s -4 first/sim.lrat" compose tampered/manifest.json
     # The obligations are about the cone of the proof. A wrong map of it is no proof about the design.

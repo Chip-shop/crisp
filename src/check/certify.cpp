@@ -97,24 +97,29 @@ template <typename Work> void parallel(std::size_t count, std::size_t threads, c
 struct Constraint {
     unsigned lit;
     std::string name;
-    std::set<unsigned> keys, reads; // reads: everything
+    Lits keys, reads; // reads: everything
 };
 std::vector<Constraint> read_constraints(aiger& top, const std::set<unsigned>& defined) {
-    std::vector<Constraint> result;
+    std::vector<Constraint> result(top.num_constraints);
+    std::vector<unsigned> visited(std::size_t(top.maxvar) + 1); // by variable: 1 + the last constraint that reads it
+    std::vector<char> only(visited.size());
+    for (const auto lit : defined) if (!(lit & 1)) only[lit >> 1] = true;
+    Lits stack;
     for (unsigned i = 0; i < top.num_constraints; ++i) {
-        const auto& constraint = top.constraints[i];
-        std::set<unsigned> seen{0}, leaves, keys;
-        for (Lits stack{constraint.lit}; !stack.empty();) {
-            const auto lit = stack.back() & ~1u;
+        auto& [lit, name, keys, reads] = result[i];
+        lit = top.constraints[i].lit;
+        if (top.constraints[i].name) name = top.constraints[i].name;
+        for (stack = {lit}; !stack.empty();) {
+            const auto next = stack.back() & ~1u;
             stack.pop_back();
-            if (!seen.insert(lit).second) continue;
-            if (const auto* gate = ::aiger_is_and(&top, lit)) stack.insert(stack.end(), {gate->rhs0, gate->rhs1});
-            else leaves.insert(lit);
+            if (next == 0 || std::exchange(visited[next >> 1], i + 1) == i + 1) continue;
+            if (const auto* gate = ::aiger_is_and(&top, next)) stack.insert(stack.end(), {gate->rhs0, gate->rhs1});
+            else {
+                reads.push_back(next);
+                if (only[next >> 1]) keys.push_back(next);
+            }
         }
-        std::set_intersection(leaves.begin(), leaves.end(), defined.begin(), defined.end(),
-                              std::inserter(keys, keys.end()));
-        if (keys.empty()) keys = leaves;
-        result.push_back({constraint.lit, constraint.name ? constraint.name : "", std::move(keys), std::move(leaves)});
+        if (keys.empty()) keys = reads;
     }
     return result;
 }
@@ -211,6 +216,7 @@ Invariant read_invariant(const aiger& top, const fs::path& dir) {
 constexpr std::size_t all_constraints = ~std::size_t{0}; // also those that have nothing to do with the step
 constexpr std::size_t related_constraints = all_constraints - 1; // all that share anything with the step
 constexpr std::size_t large_invariant = 5000; // clauses
+constexpr const char *ascii_top = "top.aag", *binary_top = "top.aig"; // the design, see write_top
 
 // Write the part of the design that a step reads, with the constraints that share a key with it, then those that share
 // one with these, and so on for this many rounds. Leaving a constraint out only makes the step harder to prove. With an
@@ -219,12 +225,13 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
                       const fs::path& path, const Invariant* invariant = nullptr, bool exporting = false) {
     Written result;
     const auto circuit = ic3::new_circuit();
-    std::set<unsigned> seen{0};
+    std::vector<char> seen(std::size_t(top.maxvar) + 1); // by variable
+    seen[0] = true;
     const auto add = [&](unsigned root) {
         for (Lits stack{root}; !stack.empty();) {
             const auto lit = stack.back() & ~1u;
             stack.pop_back();
-            if (!seen.insert(lit).second) continue;
+            if (std::exchange(seen[lit >> 1], true)) continue;
             if (const auto* gate = ::aiger_is_and(&top, lit)) {
                 ::aiger_add_and(circuit.get(), lit, gate->rhs0, gate->rhs1);
                 stack.insert(stack.end(), {gate->rhs0, gate->rhs1});
@@ -267,7 +274,7 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
             const bool assumption = exporting && !constraint->name.empty() && constraint->name.rfind("crisp::driver::", 0) != 0;
             if (exporting && constraint->lit == 0) return true;
             const auto& keys = rounds < related_constraints && !assumption ? constraint->keys : constraint->reads;
-            return rounds == all_constraints || std::any_of(keys.begin(), keys.end(), [&](unsigned key) { return seen.count(key) != 0; });
+            return rounds == all_constraints || std::any_of(keys.begin(), keys.end(), [&](unsigned key) { return seen[key >> 1] != 0; });
         });
         result.complete = rest == open.begin();
         if (result.complete || round == rounds) break;
@@ -695,7 +702,8 @@ struct Entry {
 std::size_t hop_of(std::size_t step, std::size_t steps) { return 2 * (steps - 1 - step); }
 
 // Write DIR/manifest.json with the hashes of all files in DIR, and before that call `prove' on one without them. The
-// modules are placed on the cone, unless it is all of the design.
+// modules are placed on the cone, unless it is all of the design. The formulas depend on the cone only, so `prove' gets a
+// manifest about it, which spares vmc-check the design. The one that remains is always about the design.
 void write_manifest(const aiger& top, const std::vector<ProofStep>& steps, const std::vector<std::vector<Entry>>& entries,
                     const std::vector<Written>& written, const Cone& part, const std::string& lift, const fs::path& dir,
                     const std::function<void(const fs::path& manifest)>& prove) {
@@ -714,24 +722,26 @@ void write_manifest(const aiger& top, const std::vector<ProofStep>& steps, const
                            place(written[i].inputs) + ",\n   \"deps\": [" + deps + "], \"now\": " + list(now) +
                            (guarantee.empty() ? "" : ", \"guarantee\": " + place(guarantee)) + ", \"witness\": " + witness + "}";
         }
-    const auto manifest = dir / "manifest.json";
-    const auto write = [&](const std::string& hashes) {
-        std::ofstream out(manifest);
+    const auto manifest = dir / "manifest.json", formulas = dir / "formulas.json";
+    const auto write = [&](const fs::path& file, const std::string& circuit, const std::string& hashes) {
+        std::ofstream out(file);
         out.exceptions(std::ios::badbit | std::ios::failbit);
-        out << "{\"format\": \"vmc-bundle-v1\",\n \"top\": \"top.aag\",\n ";
-        if (reduced) out << "\"coi\": {\"circuit\": \"red.aig\", \"map\": \"coi.map\"},\n ";
+        out << "{\"format\": \"vmc-bundle-v1\",\n \"top\": \"" << circuit << "\",\n ";
+        if (reduced && circuit != "red.aig") out << "\"coi\": {\"circuit\": \"red.aig\", \"map\": \"coi.map\"},\n ";
         out << "\"obligations\": [" << obligations << "]" << lift << hashes << "}\n";
     };
-    write("");
-    prove(manifest);
+    const auto design = fs::exists(dir / binary_top) ? binary_top : ascii_top;
+    write(formulas, reduced ? "red.aig" : design, "");
+    prove(formulas);
+    fs::remove(formulas);
     std::map<std::string, std::string> hashes;
     for (const auto& entry : fs::recursive_directory_iterator(dir))
-        if (entry.is_regular_file() && entry.path() != manifest)
+        if (entry.is_regular_file())
             hashes[entry.path().lexically_relative(dir).string()] = sha256(read_file(entry.path()));
     std::string text;
     for (const auto& [file, hash] : hashes)
         text += (text.empty() ? "" : ",\n  ") + ("\"" + file + "\": \"" + hash + "\"");
-    write(",\n \"sha256\": {\n  " + text + "}");
+    write(manifest, design, ",\n \"sha256\": {\n  " + text + "}");
 }
 
 // A program: the file that VARIABLE names, or else the first of these in PATH. Empty if there is none.
@@ -778,9 +788,19 @@ Certification certification_tools() {
 }
 
 std::shared_ptr<aiger> read_top(const fs::path& dir) {
-    auto top = ic3::read_circuit(dir / "top.aag");
+    auto top = ic3::read_circuit(dir / ascii_top);
     if (top->num_bad != 1) throw std::runtime_error("the goal is not a single bad state");
     return top;
+}
+
+unsigned Numbering::of(unsigned lit) const {
+    if (literal.at(lit >> 1) == none) throw std::runtime_error("the design has no literal " + std::to_string(lit));
+    return literal[lit >> 1] ^ (lit & 1);
+}
+
+void write_top(aiger& top, const fs::path& dir) {
+    if (!::aiger_is_reencoded(&top)) throw std::runtime_error("the design does not have the numbers of a binary file");
+    ic3::write_circuit(top, dir / binary_top);
 }
 
 void write_export(aiger& top, const std::set<unsigned>& defined, const fs::path& path) {
@@ -789,7 +809,8 @@ void write_export(aiger& top, const std::set<unsigned>& defined, const fs::path&
     write_circuit(top, step, read_constraints(top, defined), top.num_constraints, path, nullptr, true);
 }
 
-void write_counterexample(const aiger& aig, const fs::path& dir, message_handlert& messages, const Trace& hint) {
+void write_counterexample(aiger& aig, const fs::path& dir, message_handlert& messages, const Trace& hint) {
+    if (fs::remove(dir / binary_top)) ic3::write_circuit(aig, dir / ascii_top); // the search for a proof found a run
     if (!write_run(aig, dir / "witness", messages, hint, {}))
         throw std::runtime_error("the counterexample does not hold for " + (dir / "witness").string());
 }
@@ -797,7 +818,13 @@ void write_counterexample(const aiger& aig, const fs::path& dir, message_handler
 std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& circuits, const std::set<unsigned>& defined,
                                  const Certification& plan, const fs::path& dir, std::size_t threads) {
     const auto& steps = plan.steps;
-    const auto constraints = read_constraints(top, defined);
+    std::once_flag read;
+    const std::vector<Constraint> none;
+    std::vector<Constraint> all; // `written' refers to it
+    const auto constraints = [&]() -> const std::vector<Constraint>& {
+        std::call_once(read, [&] { all = read_constraints(top, defined); });
+        return all;
+    };
     std::vector<std::vector<Entry>> entries(steps.size());
     std::vector<Written> written(steps.size());
     std::optional<Trace> refuted; // only a proof of one step without cuts is about the runs of the design
@@ -807,11 +834,15 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
         const auto own = dir / step.id;
         const auto hop = hop_of(i, steps.size());
         fs::create_directories(own);
-        // Most constraints have nothing to do with the property: add more of them until they suffice.
+        // Most constraints have nothing to do with the property: add more of them until they suffice. Only the first
+        // attempt has none, and does not even read them.
         const auto inductive = [&](std::uint64_t depth, const Invariant* invariant) {
             written[i].complete = false;
             for (std::size_t rounds = 0; !written[i].complete; rounds = rounds ? 2 * rounds : 1) {
-                written[i] = write_circuit(top, circuits[i], constraints, rounds, own / "circuit.aig", invariant);
+                written[i] = write_circuit(top, circuits[i], rounds ? constraints() : none, rounds,
+                                           own / "circuit.aig", invariant);
+                if (rounds == 0) written[i].complete = top.num_constraints == 0;
+                else if (written[i].constraints.empty()) break; // the same circuit again
                 if (const auto k = induction(plan, depth, written[i], own, spare)) {
                     entries[i] = {{step.id, hop, "{\"k\": " + std::to_string(k) + "}", "", written[i].now}};
                     return true;
@@ -829,8 +860,8 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
         std::string why;
         if (large && inductive(1, &*known)) return;
         // A run may exist only because the keys do not connect all constraints that matter.
-        for (const auto rounds : {constraints.size(), related_constraints}) {
-            auto next = write_circuit(top, circuits[i], constraints, rounds, own / "circuit.aig");
+        for (const auto rounds : {constraints().size(), related_constraints}) {
+            auto next = write_circuit(top, circuits[i], constraints(), rounds, own / "circuit.aig");
             if (found && next.constraints.size() == written[i].constraints.size()) break; // nothing was left out
             written[i] = std::move(next);
             found = search(plan, written[i], own, spare, why);
@@ -861,7 +892,7 @@ std::optional<Trace> write_proof(aiger& top, const std::vector<StepCircuit>& cir
     });
     if (refuted) return refuted;
 
-    write_manifest(top, steps, entries, written, cone(top, circuits, written, constraints, false),
+    write_manifest(top, steps, entries, written, cone(top, circuits, written, all, false),
                    ",\n \"lift\": [\"" + steps[plan.goal].id + "\"]", dir, [&](const fs::path& manifest) {
         write_obligations(plan, {"compose", manifest.string()}, dir);
         const auto open = formulas(dir);

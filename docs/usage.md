@@ -121,14 +121,15 @@ property to `crisp-out/<task>/cert/<property>/` and runs `vmc-check` on it, a ch
 | `REJECTED` | `vmc-check` refused the certificate; exit status 2 |
 | `none` | no certificate, with the reason; exit status 3 unless a property is refuted |
 
-The design is `top.aag`, an AIGER file whose bad state is the violated property. Check a proof again with
-`vmc-check compose manifest.json` and a counterexample with `vmc-check cex top.aag witness`. A composed proof
+The design is an AIGER file whose bad state is the violated property: `top.aig`, in binary, for a proof, and `top.aag`
+otherwise. Check a proof again with `vmc-check compose manifest.json` and a counterexample with
+`vmc-check cex top.aag witness`; `vmc-check.log` has the output of the check that Crisp ran. A composed proof
 gets one certificate for the goal, with one circuit per obligation; `use` is a `same_cycle` dependency there and
 `past` a `strict_past` one.
 
 The obligations are about the part of the design that the proof needs: the field `coi` of the manifest names this
 circuit, `red.aig`, and `coi.map` says where its latches, inputs and gates come from. `vmc-check` verifies the
-reduction, and its verdict is about `top.aag`. The proofs are binary LRAT, without the clauses that the refutation
+reduction, and its verdict is about the whole design. The proofs are binary LRAT, without the clauses that the refutation
 does not need. CaDiCaL proves the properties; that each module is a part of the design, Crisp proves itself, since
 copies of a gate with equal inputs are equal.
 
@@ -152,10 +153,10 @@ the design does not allow, because the contract is too weak. Check them again wi
 `vmc-check compose-cex manifest.json ID ID/witness`. Here `red.aig` keeps all constraints of the design: a
 counterexample that breaks one is none, and `vmc-check` rejects a reduction without it.
 
-The certificate covers `top.aag`, not the translation from Verilog to it. Assumptions are constraints of
+The certificate covers this file, not the translation from Verilog to it. Assumptions are constraints of
 that file, and so are the drivers of cut nets; `vmc-check` does not test whether they contradict each other.
 `assumptions.json` lists the assumptions in the design: the name, the location, and the name of the constraint
-in `top.aag`. For a proof, the manifest has its SHA-256, so `vmc-check` rejects a changed list.
+in the design. For a proof, the manifest has its SHA-256, so `vmc-check` rejects a changed list.
 
 A counterexample in AIGER ends at the bad state. In Verilog it has to go on forever, and the assumptions may allow no next
 cycle: such a dead end violates nothing. So if a search finds a counterexample of a Verilog design, EBMC then has to find

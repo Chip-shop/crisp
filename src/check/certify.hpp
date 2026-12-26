@@ -26,15 +26,27 @@ Certification certification_tools();
 // DIR/top.aag: the design, with the goal as its bad state.
 std::shared_ptr<aiger> read_top(const std::filesystem::path& dir);
 
+// The literals of a design in the numbers of a binary file, by variable of output_aiger.
+struct Numbering {
+    static constexpr unsigned none = ~0u; // the design does not have the variable
+    std::vector<unsigned> literal;
+
+    unsigned of(unsigned lit) const; // throws std::runtime_error
+};
+
+// DIR/top.aig: the design of a proof, already in these numbers. It is smaller than top.aag and faster to check.
+void write_top(aiger& top, const std::filesystem::path& dir);
+
 void write_export(aiger&, const std::set<unsigned>& defined, const std::filesystem::path&);
 
 // A run to the bad state in its last cycle: the values of some literals, by cycle.
 using Trace = std::vector<std::map<unsigned, bool>>;
 
-// Write DIR/witness: the inputs of a run of the design to its bad state. A trace that is not empty shortens the search.
-void write_counterexample(const aiger& top, const std::filesystem::path& dir, message_handlert&, const Trace&);
+// Write DIR/witness: the inputs of a run of the design, DIR/top.aag, to its bad state. A trace that is not empty shortens
+// the search.
+void write_counterexample(aiger& top, const std::filesystem::path& dir, message_handlert&, const Trace&);
 
-// The circuit of one step is a part of the design. All literals are those of top.aag.
+// The circuit of one step is a part of the design. All literals are those of `top'.
 struct StepCircuit {
     unsigned bad = 0;
     std::vector<unsigned> lemmas;  // assumed
