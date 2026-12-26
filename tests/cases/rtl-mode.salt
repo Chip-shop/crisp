@@ -31,3 +31,5 @@ fatal: rtl-mode strict
 legal: rtl-mode strict
 enum_relaxed: rtl-mode relaxed
 initial_relaxed: rtl-mode relaxed
+# The CLI lookup and release smoke tests exercise standalone lint before native EBMC.
+legal: frontend native

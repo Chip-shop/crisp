@@ -157,8 +157,8 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
 
     write(input, tasks + files);
     pair = ready(input);
-    require(pair[0].frontend.value == Frontend::native && !pair[0].frontend.source,
-            "the frontend defaults to native");
+    require(pair[0].frontend.value == Frontend::slang && !pair[0].frontend.source,
+            "the frontend defaults to slang");
     require(pair[0].multi_clock.value == MultiClock::automatic && !pair[0].multi_clock.source,
             "multi-clock defaults to auto");
     write(input, tasks + "[options]\nmulti-clock off\ntask1: multi-clock auto\n" + files);
@@ -376,7 +376,8 @@ const InvalidCase invalid[] = {
     {"76-compose-kind-level-bit", COMPOSE "level bit\n[obligation a]\nmode kind\nproperty fifo.p\n", 12,
      "mode kind conflicts with the task's level bit"},
     {"77-frontend", "[options]\nfrontend wrong\n", 2, "expected native, slang"},
-    {"78-contract-native", "[options]\nclock-gate-contract c.txt\n", 2, "clock-gate-contract requires frontend slang"},
+    {"78-contract-native", "[options]\nfrontend native\nclock-gate-contract c.txt\n", 3,
+     "clock-gate-contract requires frontend slang"},
     {"79-contract-reset", "[options]\nfrontend slang\nclock-gate-contract c.txt\n[design]\nreset reset high\n",
      5, "clock-gate-contract conflicts with reset"},
     {"80-contract-syntax", "[options]\nfrontend slang\nclock-gate-contract c.txt invalid\n",

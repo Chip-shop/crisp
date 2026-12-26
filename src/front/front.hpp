@@ -89,9 +89,9 @@ struct Task {
     Setting<ToolUse> smart{ToolUse::off, {}}, veval{ToolUse::off, {}};
     Setting<Undriven> undriven{Undriven::seq, {}};
     std::vector<Setting<UndrivenOverride>> undriven_overrides;
-    // strict: slang checks the RTL before EBMC and SMART (spec 23).
+    // Strict uses slang-strict, or standalone slang before native EBMC.
     Setting<RtlMode> rtl_mode{RtlMode::relaxed, {}};
-    Setting<Frontend> frontend{Frontend::native, {}};
+    Setting<Frontend> frontend{Frontend::slang, {}};
     Setting<MultiClock> multi_clock{MultiClock::automatic, {}};
     Setting<bool> four_state{false, {}};
     // Write a certificate of each verdict and have the verified checker vmc-check decide it.

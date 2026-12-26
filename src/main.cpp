@@ -36,14 +36,16 @@ void print_task(const Task& task) {
         std::cout << "  param    " << param.value.name << ' ' << param.value.value << '\n';
 
     std::cout << "  options  mode " << spelling(task.mode.value) << ", level " << spelling(task.level.value)
-              << (sat_backend(task) ? " (MiniSAT: BTOR2 constant array)" : "")
-              << ", smart " << spelling(task.smart.value) << ", veval " << spelling(task.veval.value)
-              << ", undriven " << spelling(task.undriven.value)
-              << ", rtl-mode " << spelling(task.rtl_mode.value)
-              << ", frontend " << spelling(task.frontend.value);
-    if (task.frontend.value == Frontend::slang || task.multi_clock.source)
-        std::cout << ", multi-clock " << spelling(task.multi_clock.value);
-    if (task.four_state.value) std::cout << ", four-state on";
+              << (sat_backend(task) ? " (MiniSAT: BTOR2 constant array)" : "");
+    if (!model_task(task)) {
+        std::cout << ", smart " << spelling(task.smart.value) << ", veval " << spelling(task.veval.value)
+                  << ", undriven " << spelling(task.undriven.value)
+                  << ", rtl-mode " << spelling(task.rtl_mode.value)
+                  << ", frontend " << spelling(task.frontend.value);
+        if (task.frontend.value == Frontend::slang || task.multi_clock.source)
+            std::cout << ", multi-clock " << spelling(task.multi_clock.value);
+        if (task.four_state.value) std::cout << ", four-state on";
+    }
     if (task.certify.value) std::cout << ", certify on";
     if (task.clock_gate_contract) {
         const auto& contract = task.clock_gate_contract->value;

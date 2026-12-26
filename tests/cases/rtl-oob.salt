@@ -1,17 +1,20 @@
 [tasks]
 strict
+native_strict
 relaxed
 explicit_x
 relaxed_veval
 
 [files]
 strict: rtl-oob.sv
+native_strict: rtl-oob.sv
 relaxed: rtl-oob.sv
 explicit_x: rtl-oob-x.sv
 relaxed_veval: rtl-oob.sv
 
 [design]
 strict: top oob
+native_strict: top oob
 relaxed: top oob
 explicit_x: top oob_x
 relaxed_veval: top oob
@@ -20,6 +23,9 @@ relaxed_veval: top oob
 mode bmc
 depth 3
 strict: rtl-mode strict
+native_strict: rtl-mode strict
 relaxed: rtl-mode relaxed
 relaxed_veval: rtl-mode relaxed
 relaxed_veval: veval on
+# Exercise native EBMC's range check when the standalone lint accepts the input.
+native_strict: frontend native

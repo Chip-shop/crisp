@@ -24,6 +24,7 @@ reset_conflict
 no_reset
 unconnected
 drivers
+drivers_strict
 aliases
 aliases_no_reset
 resident
@@ -76,6 +77,7 @@ reset_conflict: veval-reset.sv
 no_reset: veval-reset.sv
 unconnected: veval-unreset.sv
 drivers: veval-drivers.sv
+drivers_strict: veval-drivers.sv
 aliases: veval-reset.sv
 aliases_no_reset: veval-reset.sv
 resident: veval-resident.sv
@@ -136,6 +138,7 @@ no_reset: define NO_CONTRACT
 unconnected: top unreset_top
 unconnected: reset rst high
 drivers: top drivers_top
+drivers_strict: top drivers_top
 aliases: top alias_top
 aliases_no_reset: top alias_top
 aliases: reset board_rst high
@@ -180,12 +183,12 @@ spurious_on: veval on
 bug_on: veval on
 selected: properties two_top.u_child.p_one
 unreadable: rtl-mode relaxed
-drivers: frontend slang
-localparam: frontend slang
-disable: frontend slang
-sampled: frontend slang
-rose: frontend slang
-rose_vector: frontend slang
+drivers_strict: rtl-mode strict
+# Check the same local specs with the legacy frontend as well.
+localparam_native: frontend native
+disable_native: frontend native
+rose_native: frontend native
+rose_vector_native: frontend native
 unfinished: mode bmc
 unfinished: depth 2
 unfinished: veval on

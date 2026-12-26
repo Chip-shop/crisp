@@ -9,7 +9,7 @@ Install GNU Make, a C and C++ toolchain with C++20 support, Flex, Bison, CMake 3
 or later, Python 3, Git, curl, tar, unzip, and patch. The build fetches pinned sources
 and dependencies.
 
-`make` builds Crisp, slang, which `rtl-mode strict` uses, and `build/ebmc-slang`, the EBMC
+`make` builds Crisp, the standalone slang executable and `build/ebmc-slang`, the EBMC
 command line with the [Slang frontend](../src/slang-to-ebmc/README.md). Set `JOBS` to change the
 number of parallel build jobs (default 4), for example `make JOBS=2`.
 
@@ -52,8 +52,8 @@ undriven seq top.bus_response
 
 Explicitly listed nets are exempt from the task default. Each must be wholly
 undriven and may appear only once per task. Nets connected through an `inout`
-port cannot be listed. Per-signal policies apply to native Verilog checks
-with SMART and veval off, outside `mode compose`.
+port cannot be listed. Both frontends support per-signal policies for cycle-based,
+two-state checks with SMART and veval off, outside `mode compose`.
 
 ### Composed proofs (`mode compose`)
 
@@ -205,12 +205,19 @@ program has no answer. Crisp ends its process group when the time is up, and whe
 address space. Bounded results, properties that are not safety properties after Crisp's conversion, event slots and
 four-state values have no certificate. `certify on` requires `veval off`.
 
-## RTL checks (`rtl-mode`)
+## RTL frontend and diagnostics
 
-`rtl-mode relaxed` is the default. With `frontend native`, Crisp proceeds directly
-to verification. Add `rtl-mode strict` to `[options]` to check the design with
-slang first. `make` (or `make slang` alone) builds slang at
-`src/components/slang/build/bin/slang`. Set `CRISP_SLANG` to use a different executable.
+Verilog and SystemVerilog tasks default to `frontend slang` and `rtl-mode relaxed`
+in `[options]`. Crisp's [Slang frontend](../src/slang-to-ebmc/README.md) accepts
+selected compatibility extensions and can retry the whole design with native
+EBMC for some unsupported constructs. Set `rtl-mode strict` to use the embedded
+`slang-strict` frontend, which treats warnings as errors and disables those retries.
+
+Set `frontend native` to select EBMC's legacy Verilog frontend. In relaxed mode
+it goes straight to verification. In strict mode Crisp first runs standalone
+slang to check the RTL. Only this combination needs the executable built by
+`make slang` at `src/components/slang/build/bin/slang`. Set `CRISP_SLANG` to
+override its path. BTOR2 and AIGER tasks bypass both RTL frontends.
 
 ## Optional components and tests
 
@@ -219,15 +226,12 @@ Word-level SMT tasks (`level word`) use Yices. `mode kind`, `mode pdr` and tempo
 
 ### Slang frontend and clock gates
 
-Set `frontend slang` in `[options]` to use Crisp's
-[Slang frontend](../src/slang-to-ebmc/README.md) for EBMC.
 Crisp passes the source files in order, along with the top, include directories
-and defines. `rtl-mode strict` selects strict diagnostics. The default
-`rtl-mode relaxed` permits selected compatibility extensions. The normal
-build applies the PLENA patch to a separate slang checkout. Run `make test-slang`
+and defines. The build applies the PLENA patch to a separate slang checkout.
+Run `make test-slang`
 for the regression suite of the frontend and `make test-slang-unit` for its unit tests.
 
-For a Coral v1 clock gate contract, set `clock-gate-contract FILE` in
+For a Coral v1 clock gate contract, use the default frontend and set `clock-gate-contract FILE` in
 `[options]`. Crisp resolves the file relative to the SALT file. EBMC checks
 the clock connections and gate definitions, holds test enable low and
 requires at least two low samples whenever reset is asserted. Append

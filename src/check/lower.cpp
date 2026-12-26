@@ -51,11 +51,14 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     // As the solver's command line (engine.cpp).
     const bool relaxed = task.rtl_mode.value == front::RtlMode::relaxed;
     options.frontend = task.frontend.value == front::Frontend::native ? "native" : relaxed ? "slang" : "slang-strict";
-    options.allowConstantOobRead = relaxed && task.frontend.value == front::Frontend::native;
+    options.allowConstantOobRead = relaxed;
     for (const auto& dir : task.includes) options.includePaths.push_back(dir.value.string());
     for (const auto& define : task.defines)
         options.defines.push_back(define.value.name + (define.value.value ? "=" + *define.value.value : ""));
     auto design = frontend::ElaboratedDesign::elaborate(options);
+    // veval can retry rejected designs natively to recover local checks.
+    if (!relaxed && design.slangRefused)
+        throw std::runtime_error("rtl-mode strict: Slang rejected the design; veval cannot use the native fallback");
     auto& system = design.transitionSystem();
 
     auto set = sva::readProperties(system, design.messageHandler());

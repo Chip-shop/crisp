@@ -12,7 +12,7 @@ if ! command -v ltl2tgba >/dev/null; then
     echo "tests/cases/run.sh: ltl2tgba not found in PATH; install Spot or add its bin directory to PATH" >&2
     exit 1
 fi
-# Explicit rtl-mode strict runs slang before EBMC (spec 23); the tests need it.
+# Strict native tasks run standalone slang before EBMC (spec 23).
 slang=${CRISP_SLANG:-$root/src/components/slang/build/bin/slang}
 if [[ ! -x $slang ]]; then
     echo "tests/cases/run.sh: slang not found at $slang; run 'make' (or 'make slang') or set CRISP_SLANG" >&2
@@ -645,13 +645,13 @@ timeout 11 env PATH="$work/no-yices" "$root/build/crisp" "$root/tests/cases/leve
 has "crisp: $root/tests/cases/level-word.salt:32: [options] level word: yices-smt2 not found in PATH; install yices or add its directory to PATH" err
 [[ $(wc -l < err) == 1 ]]
 has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
-# Spec 23: rtl-mode strict runs slang first; its errors stop the task, relaxed skips it.
+# The default frontend diagnoses strict RTL once, without running standalone slang.
 rtl="$root/tests/cases/rtl-mode.salt"
 rejected_rtl() {
-    local task=$1 line=$2 diagnostic=$3
-    run 2 rtl-mode "$task"
-    [[ $(head -n 1 err) == "crisp: $rtl:$line: strict RTL check failed (slang); write rtl-mode relaxed to skip it" ]]
-    has "$diagnostic" err
+    local task=$1 diagnostic=$2
+    CRISP_SLANG="$work/no-slang" run 2 rtl-mode "$task"
+    has 'rtl-mode strict, frontend slang'
+    [[ $(grep -Fc "$diagnostic" err) == 1 ]]
     if grep -Eq '  (proved|passed|refuted|unknown)  ' out; then
         cat out err >&2
         echo "rtl-mode $task: the strict check did not stop the task" >&2
@@ -659,30 +659,28 @@ rejected_rtl() {
     fi
     has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 }
-rejected_rtl before 28 "rtl-before.sv:3:30: error: identifier 'q' used before its declaration"
-rejected_rtl enum 29 'rtl-enum.sv:3:39: error: expression width of 4 does not exactly match declared enum type width of 3'
-rejected_rtl initial 27 "rtl-initial.sv:8:30: error: variable 'mem' driven by always_ff procedure cannot be written to"
+rejected_rtl before "rtl-before.sv:3:30: error: identifier 'q' used before its declaration"
+rejected_rtl enum 'rtl-enum.sv:3:39: error: expression width of 4 does not exactly match declared enum type width of 3'
+rejected_rtl initial "rtl-initial.sv:8:30: error: variable 'mem' driven by always_ff procedure cannot be written to"
+# slang-strict promotes the standalone tool's finish-number warning to an error.
+rejected_rtl fatal 'rtl-fatal.sv:4:52: error: finish argument must have value of 0, 1, or 2 [-Wfinish-num]'
 for case in 'before use_before_declaration.p_follows' 'enum enum_width.p_known' 'initial initial_and_always_ff.p_written'; do
     read -r task name <<< "$case"
     run 0 rtl-mode "${task}_relaxed"
     has 'rtl-mode relaxed'
     has "$name  passed"
 done
-# slang 11.0 reports $fatal("...") only as a warning; warnings are not printed.
-run 0 rtl-mode fatal
-has 'rtl-mode strict'
-has 'fatal_string.p_true  passed'
-[[ ! -s err ]]
 run 0 rtl-mode legal
+has 'rtl-mode strict, frontend native'
 has 'legal.p_follows  passed'
 has 'legal.p_known  passed'
 [[ ! -s err ]]
 # A strict and a relaxed task in one run.
 run 2 rtl-mode before before_relaxed
-has "crisp: $rtl:28: strict RTL check failed (slang)" err
+has "rtl-before.sv:3:30: error: identifier 'q' used before its declaration" err
 has 'use_before_declaration.p_follows  passed'
 has '2 tasks, 0 proved, 1 passed, 0 refuted, 0 unknown'
-# Without slang, explicit strict stops and an omitted rtl-mode still runs.
+# Without standalone slang, strict native stops and the default task still runs.
 status=0
 CRISP_SLANG="$work/no-slang" timeout 11 "$root/build/crisp" "$rtl" legal before_relaxed >out 2>err || status=$?
 [[ $status == 2 ]]
@@ -702,18 +700,20 @@ no_verdict() {
     fi
     has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 }
-run 2 rtl-oob strict
-[[ $(head -n 1 err) == "crisp: $oob:22: strict RTL check failed (slang); write rtl-mode relaxed to skip it" ]]
-has "rtl-oob.sv:4:22: error: cannot select range of [3:1] from 'logic[2:0]' [-Wrange-oob]" err
-no_verdict strict
+for task in strict native_strict; do
+    run 2 rtl-oob "$task"
+    has "rtl-oob.sv:4:22: error: cannot select range of [3:1] from 'logic[2:0]' [-Wrange-oob]" err
+    no_verdict "$task"
+done
+[[ $(head -n 1 err) == "crisp: $oob:26: strict RTL check failed (slang); write rtl-mode relaxed to skip it" ]]
 printf '#!/bin/sh\nexit 0\n' > accept-slang
 chmod +x accept-slang
 status=0
-CRISP_SLANG="$work/accept-slang" timeout 11 "$root/build/crisp" "$oob" strict >out 2>err || status=$?
+CRISP_SLANG="$work/accept-slang" timeout 11 "$root/build/crisp" "$oob" native_strict >out 2>err || status=$?
 [[ $status == 2 ]]
-[[ $(head -n 1 err) == "crisp: $oob:22: constant out-of-range read (EBMC range-oob); write rtl-mode relaxed to read the extra bits as x" ]]
+[[ $(head -n 1 err) == "crisp: $oob:26: constant out-of-range read (EBMC range-oob); write rtl-mode relaxed to read the extra bits as x" ]]
 has 'range-oob: constant packed read [3:1] is outside declared range [2:0]' err
-no_verdict strict
+no_verdict native_strict
 run 1 rtl-oob relaxed
 has 'rtl-mode relaxed'
 has 'oob.p_high_zero  refuted'
@@ -795,7 +795,7 @@ done
 # One assertion that BMC cannot decide does not take the verdicts of the others.
 run 2 abort
 has 'abort_top.p_zero  passed'
-grep -Eq '^  abort_top\.p_live  unknown .*UNSUPPORTED: abort operand completion is not supported' out
+grep -Eq '^  abort_top\.p_live  unknown .*UNSUPPORTED: variable completion under assertion abort' out
 
 # Inject an error or a timeout after the primary assertion has passed.
 mkdir -p vacuity-solver
@@ -1058,7 +1058,7 @@ has 'crisp: veval could not lower the design' err
 has 'more than one clock (two_clocks.clk_a, two_clocks.clk_b)' err
 run 2 veval unreadable
 has 'crisp: veval could not lower the design' err
-has 'veval-unreadable.sv line 3' err
+has 'veval-unreadable.sv:3:10: error: expected a declaration name' err
 # A struct port read field by field: the product keeps the port's type.
 run 0 veval struct
 has 'proved in struct_top.u_child (veval)'
@@ -1195,6 +1195,10 @@ has "drivers_top.u_child: no local conclusion (EBMC failed: "
 has "error: variable 'v' driven by always_comb procedure cannot be written to by any other process"
 has 'crisp: EBMC failed for drivers_top.u_child:' err
 [[ $(grep -c 'cannot be written to by any other process' err) == 1 ]]
+# Strict lowering must stop before checking a product of the native fallback.
+run 2 veval drivers_strict
+has 'rtl-mode strict: Slang rejected the design' err
+has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
 # veval itself needs no ltl2tgba on PATH.
 mkdir -p no-spot
 status=0
@@ -1553,6 +1557,7 @@ fi
 # Spec 50: BTOR2 and AIGER models run directly, with EBMC's property names and
 # verdicts (as ebmc FILE --k-induction --bound 5), and no vacuity check.
 run 1 model btor
+if grep -Fq ', frontend ' out; then exit 1; fi
 has 'count_full  refuted'
 has 'stuck_set  proved'
 [[ -s crisp-out/model_btor/count_full.vcd ]]
@@ -1618,7 +1623,7 @@ for wave in crisp-out/long-name_whole/*.vcd; do valid_vcd "$wave"; done
 run 3 long-name local
 valid_vcd crisp-out/long-name_local/veval/*/*.vcd
 
-# Spec 55 M3: opt-in frontend slang, keeping native as the omitted-key default.
+# The omitted frontend and both explicit selections check the same design.
 for fe_task in default_fe native_fe slang_relaxed; do
     run 1 frontend-slang "$fe_task"
     has 'frontend_slang.p_bound  passed'

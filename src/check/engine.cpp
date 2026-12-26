@@ -183,6 +183,9 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
         args.push_back("--systemverilog");
         const auto fe = slang_frontend_arg(task);
         const auto clocks = fe.empty() ? ClockMode::single : clock_mode(task);
+        // Relaxed Slang needs this flag to retry constant packed reads with native EBMC.
+        if (task.rtl_mode.value == front::RtlMode::relaxed && !task.four_state.value && clocks != ClockMode::multi)
+            args.push_back("--allow-constant-oob-read");
         // Event slots exclude --undriven. EBMC defaults to seq, and the
         // reporting callback still enforces undriven error.
         if (!task.four_state.value && (clocks == ClockMode::single || task.undriven.value == Undriven::constant))
@@ -208,10 +211,6 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
         args.insert(args.end(), {"-D", define.name + (define.value ? "=" + *define.value : "")});
     }
     if (task.top) args.insert(args.end(), {"--top", task.top->value});
-    // Spec 23 section 8: rtl-mode relaxed reads the out-of-range bits of a
-    // compile-time constant select as x instead of stopping on range-oob.
-    if (task.rtl_mode.value == front::RtlMode::relaxed && task.frontend.value == front::Frontend::native)
-        args.push_back("--allow-constant-oob-read");
     switch (task.mode.value) {
     case Mode::automatic:
     case Mode::bdd: args.push_back("--bdd"); break;
@@ -894,6 +893,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         // The embedded frontend bypasses EBMC's CLI dispatch. Enforce the
         // same restrictions once Slang has selected the event model.
         cmd.set("slang-multi-clock");
+        // Auto selected event slots. Slang disallows native retries for this model.
+        cmd.set("allow-constant-oob-read", false);
         check_verilog_semantics_options(cmd);
         if (task.reset) throw std::runtime_error("event slots conflict with [design] reset");
         if (!task.undriven_overrides.empty())

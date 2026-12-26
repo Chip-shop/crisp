@@ -4,6 +4,9 @@ This library parses and type checks SystemVerilog with slang v11 and gives EBMC 
 result. It implements `typed_frontendt` (`verilog/typed_frontend.h` in hw-cbmc). A program
 calls `slang_register_frontend()` before `ebmc_main()` or before it opens a resident session.
 
+Crisp uses this library by default for RTL in `.salt` tasks (`frontend slang`).
+Set `frontend native` in `[options]` to select EBMC's legacy Verilog frontend.
+
 The top-level Makefile applies `slang-v11-plena.patch` to a copy of the slang submodule,
 builds the library in `build/slang-to-ebmc`, and links it into `build/crisp` and
 `build/ebmc-slang`. The latter is the EBMC command line with this front end:
@@ -60,6 +63,8 @@ The front end assumes that asynchronous resets change only at clock edges. For a
 observable value is `rst ? R : q_reg` and the next state is `rst ? R : d` (with polarity
 reversed for active-low reset). EBMC does not prove this timing assumption. It also covers a
 reset that logic derives from top-level inputs, such as `rst_ni & ~testmode_i`.
+With a single reset arm, a constant assignment can reset several whole registers
+at once, as in `{head, tail} <= '0`.
 
 For multiple asynchronous resets, the cycle model follows level-sensitive hardware
 synthesis semantics (`DFFSR`) on both gated and ungated clocks. The first active reset

@@ -2,7 +2,7 @@
 set -euo pipefail
 ulimit -c 0
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
-# The CLI checks include an explicit strict task, which needs slang (spec 23).
+# Strict native tasks use the standalone slang executable (spec 23).
 slang=${CRISP_SLANG:-$root/src/components/slang/build/bin/slang}
 if [[ ! -x $slang ]]; then
     echo "tests/front/run.sh: slang not found at $slang; run 'make' (or 'make slang') or set CRISP_SLANG" >&2
@@ -81,7 +81,12 @@ for file in fifo.salt fifo-crlf.salt; do
 done
 cli 0 ../cases/fifo.salt task2
 grep -Fxq task2 "$capture/out"
+grep -Fq 'frontend slang, multi-clock auto' "$capture/out"
 if grep -Fq task1 "$capture/out"; then exit 1; fi
+sed -i '/^\[options\]$/a task2: frontend native' ../cases/fifo.salt
+cli 0 ../cases/fifo.salt task2
+grep -Fq 'frontend native' "$capture/out"
+grep -Fq 'fifo.p_front  proved' "$capture/out"
 cli 2 ../cases/fifo.salt task3
 grep -Fq task1 "$capture/err"
 grep -Fq task2 "$capture/err"

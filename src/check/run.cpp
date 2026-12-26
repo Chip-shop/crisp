@@ -708,7 +708,7 @@ bool check_rtl(const front::Task& task, const fs::path& scratch, Clock::time_poi
 // compile-time out-of-range read with range-oob before building the model.
 // Print Crisp's line, then EBMC's diagnostics. Returns false for any other failure.
 bool constant_oob_rejected(const front::Task& task, const fs::path& diagnostics) {
-    if (task.rtl_mode.value != front::RtlMode::strict) return false;
+    if (task.frontend.value != front::Frontend::native || task.rtl_mode.value != front::RtlMode::strict) return false;
     std::ifstream in(diagnostics);
     std::ostringstream log;
     log << in.rdbuf();

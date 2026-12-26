@@ -57,6 +57,10 @@ with `--build-arg DIST_TOOLS=on` and run `release/build.sh VERSION` to include Y
 
 ## How it works
 
+Crisp uses `frontend slang` by default for Verilog and SystemVerilog tasks.
+Set `frontend native` in `[options]` to use EBMC's legacy Verilog frontend.
+BTOR2 and AIGER models go directly to EBMC.
+
 You describe a check in a `.salt` task file: the design files, the top module, the clock and reset, and
 one or more tasks, each with a mode such as `bmc`, `kind`, `pdr` or `compose`. Crisp runs the tasks and exits with:
 
