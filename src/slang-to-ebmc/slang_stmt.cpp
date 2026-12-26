@@ -157,14 +157,15 @@ verilog_statementt statement_lowerert::plusarg(const CallExpression &call)
     ctx.gap(at, "$value$plusargs");
   ctx.recovery.omissions.emplace(at, "$value$plusargs gives a free value");
   auto target = exprs.expression(output->left(), true);
-  auto value = exprs.x_constant(
-    SVInt::createFillX(output->left().type->getBitWidth(), false),
-    target.type(),
-    at);
-  return verilog_statementt{
-    ID_verilog_blocking_assign,
-    {std::move(target), std::move(value)},
-    location(ctx.sources, at)};
+  // The RTL builder gives a repeated query the same answer.
+  verilog_function_callt query;
+  query.function() = verilog_identifier_exprt{"$value$plusargs"};
+  query.function().remove(ID_type);
+  query.type() = signedbv_typet{32};
+  query.arguments() = {
+    exprs.expression(*call.arguments().front()), std::move(target)};
+  query.add_source_location() = location(ctx.sources, at);
+  return static_cast<verilog_statementt &>(static_cast<exprt &>(query));
 }
 
 verilog_statementt

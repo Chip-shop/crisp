@@ -146,10 +146,7 @@ void expr_lowerert::widen(SourceLocation at, std::string what) const
 // A value that is free at each evaluation, like any read of X
 static exprt free_value(const typet &type)
 {
-  const auto zero = from_integer(0, type);
-  auto unknown = div_exprt{zero, zero};
-  set_free_x_read(unknown);
-  return std::move(unknown);
+  return free_choice(type);
 }
 
 static typet vector_type(uint64_t width, bool four_state)
@@ -2402,6 +2399,30 @@ exprt expr_lowerert::inside(const InsideExpression &e, const typet &t) const
                                   : match;
 }
 
+// Does the value depend on four-state storage? A packed struct with a
+// four-state member keeps X/Z in its two-state members (1800-2017 7.2.1). A
+// conversion to a two-state type gives zero.
+static bool may_lose_x(const Expression &e)
+{
+  bool result = false;
+  e.visit(makeVisitor(
+    [&](auto &, const ValueExpressionBase &value)
+    { result |= value.type->isFourState(); },
+    [&](auto &, const CallExpression &call)
+    { result |= call.type->isFourState(); },
+    [&](auto &v, const MemberAccessExpression &member)
+    {
+      if(member.value().type->isIntegral() || member.type->isFourState())
+        v.visitDefault(member);
+    },
+    [&](auto &v, const ConversionExpression &conversion)
+    {
+      if(conversion.type->isFourState())
+        v.visitDefault(conversion);
+    }));
+  return result;
+}
+
 exprt expr_lowerert::binary(const BinaryExpression &b, const typet &t) const
 {
   using B = BinaryOperator;
@@ -2455,9 +2476,22 @@ exprt expr_lowerert::binary(const BinaryExpression &b, const typet &t) const
       {typecast_exprt::conditional_cast(lhs, word),
        typecast_exprt::conditional_cast(rhs, word)});
   }
-  if(is_four_valued(lhs) || is_four_valued(rhs))
-    return four_valued_binary(b, id, t, std::move(lhs), std::move(rhs));
-  return two_valued_binary(b, id, t, std::move(lhs), std::move(rhs));
+  auto result =
+    is_four_valued(lhs) || is_four_valued(rhs)
+      ? four_valued_binary(b, id, t, std::move(lhs), std::move(rhs))
+      : two_valued_binary(b, id, t, std::move(lhs), std::move(rhs));
+  if(is_case_equality(id) && !ctx.semantics.four_state)
+  {
+    // Two-valued storage has lost the X/Z that these operators test.
+    auto *test = &result;
+    while(test->id() == ID_typecast)
+      test = &to_typecast_expr(*test).op();
+    if(may_lose_x(b.left()))
+      set_lost_unknowns(test->operands()[0]);
+    if(may_lose_x(b.right()))
+      set_lost_unknowns(test->operands()[1]);
+  }
+  return result;
 }
 
 // At least one operand has X/Z bits. Without --four-state, only equality
