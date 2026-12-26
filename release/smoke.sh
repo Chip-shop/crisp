@@ -25,5 +25,10 @@ expect 1 'counter.p_range  refuted' 'counter.p_stop  passed' -- "$ex/level-word.
 expect 1 'counter.p_range  refuted' 'counter.p_stop  proved' -- "$ex/level-word.salt" counter_kind  # mode kind
 expect 0 'buechi.p_quiet  proved' -- "$ex/buechi.salt" kind                                         # Spot
 expect 0 'legal.p_follows  passed' -- "$ex/rtl-mode.salt" legal                                     # rtl-mode strict: slang
-smart --check-env || echo "smoke: smart --check-env exited $? (missing simulator tools are reported above)"
+malt inspect --top counter -DSTOP=10 "$ex/counter.sv" > /dev/null
+printf 'aag 0 0 0 1 0\n0\n' > trivial.aag
+vmc-check info trivial.aag | grep -F 'well-formed true'
+if [ -x "$root/bin/smart" ]; then
+    smart --check-env || echo "smoke: smart --check-env exited $? (missing simulator tools are reported above)"
+fi
 echo "smoke: all checks passed"

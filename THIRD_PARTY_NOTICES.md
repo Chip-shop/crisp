@@ -14,7 +14,7 @@ Crisp, linked with:
 - **MiniSat 2.2.1** (http://minisat.se), as used by CBMC: MIT, `licenses/MiniSat.txt`.
 - **veval** (`src/components/veval`): BSD-style, `licenses/veval.txt`.
 
-## `bin/ebmc`
+## `bin/ebmc` and `bin/ebmc-slang`
 
 EBMC with CBMC and MiniSat 2.2.1, as above, and the Slang front end of Crisp (`src/slang-to-ebmc`).
 
@@ -26,7 +26,17 @@ EBMC with CBMC and MiniSat 2.2.1, as above, and the Slang front end of Crisp (`s
 - `bin/crisp` and `bin/ebmc` embed slang with the PLENA compatibility patch
   (`src/slang-to-ebmc/slang-v11-plena.patch`).
 
-## `bin/smart`
+## `bin/malt`
+
+**MALT** (https://github.com/Chip-shop/malt), BSD-3-Clause, `licenses/MALT.txt`.
+The Rust CLI links slang and {fmt} as above, plus CaDiCaL rel-2.1.3-elevate (MIT, `licenses/CaDiCaL.txt`).
+
+## `bin/vmc-check`
+
+**vmc-check** (https://github.com/Chip-shop/vmc-check), BSD-3-Clause, same copyright and text as `LICENSE`.
+Built with the Lean 4 version pinned in the checker's `lean-toolchain`.
+
+## `bin/smart` (optional legacy build)
 
 - **MALT / SMART** (https://github.com/Chip-shop/malt): BSD-3-Clause, `licenses/MALT.txt`.
 - Linked with EBMC and CBMC (as above) and nlohmann/json 3.11.3 (MIT, Niels Lohmann).

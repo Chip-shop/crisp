@@ -18,7 +18,8 @@ export PATH="$PWD/bin:$PATH"
 crisp share/crisp/examples/token/token.salt prove
 ```
 
-The solvers Crisp needs are bundled in `bin/`. SMART also needs Verilator on your `PATH`.
+Standard releases bundle Yices and Spot in `bin/`. For certified proofs, also put an
+LRAT-capable `cadical` on `PATH`. MALT uses Verilator for RTL simulation.
 
 From source (a C++20 toolchain, Flex, Bison, CMake and Python 3; the build fetches the rest):
 
@@ -28,6 +29,32 @@ cd crisp
 make
 ./build/crisp examples/token/token.salt prove
 ```
+
+## Distribution builds
+
+`make crisp` remains a C++ build. For the additional distribution tools, use Rust 2024,
+a C++20 compiler (`CXX`, defaulting to `c++`), and Elan for the Lean version pinned by
+vmc-check.
+
+```sh
+make malt vmc-check
+dist/bin/malt --help
+make dist VERSION=26.12.25 BUNDLE_SOLVERS=off
+```
+
+The archive is under `build/dist/`. For the release container, build `release/Containerfile`
+with `--build-arg DIST_TOOLS=on` and run `release/build.sh VERSION` to include Yices and Spot.
+
+- `make malt` builds `src/components/smartVerilog/rust` with its lockfile, Slang's static
+  libraries and CaDiCaL rel-2.1.3-elevate. It has no cvc5 dependency. Override `MALT_RUST_DIR`
+  for a separate workspace. To reuse existing libraries, set `SLANG_ROOT`, `SLANG_BUILD_DIR`
+  (including `lib/{libsvlang,libfmt}.a` or `lib64/{libsvlang,libfmt}.a` and generated
+  headers) and `CADICAL_LIB_DIR` (CaDiCaL `rel-2.1.3-elevate` or compatible).
+- `make vmc-check` builds the standalone checker in `src/components/vmc-check` or
+  `VMC_CHECK_DIR`. Set `VMC_CHECK_BIN` to an existing executable to skip Lake entirely.
+- `smart on` still calls the legacy C++ CLI. Build it with `make smart` and set
+  `CRISP_SMART`, or pass `BUNDLE_SMART=on` to include it and build its cvc5 dependencies.
+  The two CLIs take different arguments.
 
 ## How it works
 

@@ -41,7 +41,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          docker build -t crisp-release -f release/Containerfile release
+          docker build --build-arg DIST_TOOLS=on -t crisp-release -f release/Containerfile release
           docker run --rm -v "$PWD:/src" -w /src -e VERSION="$VERSION" crisp-release bash -c \
             'git config --global --add safe.directory "*" && JOBS=4 release/build.sh "$VERSION"'
       - uses: actions/upload-artifact@v4

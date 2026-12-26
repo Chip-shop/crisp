@@ -75,7 +75,7 @@ FORCE:
 # Crisp's own outputs only; submodule builds and the release inputs in build/ stay.
 clean:
 	rm -rf build/crisp build/ebmc-slang $(SLANG_EBMC) build/main.o build/main.d build/version.h build/version.h.new \
-		build/check build/front build/ic3 build/veval build/tests build/dist
+		build/check build/front build/ic3 build/veval build/tests build/dist build/malt dist/bin/malt dist/bin/vmc-check
 
 build/main.o build/check/run.o: build/version.h
 build/main.o build/check/run.o: CPPFLAGS += -Ibuild
@@ -157,7 +157,53 @@ slang: $(SLANG)/CMakeLists.txt
 		-DSLANG_INCLUDE_TESTS=OFF -DSLANG_INCLUDE_INSTALL=OFF -DSLANG_INCLUDE_PYLIB=OFF -DSLANG_INCLUDE_DOCS=OFF
 	$(CMAKE) --build "$(SLANG)/build" --target slang_driver --parallel "$(JOBS)"
 
+# Distribution tools. Core C++ builds do not need Cargo or Lake.
+MALT_RUST_DIR ?= $(SMART)/rust
+SLANG_ROOT ?= $(SLANG)
+SLANG_BUILD_DIR ?= $(SLANG_ROOT)/build
+CADICAL_TAG := rel-2.1.3-elevate
+CADICAL_SRC := build/cadical-$(CADICAL_TAG)
+CADICAL_LIB_DIR ?= $(CADICAL_SRC)/build
+VMC_CHECK_DIR ?= src/components/vmc-check
+.PHONY: malt vmc-check
+
+# Pin CaDiCaL rel-2.1.3-elevate for deterministic release builds.
+$(CADICAL_SRC)/build/makefile:
+	@mkdir -p build
+	curl -fsSL "https://github.com/arminbiere/cadical/archive/$(CADICAL_TAG).tar.gz" -o $(CADICAL_SRC).tar.gz
+	echo "15e1e82f7f9a9da0e97070cb8ac41d5b32139f65d54f72d2ff84849b0466ef92  $(CADICAL_SRC).tar.gz" | sha256sum -c -
+	tar -C build -xzf $(CADICAL_SRC).tar.gz
+	cd $(CADICAL_SRC) && ./configure CXX="$(CXX)" -fPIC
+
+$(CADICAL_SRC)/build/libcadical.a: $(CADICAL_SRC)/build/makefile
+	$(MAKE) -C $(@D) -j$(JOBS) libcadical.a
+
+ifeq ($(MALT_RUST_DIR),$(SMART)/rust)
+malt: $(SMART)/CMakeLists.txt
+endif
+ifeq ($(SLANG_BUILD_DIR),$(SLANG)/build)
+malt: slang
+endif
+malt: $(CADICAL_LIB_DIR)/libcadical.a
+	cd "$(MALT_RUST_DIR)" && CXX="$(CXX)" SLANG_ROOT="$(abspath $(SLANG_ROOT))" \
+		SLANG_BUILD_DIR="$(abspath $(SLANG_BUILD_DIR))" CADICAL_LIB_DIR="$(abspath $(CADICAL_LIB_DIR))" \
+		cargo build --release --locked --bin malt --jobs "$(JOBS)" --target-dir "$(abspath build/malt)"
+	install -Dm755 build/malt/release/malt dist/bin/malt
+
+src/components/vmc-check/lakefile.toml:
+	git submodule update --init -- src/components/vmc-check
+
+ifeq ($(VMC_CHECK_BIN),)
+vmc-check: $(VMC_CHECK_DIR)/lakefile.toml
+	cd "$(VMC_CHECK_DIR)" && lake build vmc-check
+	install -Dm755 "$(VMC_CHECK_DIR)/.lake/build/bin/vmc-check" dist/bin/vmc-check
+else
+vmc-check:
+	install -Dm755 "$(VMC_CHECK_BIN)" dist/bin/vmc-check
+endif
+
 # The release archive (spec 49). release/build.sh builds the solvers in the release container.
+BUNDLE_SMART ?= off
 BUNDLE_SOLVERS ?= on
 SOLVERS := $(if $(filter on,$(BUNDLE_SOLVERS)),build/solvers/bin/yices-smt2 build/solvers/bin/ltl2tgba)
 DIST := build/dist/crisp-$(VERSION)-linux-x86_64
@@ -168,12 +214,16 @@ ifeq ($(shell echo '$(VERSION)' | grep -Eq '$(CALVER)' && echo ok),)
 $(error make dist: VERSION '$(VERSION)' is not CalVer YY.M.D[.N])
 endif
 endif
-dist: crisp smart
+dist: crisp malt vmc-check $(if $(filter on,$(BUNDLE_SMART)),smart)
 	@for f in $(SOLVERS); do test -x $$f || { echo "make dist: $$f is missing; see release/build.sh" >&2; exit 2; }; done
 	rm -rf $(DIST)
 	mkdir -p $(DIST)/bin $(DIST)/share/crisp/examples
-	install -m755 build/crisp $(SLANG)/build/bin/slang $(SMART)/build/smart $(SOLVERS) $(DIST)/bin/
+	install -m755 build/crisp $(SLANG)/build/bin/slang dist/bin/malt dist/bin/vmc-check $(SOLVERS) $(DIST)/bin/
+ifeq ($(BUNDLE_SMART),on)
+	install -m755 $(SMART)/build/smart $(DIST)/bin/
+endif
 	install -m755 build/ebmc-slang $(DIST)/bin/ebmc
+	ln -s ebmc $(DIST)/bin/ebmc-slang
 	cp -r examples/token $(DIST)/share/crisp/examples/
 	cp $(EXAMPLES) $(DIST)/share/crisp/examples/
 	cp -r LICENSE THIRD_PARTY_NOTICES.md licenses release/README-binary.md $(DIST)/

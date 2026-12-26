@@ -15,3 +15,4 @@ __pycache__/
 /tests/slang/*/*.out
 /bench/*
 !/bench/hwmcc25/
+/dist/
