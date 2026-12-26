@@ -1,6 +1,9 @@
 CORE
 cast-port.sv
---frontend slang-strict --top main -D UNKNOWN --show-properties
-four-state conversion not supported
-^EXIT=2$
+--frontend slang-strict --top main -D UNKNOWN --bound 2
+^\[main\.is_idle\].*: REFUTED$
+^\[main\.nonzero\].*: REFUTED$
+^\[main\.fill\].*: REFUTED$
+^\[main\.wrong\].*: REFUTED$
+^EXIT=10$
 ^SIGNAL=0$

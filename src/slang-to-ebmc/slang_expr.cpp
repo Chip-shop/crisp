@@ -2068,9 +2068,15 @@ expr_lowerert::folded_vector(const Expression &e, const typet &t) const
   if(!fill_cast && (!list || has_effect(e, false)))
     return {};
   const auto value = folded_value(e);
-  if(!value.isInteger() || (!is_four_valued(t) && value.hasUnknown()))
+  if(
+    !value.isInteger() ||
+    (!fill_cast && !is_four_valued(t) && value.hasUnknown()))
     return {};
-  return types.literal(value.integer(), t, e.sourceRange.start());
+  // Keep X/Z fills through replication and casts until the driver samples them.
+  return types.literal(
+    value.integer(),
+    value.hasUnknown() ? make_four_valued(t) : t,
+    e.sourceRange.start());
 }
 
 exprt expr_lowerert::tagged_union(
@@ -3371,6 +3377,9 @@ exprt expr_lowerert::assignment_value(
   if(
     target.get(ID_C_verilog_type) == ID_verilog_enum &&
     !same_layout(rhs.type(), target) &&
+    // An X/Z fill still carries the identity of the destination enum.
+    !(!ctx.semantics.four_state &&
+      same_layout(rhs.type(), make_four_valued(target))) &&
     // A bit-based enum field in a mixed packed word has four-state storage.
     !(ctx.semantics.four_state &&
       same_layout(make_four_valued(rhs.type()), target)))
