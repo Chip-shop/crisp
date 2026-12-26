@@ -1928,6 +1928,13 @@ exprt expr_lowerert::named_value(const ValueExpressionBase &ref, bool as_lvalue)
   const auto found = ctx.identifiers.find(&ref.symbol);
   if(found == ctx.identifiers.end())
     ctx.gap(at, "reference " + std::string(ref.symbol.name));
+  // As for a packed parameter, give each read its own free bits.
+  if(const auto *member = ref.symbol.as_if<EnumValueSymbol>();
+     member && !ctx.semantics.four_state && member->getValue().hasUnknown())
+    return x_constant(
+      member->getValue().integer(),
+      ctx.symbols.lookup_ref(found->second).type,
+      at);
   if(x_parameter(ref.symbol))
     return x_constant(
       ref.symbol.as<ParameterSymbol>().getValue().integer(),

@@ -510,10 +510,8 @@ std::optional<typet> type_lowerert::declaration_type(
             ctx.recovery.widen(
               member->sourceRange().start(), "enum initializer");
           const auto &evaluated = it->second.front()->getValue();
-          if(
-            !evaluated.isInteger() ||
-            (!ctx.semantics.four_state && evaluated.integer().hasUnknown()))
-            ctx.gap(member->sourceRange().start(), "four-state enum value");
+          if(!evaluated.isInteger())
+            ctx.gap(member->sourceRange().start(), "noninteger enum value");
           exprt number{ID_constant};
           if(init.kind == syntax::SyntaxKind::IntegerVectorExpression)
           {

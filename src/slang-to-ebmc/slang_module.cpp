@@ -1883,7 +1883,9 @@ void loweringt::declare_enum(
       ctx.gap(member.location, "expanded enumerator");
     symbol.is_file_local = true;
     symbol.is_macro = true;
-    symbol.value = types.literal(value.integer(), base, member.location);
+    if(!ctx.semantics.four_state && value.hasUnknown())
+      ctx.recovery.widen(member.location, "enumerator with X bits");
+    symbol.value = exprs.x_constant(value.integer(), base, member.location);
     // Native records the literal text only for an initializer written as a
     // literal.
     if(
