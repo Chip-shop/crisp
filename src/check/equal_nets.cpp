@@ -1,14 +1,15 @@
 #include "equal_nets.hpp"
 
+#include "ic3/cone_solver.hpp"
+
+#include <minisat/core/Solver.h>
 #include <solvers/sat/satcheck.h>
 
-#include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <map>
-#include <mutex>
+#include <memory>
+#include <new>
 #include <random>
-#include <thread>
 #include <utility>
 
 extern "C" {
@@ -18,29 +19,56 @@ extern "C" {
 namespace crisp::check {
 namespace {
 using Stop = std::function<bool()>;
+using Minisat::lbool; // for MiniSat's constants, which are macros
 
-// Interrupts a solver when `stop' says so. A solver that was interrupted gives up.
-class Watch {
+// MiniSat's own loop can only be interrupted by a flag that is not atomic. This one, otherwise the same, asks `stop' before
+// each restart, and gives up if it says so.
+class Search : public Minisat::Solver {
 public:
-    Watch(satcheck_no_simplifiert& solver, const Stop& stop) : thread_([this, &solver, &stop] {
-        std::unique_lock<std::mutex> lock(mutex_);
-        while (!ended_.wait_for(lock, std::chrono::milliseconds(20), [this] { return done_; }))
-            if (stop()) solver.interrupt();
-    }) {}
-    ~Watch() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            done_ = true;
+    lbool solve(const Stop& stop) {
+        model.clear();
+        conflict.clear();
+        if (!ok) return l_False;
+        ++solves;
+        max_learnts = nClauses() * learntsize_factor;
+        learntsize_adjust_confl = learntsize_adjust_start_confl;
+        learntsize_adjust_cnt = static_cast<int>(learntsize_adjust_confl);
+        budgetOff();
+        lbool answer = l_Undef;
+        for (unsigned restarts = 0; answer == l_Undef && !stop(); ++restarts)
+            answer = search(ic3::luby(restarts) * restart_first);
+        if (answer == l_True) {
+            model.growTo(nVars());
+            for (int i = 0; i < nVars(); ++i) model[i] = value(i);
+        } else if (answer == l_False && conflict.size() == 0) ok = false;
+        cancelUntil(0);
+        return answer;
+    }
+    using Minisat::Solver::assumptions;
+};
+
+class Solver : public satcheck_no_simplifiert {
+public:
+    Solver(message_handlert& messages, const Stop& stop) : satcheck_no_simplifiert(messages), stop_(stop) {
+        solver = std::make_unique<Search>();
+    }
+
+protected:
+    resultt do_prop_solve(const bvt& assumed) override {
+        add_variables();
+        auto& search = static_cast<Search&>(*solver);
+        search.assumptions.clear();
+        for (const auto lit : assumed) search.assumptions.push(Minisat::mkLit(lit.var_no(), lit.sign()));
+        try {
+            const auto answer = search.solve(stop_);
+            return answer == l_True ? resultt::P_SATISFIABLE : answer == l_False ? resultt::P_UNSATISFIABLE : resultt::P_ERROR;
+        } catch (const Minisat::OutOfMemoryException&) {
+            throw std::bad_alloc();
         }
-        ended_.notify_one();
-        thread_.join();
     }
 
 private:
-    std::mutex mutex_;
-    std::condition_variable ended_;
-    bool done_ = false;
-    std::thread thread_;
+    const Stop& stop_;
 };
 
 class Classes {
@@ -114,7 +142,7 @@ private:
     bool seen_ = false; // a run that satisfies the constraints: high_ is valid
 
     // One cycle of the circuit. With `merged', all variables of a class are equal.
-    std::vector<literalt> cycle(satcheck_no_simplifiert& solver, const std::vector<literalt>& latches, bool merged) const {
+    std::vector<literalt> cycle(Solver& solver, const std::vector<literalt>& latches, bool merged) const {
         std::vector<literalt> at(aig_.maxvar + 1, const_literal(false));
         const auto of = [&](unsigned lit) { return at[lit >> 1] ^ bool(lit & 1); };
         const auto shared = [&](unsigned v) { return at[equal_[v]] ^ (high_[v] != high_[equal_[v]]); };
@@ -144,8 +172,7 @@ private:
     // Split the classes until no cycle distinguishes two variables of a class: an initial one, or one after a cycle in
     // which the variables of each class were equal. False if `stop' ends the search.
     bool refine(bool step) {
-        satcheck_no_simplifiert solver(messages_);
-        const Watch watch(solver, stop_);
+        Solver solver(messages_, stop_);
         const auto of = [](const std::vector<literalt>& at, unsigned lit) { return at[lit >> 1] ^ bool(lit & 1); };
         std::vector<literalt> latches;
         const auto free = [&] {

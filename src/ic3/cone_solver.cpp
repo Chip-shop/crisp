@@ -17,8 +17,8 @@ std::optional<bool> known(IctMinisat::lbool value) {
     if (value == IctMinisat::l_Undef) return std::nullopt;
     return value == IctMinisat::l_True;
 }
+} // namespace
 
-// The Luby sequence: 1 1 2 1 1 2 4 1 1 2 1 1 2 4 8 ...
 int luby(unsigned i) {
     for (++i;;) {
         unsigned size = 1;
@@ -27,7 +27,6 @@ int luby(unsigned i) {
         i -= size / 2;
     }
 }
-} // namespace
 
 // MiniSat's own loop can only be interrupted by a flag that is not atomic. This one asks before each restart.
 class ConeSolver::Solver : public IctMinisat::Solver {

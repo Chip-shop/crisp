@@ -15,6 +15,9 @@ $(CRISP_ADAPTER): $(CRISP_ROOT)/build/check/%.o: $(CRISP_ROOT)/src/check/%.cpp $
 	$(CXX) -I"$(CRISP_ROOT)/src" $(CP_CXXFLAGS) -c $< -o $@
 	$(CRISP_DEPS)
 
+# equal_nets.cpp runs the search of CBMC's MiniSat itself.
+$(CRISP_ROOT)/build/check/equal_nets.o: CP_CXXFLAGS += -isystem $(CPROVER_DIR)/../minisat-2.2.1
+
 -include $(CRISP_ADAPTER:.o=.d)
 
 # veval's lowering steps (spec 25), with the engine's flags and veval's headers.
