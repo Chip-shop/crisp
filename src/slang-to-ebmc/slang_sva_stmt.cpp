@@ -1851,8 +1851,6 @@ const Symbol *sva_lowerert::property_clock(propertyt &p)
     ctx.timing_gap(p.at, "gated clocking block");
   if(p.timing)
   {
-    if(!p.module_level)
-      ctx.timing_gap(p.at, "procedural clocking event");
     if(!current.process_clock || !inferred_clock(*p.timing))
       clock = assertion_clock(p.timing->clocking);
     if(
@@ -2223,6 +2221,21 @@ exprt sva_lowerert::property_condition(
     inherited,
     body};
   p.clock = property_clock(p);
+  if(!module_level && timing && !p.gate)
+  {
+    // An unguarded initial assumption on a primary input samples once,
+    // at the first shared edge. Keep it inside EBMC's initial block.
+    const auto *process = exprs.procedure.process;
+    const auto *input = p.simple && !p.simple->repetition
+                          ? p.simple->expr.as_if<NamedValueExpression>()
+                          : nullptr;
+    if(
+      guarded || !process || process->procedureKind != ProceduralBlockKind::Initial ||
+      exprs.procedure.delayed_checks || p.kind != AssertionKind::Assume ||
+      p.disabled() || !input || !ctx.design.top_inputs.contains(&input->symbol) ||
+      !shared_clock(p.clock))
+      ctx.timing_gap(at, "procedural clocking event");
+  }
   if(
     !p.gate && !ctx.semantics.four_state &&
     a.assertionKind == AssertionKind::CoverProperty && unlabeled &&
