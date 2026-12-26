@@ -2421,6 +2421,55 @@ void statement_lowerert::timed_initial(
   initial.add_to_operands(std::move(init));
 }
 
+// Drive EDGE: high in a cycle in which one of the resets is active and was not
+// in the cycle before.
+void statement_lowerert::reset_edge(
+  const symbol_exprt &edge,
+  const TimedStatement &timed,
+  const SignalEventControl &clock,
+  const source_locationt &loc)
+{
+  auto &items = current.items.module_items();
+  verilog_statementt init{ID_block}, save{ID_block};
+  exprt::operandst edges;
+  for(const auto *event : timed.timing.as<EventListControl>().events)
+  {
+    if(event == &clock)
+      continue;
+    const auto &control = event->as<SignalEventControl>();
+    auto active = boolean(exprs.expression(control.expr));
+    if(control.edge == EdgeKind::NegEdge)
+      active = not_exprt{std::move(active)};
+    auto symbol = ctx.symbols.lookup_ref(edge.identifier());
+    for(auto *name : {&symbol.name, &symbol.base_name, &symbol.pretty_name})
+      *name = id2string(*name) + "$" + std::to_string(edges.size());
+    symbol.is_lvalue = true;
+    const auto before = symbol.symbol_expr();
+    ctx.add(std::move(symbol));
+    init.add_to_operands(verilog_statementt{
+      ID_verilog_blocking_assign, {before, false_exprt{}}, loc});
+    save.add_to_operands(verilog_statementt{
+      ID_verilog_non_blocking_assign, {before, active}, loc});
+    edges.push_back(and_exprt{active, not_exprt{before}});
+  }
+  auto &initial = items.emplace_back(ID_initial);
+  initial.add_source_location() = loc;
+  initial.add_to_operands(std::move(init));
+  auto &ff = items.emplace_back(ID_verilog_always_ff);
+  ff.add_source_location() = loc;
+  ff.add_to_operands(verilog_statementt{
+    ID_event_guard,
+    {node(
+       ID_verilog_event,
+       bool_typet{},
+       {node(ID_posedge, bool_typet{}, {true_exprt{}})}),
+     std::move(save)},
+    loc});
+  auto &assign = items.emplace_back(ID_continuous_assign);
+  assign.add_source_location() = loc;
+  assign.add_to_operands(equal_exprt{edge, disjunction(edges)});
+}
+
 void statement_lowerert::process(const ProceduralBlockSymbol &p)
 {
   auto at = p.location;
@@ -2519,16 +2568,23 @@ void statement_lowerert::process(const ProceduralBlockSymbol &p)
       ctx.semantics.multi_clock ? std::nullopt : async_reset(*timed);
     if(ctx.design.gated(reset ? *reset->edge : timed->timing))
     {
-      // The clock has the value of its enable. An active reset also runs the
-      // process, and stores the reset values again.
+      // The clock has the value of its enable. The first reset also runs the
+      // process while it is active, and stores the reset values again. The others
+      // do so only when a reset becomes active: the first one may be released
+      // while the clock is stopped, which is no event.
       const auto &edge =
         reset ? *reset->edge : timed->timing.as<SignalEventControl>();
       exprt enable = boolean(exprs.expression(edge.expr));
       if(reset)
-        for(const auto *test : reset->tests)
-          enable = or_exprt{
-            std::move(enable),
-            boolean(exprs.expression(*test->conditions[0].expr))};
+        enable = or_exprt{
+          std::move(enable),
+          boolean(exprs.expression(*reset->tests[0]->conditions[0].expr))};
+      if(auto it = ctx.reset_edges.find(&p); it != ctx.reset_edges.end())
+      {
+        const auto edge = ctx.symbols.lookup_ref(it->second).symbol_expr();
+        reset_edge(edge, *timed, *reset->edge, loc);
+        enable = or_exprt{std::move(enable), edge};
+      }
       item.id(ID_verilog_always_ff);
       item.operands().push_back(verilog_statementt{
         ID_event_guard,

@@ -902,6 +902,17 @@ void loweringt::declare_reset(
       ctx.timing_gap(p.location, "non-single-clock posedge");
   }
 
+  if(reset->tests.size() > 1 && design.gated(*reset->edge))
+  {
+    auto edge = current.named_symbol(
+      ctx,
+      "$reset_edge$" + std::to_string(ctx.symbols.symbols.size()),
+      bool_typet{},
+      p.location);
+    ctx.reset_edges.emplace(&p, edge.name);
+    ctx.add(std::move(edge));
+  }
+
   reset_collectort collector{*this, p, design, *reset};
   for(const auto *test : reset->tests)
   {
@@ -1046,12 +1057,23 @@ void loweringt::declaration_item(const ValueSymbol &s)
       exprt value = reg.symbol_expr();
       if(ctx.semantics.multi_clock)
         return value; // The event engine applies the image and the edges.
+      const auto edge = ctx.reset_edges.find(target.owner);
       for(auto b = target.branches.rbegin(); b != target.branches.rend(); ++b)
+      {
+        auto active =
+          boolean(exprs.expression(*b->first), ctx.semantics.four_state);
+        // The value of the first reset holds while it is active. It may have
+        // hidden another one, which then acts only at the next edge.
+        if(edge != ctx.reset_edges.end() && &*b != &target.branches.front())
+          active = and_exprt{
+            std::move(active),
+            ctx.symbols.lookup_ref(edge->second).symbol_expr()};
         value = if_exprt{
-          boolean(exprs.expression(*b->first), ctx.semantics.four_state),
+          std::move(active),
           b->second ? exprs.assignment_value(*b->second, reg.type)
                     : *target.packed_reset,
           std::move(value)};
+      }
       return value;
     };
     const auto drive = [&](exprt target, exprt value)

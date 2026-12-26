@@ -80,6 +80,10 @@ while it is low. The latch is then transparent in every frame, and the value of 
 in the model is its enable. An `always_ff` on it runs if the enable or an asynchronous reset is
 active, and an assertion on it holds in the cycles that the gate passes.
 
+With several resets, the `else if` arms count only from the edge of a reset, not while it is
+high: if the first reset is released while the gate is closed, no event runs the process, and
+the register keeps its value although a second reset is still active.
+
 - A temporal property, a cover and a procedural concurrent assertion on a gated clock are
   `UNSUPPORTED`: they count edges of that clock.
 - A gate without the latch, with a latch that is open while the clock is high, or on a second
