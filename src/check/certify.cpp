@@ -216,7 +216,7 @@ constexpr std::size_t large_invariant = 5000; // clauses
 // one with these, and so on for this many rounds. Leaving a constraint out only makes the step harder to prove. With an
 // invariant, a violation of it is a bad state, too.
 Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Constraint>& constraints, std::size_t rounds,
-                      const fs::path& path, const Invariant* invariant = nullptr) {
+                      const fs::path& path, const Invariant* invariant = nullptr, bool exporting = false) {
     Written result;
     const auto circuit = ic3::new_circuit();
     std::set<unsigned> seen{0};
@@ -240,9 +240,9 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
             }
         }
     };
-    const auto constrain = [&](unsigned lit, Lits& kind) {
+    const auto constrain = [&](unsigned lit, Lits& kind, const char* name = nullptr) {
         kind.push_back(circuit->num_constraints);
-        ::aiger_add_constraint(circuit.get(), lit, nullptr);
+        ::aiger_add_constraint(circuit.get(), lit, name);
         add(lit);
     };
     add(step.bad);
@@ -256,7 +256,7 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
             for (const auto lit : {gate.rhs0, gate.rhs1}) if (lit >> 1 <= top.maxvar) add(lit);
         }
     }
-    ::aiger_add_bad(circuit.get(), bad, nullptr);
+    ::aiger_add_bad(circuit.get(), bad, exporting ? top.bad[0].name : nullptr);
     for (const auto lemma : step.lemmas) constrain(lemma, result.now);
     for (const auto lemma : step.past) constrain(lemma, result.strict);
     std::vector<const Constraint*> open;
@@ -264,13 +264,16 @@ Written write_circuit(aiger& top, const StepCircuit& step, const std::vector<Con
         if (!step.dropped.count(constraint.name)) open.push_back(&constraint);
     for (std::size_t round = 0;; ++round) {
         const auto rest = std::partition(open.begin(), open.end(), [&](const Constraint* constraint) {
-            const auto& keys = rounds < related_constraints ? constraint->keys : constraint->reads;
+            const bool assumption = exporting && !constraint->name.empty() && constraint->name.rfind("crisp::driver::", 0) != 0;
+            if (exporting && constraint->lit == 0) return true;
+            const auto& keys = rounds < related_constraints && !assumption ? constraint->keys : constraint->reads;
             return rounds == all_constraints || std::any_of(keys.begin(), keys.end(), [&](unsigned key) { return seen.count(key) != 0; });
         });
         result.complete = rest == open.begin();
         if (result.complete || round == rounds) break;
         for (auto constraint = open.begin(); constraint != rest; ++constraint) {
-            constrain((*constraint)->lit, result.now);
+            const auto& name = (*constraint)->name;
+            constrain((*constraint)->lit, result.now, exporting && !name.empty() ? name.c_str() : nullptr);
             result.constraints.push_back(*constraint);
         }
         open.erase(open.begin(), rest);
@@ -778,6 +781,12 @@ std::shared_ptr<aiger> read_top(const fs::path& dir) {
     auto top = ic3::read_circuit(dir / "top.aag");
     if (top->num_bad != 1) throw std::runtime_error("the goal is not a single bad state");
     return top;
+}
+
+void write_export(aiger& top, const std::set<unsigned>& defined, const fs::path& path) {
+    StepCircuit step;
+    step.bad = top.bad[0].lit;
+    write_circuit(top, step, read_constraints(top, defined), top.num_constraints, path, nullptr, true);
 }
 
 void write_counterexample(const aiger& aig, const fs::path& dir, message_handlert& messages, const Trace& hint) {

@@ -171,4 +171,49 @@ for tool in slang malt; do
     mkdir -- "$layout/build/$tool"
     selected "$tool source tree" "${settings[@]}"
 done
+# Export just the requested safety cone, with switchable and permanently free inputs.
+cat > export.sv <<'SV'
+module sink(input bit a, b, spare, output bit y);
+    assign y = a && b;
+endmodule
+module shell(input bit clk, rst, x, z, unused);
+    bit y;
+    sink u(x, z, unused, y);
+    env: assume property (@(posedge clk) x);
+    comb: assert property (@(posedge clk) y);
+    seq: assert property (@(posedge clk) disable iff (rst) x |=> y == $past(x));
+    hold: assert property (@(posedge clk) x ##1 x |=> $stable(y));
+endmodule
+SV
+for label in comb seq hold; do
+    cat > export.salt <<EOF
+[options]
+frontend slang
+mode compose
+goal shell.$label
+[obligation candidate]
+mode pdr
+property shell.$label
+cut u.a
+cut u.spare
+[obligation open]
+mode pdr
+property shell.$label
+cut u.b
+[files]
+export.sv
+[design]
+top shell
+clock clk
+reset rst high
+EOF
+    "$root/build/crisp" --export-aiger cone.aig export.salt
+    grep -aq '^aig ' cone.aig
+    grep -aq "b0 .*shell\.$label" cone.aig
+    grep -aq 'i[0-9]* .*u\.b' cone.aig
+    if [[ $label != comb ]]; then grep -aq 'l0 ' cone.aig; fi
+    grep -aq 'crisp::driver::.*u\.a' cone.aig
+    grep -aq 'c[0-9]* .*env' cone.aig
+    if grep -aEq 'crisp::driver::.*u\.(b|spare)' cone.aig; then exit 1; fi
+done
 echo 'Front CLI tests passed (spec 9.1–9.13).'

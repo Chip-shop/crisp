@@ -50,6 +50,7 @@ struct Certification {
     std::string abc;                   // the program, or empty
     Deadline deadline;
     std::string witness;                 // of a counterexample: the trace or AIGER witness from EBMC, if there is one
+    bool export_only = false;
     bool blame = false;                  // the claim is why the composed proof fails
 };
 

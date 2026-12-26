@@ -1936,6 +1936,36 @@ void Reporter::send(std::size_t index, const char* status, const std::string& de
     }
 }
 
+void export_aiger(front::Task task, const fs::path& path) {
+    ObligationInputs inputs;
+    auto& plan = inputs.certification;
+    plan.export_only = true;
+    for (const auto& obligation : task.obligations) {
+        if (obligation.for_each) throw std::runtime_error("export requires explicit cut paths");
+        auto& step = plan.steps.emplace_back();
+        step.property = task.goal->value;
+        for (const auto& cut : obligation.cuts)
+            (obligation.name.value == "open" ? inputs.cuts : step.cuts).push_back(cut.value);
+    }
+    task.mode.value = front::Mode::pdr;
+    task.properties = {*task.goal};
+    Scratch scratch(fs::temp_directory_path(), "crisp-export.XXXXXX");
+    own_children();
+    std::string events;
+    const auto start = Clock::now();
+    const auto limit = std::chrono::duration_cast<std::chrono::seconds>(Deadline::max() - start);
+    const auto deadline = start + std::chrono::seconds(std::min<std::uint64_t>(task.timeout_seconds.value, limit.count()));
+    const auto wait = run_worker(task, scratch.path, deadline, events, EngineRun::certify, {}, inputs);
+    if (wait.timed_out) throw std::runtime_error("AIGER export timed out");
+    if (wait.status) {
+        std::ifstream log(scratch.path / "diagnostics.log");
+        if (log.peek() != EOF) std::cerr << log.rdbuf();
+        throw std::runtime_error("AIGER export failed");
+    }
+    if (!publish_file(scratch.path / "cone.aig", fs::absolute(path), deadline))
+        throw std::runtime_error("AIGER export timed out");
+}
+
 void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
     const auto start = Clock::now();
     const auto max_seconds = std::chrono::duration_cast<std::chrono::seconds>(Clock::time_point::max() - start);

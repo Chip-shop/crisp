@@ -726,7 +726,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     const auto& steps = plan.steps;
     const auto& goal = task.properties.front().value;
     std::optional<transition_systemt> uncut; // to confirm a run that the search for a certificate finds
-    if (!steps.empty()) {
+    if (!steps.empty() && !plan.export_only) {
         uncut = system;
         uncut->main_symbol = &uncut->symbol_table.lookup_ref(system.main_symbol->name);
     }
@@ -737,6 +737,10 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
         std::vector<cutpointt> cuts;
         if (!apply_cuts(trial, task, {patterns.begin(), patterns.end()}, reporter, messages, &cuts))
             throw std::runtime_error("cannot apply the cuts");
+        if (plan.export_only)
+            for (const auto& cut : cuts)
+                if (cut.kind == cutpointt::kindt::STATE)
+                    throw std::runtime_error("cannot export a register as a candidate driver");
         return cuts;
     };
     std::map<std::string, std::vector<cutpointt>> cuts; // by pattern
@@ -788,6 +792,17 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
         assume(p);
         properties.properties.push_back(std::move(p));
     }
+    if (plan.export_only) {
+        // Avoid bit-blasting unrelated definitions. Keep all general
+        // constraints and seed every assumption, including cut drivers.
+        exprt::operandst seeds;
+        for (const auto& p : properties.properties) {
+            if (p.is_unsupported() || p.is_failure())
+                throw std::runtime_error(id2string(p.name) + ": " + p.status_as_string());
+            seeds.push_back(p.normalized_expr);
+        }
+        system.trans_expr = cone_of_influence(system.trans_expr, seeds).trans;
+    }
     finite_arrays(system, properties);
     const auto netlist = make_netlist(system, properties, cmd, messages);
 
@@ -800,7 +815,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
     const fs::path dir = "cert"; // in this worker's own directory
     fs::create_directories(dir);
     output_aiger(netlist, properties, (dir / "top.aag").string());
-    std::ofstream(dir / "assumptions.json") << assumptions << '\n';
+    if (!plan.export_only) std::ofstream(dir / "assumptions.json") << assumptions << '\n';
     const auto top = read_top(dir);
     std::optional<Trace> run;
     // The run that certifies the refutation, given one that Crisp found; nothing if EBMC does not confirm it.
@@ -825,6 +840,10 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
             for (const auto& bit : netlist.var_map.map.at(net).bits) to.insert(aiger_literal(bit.current));
         };
         for (const auto& driver : drivers) bits(driver.first, defined);
+        if (plan.export_only) {
+            write_export(*top, defined, scratch / "cone.aig");
+            return;
+        }
         std::vector<StepCircuit> circuits;
         for (std::size_t i = 0; i < steps.size(); ++i) {
             StepCircuit circuit;
@@ -911,6 +930,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         return;
     }
     if (operation == EngineRun::certify) {
+        if (obligation.certification.export_only && !apply_cuts(*system, task, obligation.cuts, reporter, messages))
+            throw std::runtime_error("cannot open cutpoints");
         certify(cmd, task, *system, language, obligation.certification, scratch, reporter, messages);
         return;
     }

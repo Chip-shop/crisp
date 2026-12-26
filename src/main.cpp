@@ -9,8 +9,10 @@ using namespace crisp::front;
 
 constexpr char usage[] =
     "Usage: crisp [--multi-clock] [--four-state] FILE.salt [TASK...]\n"
+    "       crisp --export-aiger PATH FILE.salt [TASK]\n"
     "       crisp --help\n"
     "       crisp --version\n\n"
+    "  --export-aiger Write a compose goal cone. Cuts in obligation open have no driver.\n"
     "  --multi-clock  Force event slots, overriding multi-clock auto or off.\n"
     "  --four-state   Preserve X and Z values for the selected tasks.\n"
     "Both require frontend slang, mode bmc and an explicit depth in [options].\n";
@@ -87,10 +89,17 @@ int main(int argc, char** argv) {
     }
     CliOptions cli;
     const char* file = nullptr;
+    const char* output = nullptr;
     std::vector<std::string> names;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
-        if (arg == "--multi-clock" || arg == "--four-state") {
+        if (arg == "--export-aiger") {
+            if (output || ++i == argc || !*argv[i]) {
+                std::cerr << "crisp: expected one --export-aiger PATH\n";
+                return 2;
+            }
+            output = argv[i];
+        } else if (arg == "--multi-clock" || arg == "--four-state") {
             auto& flag = arg == "--multi-clock" ? cli.multi_clock : cli.four_state;
             if (flag) {
                 std::cerr << "crisp: duplicate option '" << arg << "'\n";
@@ -115,6 +124,17 @@ int main(int argc, char** argv) {
         return 2;
     }
     const auto& tasks = std::get<std::vector<Task>>(result);
+    if (output) {
+        try {
+            if (tasks.size() != 1 || tasks.front().mode.value != Mode::compose)
+                throw std::runtime_error("--export-aiger requires one compose task");
+            crisp::check::export_aiger(tasks.front(), output);
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "crisp: " << error.what() << '\n';
+            return 2;
+        }
+    }
     crisp::check::Summary summary;
     for (const auto& task : tasks) {
         print_task(task);

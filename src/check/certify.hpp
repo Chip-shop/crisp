@@ -26,6 +26,8 @@ Certification certification_tools();
 // DIR/top.aag: the design, with the goal as its bad state.
 std::shared_ptr<aiger> read_top(const std::filesystem::path& dir);
 
+void write_export(aiger&, const std::set<unsigned>& defined, const std::filesystem::path&);
+
 // A run to the bad state in its last cycle: the values of some literals, by cycle.
 using Trace = std::vector<std::map<unsigned, bool>>;
 
