@@ -11,6 +11,9 @@
 
 namespace crisp::ic3 {
 
+// The Luby sequence, by which MiniSat restarts: 1 1 2 1 1 2 4 1 1 2 1 1 2 4 8 ...
+int luby(unsigned i);
+
 // Thrown by a query if its Stop says so.
 struct Stopped {};
 
