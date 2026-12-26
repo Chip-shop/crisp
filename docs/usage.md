@@ -179,6 +179,9 @@ equality is then an obligation of its own. In the unbounded modes, a tenth into 
 the engine has not decided. A certificate that `vmc-check` accepts decides them (`decided by its certificate`). With
 `thread 1` the search replaces the engine at that point, otherwise both run.
 
+If the engine and a certificate contradict each other, neither counts: the property is `unknown`, the certificate
+`REJECTED`, and the exit status 2.
+
 `CRISP_IC3_BACKEND` selects the engine of these searches. No backend is trusted: a proof in `mode pdr` counts only once
 CaDiCaL confirms its invariant, and every certificate still has to pass `vmc-check`.
 

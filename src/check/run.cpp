@@ -1081,9 +1081,14 @@ public:
     // The verdict on PROPERTY that vmc-check verified, or empty.
     std::string verdict(const std::string& property) const {
         const auto found = lines_.find(property);
-        if (found == lines_.end()) return {};
+        if (found == lines_.end() || found->second.empty()) return {}; // no blame
         const auto& status = found->second.front().status;
         return status == "VERIFIED SAFE" ? "proved" : status == "VERIFIED UNSAFE" || status == "VERIFIED CEX" ? "refuted" : "";
+    }
+
+    // The engine's STATUS is not what the certificate shows, so one of the two is wrong.
+    void contradict(const std::string& property, const std::string& status) {
+        contradict(lines_.at(property).front(), status);
     }
 
     void report(const std::string& property, TaskProgress& progress, Summary& summary) const {
@@ -1103,6 +1108,11 @@ private:
     WorkerPool pool_;
     std::map<std::string, std::vector<Property>> lines_; // by property
     std::size_t runs_ = 0;
+
+    static void contradict(Property& line, const std::string& status) {
+        line.detail += ": " + line.status + " contradicts the verdict " + status;
+        line.status = "REJECTED";
+    }
 
     void check(const front::Task& local, const fs::path& dir, Deadline deadline, const Claim& claim, const Wait& wait,
                std::vector<Property>& lines) const {
@@ -1171,10 +1181,7 @@ private:
         line.detail = cert.string();
         if (!failed(checked) && answer == (proof ? "VERIFIED SAFE" : "VERIFIED UNSAFE")) {
             line.status = answer;
-            if (claim.status == (proof ? "refuted" : "proved")) {
-                line.status = "REJECTED";
-                line.detail += ": " + answer + " contradicts the verdict " + claim.status;
-            }
+            if (claim.status == (proof ? "refuted" : "proved")) contradict(line, claim.status);
         } else if (answer.rfind("REJECTED", 0) == 0) {
             line.status = "REJECTED";
             line.detail += answer.substr(8);
@@ -2082,6 +2089,13 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
                     }
                 }
             } else { p.status = "unknown"; p.detail = timeout; }
+        }
+        if (!verdict.empty() && p.status != verdict && (p.status == "proved" || p.status == "refuted")) {
+            certifier->contradict(p.name, p.status);
+            certified.push_back(p.name);
+            p.detail = "EBMC " + p.status + " it" + (p.detail.empty() ? "" : " (" + p.detail + ")") +
+                       ", but its certificate shows the opposite";
+            p.status = "error";
         }
         if (p.status == "pending") {
             p.status = wait.timed_out || failed ? "unknown" : "error";
