@@ -5,14 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$1 jobs=${JOBS:-4} bundle=${BUNDLE_SOLVERS:-on}
-export LDFLAGS='-static-libstdc++ -static-libgcc'   # the CMake projects: slang and SMART
+export LDFLAGS='-static-libstdc++ -static-libgcc'   # slang
 link='LINKFLAGS=-static-libstdc++ -static-libgcc'   # EBMC and Crisp, linked by CBMC's makefiles
 
 if [ "$bundle" = on ]; then JOBS=$jobs release/solvers.sh; fi
-if [ "${BUNDLE_SMART:-off}" = on ]; then
-    JOBS=$jobs release/cvc5.sh
-    export CVC5_ROOT=build/cvc5
-fi
 
 # Rust requests -lstdc++ and -lgcc_s explicitly. Resolve both to GCC's static
 # archives in the release build so the resulting binary needs only glibc.

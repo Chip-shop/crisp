@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Spec 49: the bundled GPL-3.0 solvers (BUNDLE_SOLVERS=on), as separate programs in build/solvers/bin.
 # yices-smt2: the official static release binary. ltl2tgba: built statically from the Spot release tarball.
-# The exact source tarballs stay in build/solvers/src for upload next to the archive (GMP's: release/cvc5.sh).
+# The exact source tarballs stay in build/solvers/src for upload next to the archive.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 YICES=2.6.5 YICES_TAG=Yices-2.6.5 YICES_GMP=6.2.1 SPOT=2.15.1

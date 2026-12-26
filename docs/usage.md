@@ -284,20 +284,21 @@ and omit `[design] reset`, clock gate contracts, `undriven const`, and
 per-signal undriven settings. The optional scalar lasso JSON format cannot
 represent all event and four-state expressions. This does not affect VCDs.
 
-### SMART
+### Mining assertions with MALT
 
-Run `make smart` to build SMART from the pinned MALT submodule against
-Crisp's hw-cbmc submodule and install the pinned cvc5 package. Put Verilator on
-`PATH` or run `make deps` to install the external simulator suite. Run
-`src/components/smartVerilog/build/smart --check-env` to see which tools it uses.
+Use `smart on` or `malt on` under `[options]` to run Rust MALT before checking the original
+design. Both names control the same option, which defaults to off. Build with `make malt`
+and put Verilator, Make and a C++ compiler on `PATH`. Run `make test-smart` to test the integration.
 
-Set `smart on` under `[options]` to mine assertions before verifying the original
-design. SMART writes its checked assertions to
-`crisp-out/<salt-name>[_<task>]/smart_assertion.sv`. Set `top` explicitly if
-several modules are uninstantiated. SMART reads the design with the task's
-`[design] include` and `define`, as the proof does. Run `make test-smart` with Verilator, Icarus,
-and Python 3 to check the SMART integration. Set `CRISP_SMART` to use a different
-SMART executable.
+Crisp looks for `CRISP_MALT`, then `CRISP_SMART`, a sibling `malt`, `malt` on `PATH`, and
+finally `dist/bin/malt` in the source tree. Both environment variables must point to a
+binary supporting `malt mine`. Crisp supplies its own EBMC, the ordered sources, includes,
+defines, clock and reset settings, thread count and task deadline. Specify `[design] top`
+when the design has multiple roots.
+
+The generated file at `crisp-out/<salt-name>[_<task>]/smart_assertion.sv` contains
+the preprocessed design with assertions proved by k-induction. Use it as a standalone
+design. Crisp checks the original sources independently.
 
 ### veval
 

@@ -719,38 +719,42 @@ bool constant_oob_rejected(const front::Task& task, const fs::path& diagnostics)
     return true;
 }
 
-void mine(const front::Task& task, const fs::path& scratch, Clock::time_point deadline) {
-    const auto executable = component_executable("CRISP_SMART", "smart", "src/components/smartVerilog/build/smart");
-    if (::access(executable.c_str(), X_OK) != 0)
-        throw std::runtime_error("SMART executable not found at " + executable.string() +
-                                 ". Run 'make smart' or set CRISP_SMART");
+fs::path malt_executable(const fs::path& bin) {
+    if (const char* path = std::getenv("CRISP_MALT")) return fs::absolute(path);
+    if (const char* path = std::getenv("CRISP_SMART")) return fs::absolute(path);
+    if (fs::is_regular_file(bin / "malt") && ::access((bin / "malt").c_str(), X_OK) == 0) return bin / "malt";
+    if (auto path = find_on_path("malt"); !path.empty()) return path;
+    return bin.parent_path() / "dist/bin/malt";
+}
 
-    const auto temporary_output = scratch / "smart_assertion.sv";
-    std::vector<std::string> args{executable.string(), "--no-discover-siblings",
-                                  "--workdir", (scratch / "smart").string(),
-                                  "--output", temporary_output.string()};
+void mine(const front::Task& task, const fs::path& scratch, Clock::time_point deadline) {
+    const auto bin = current_executable().parent_path();
+    const auto executable = malt_executable(bin);
+    if (::access(executable.c_str(), X_OK) != 0 || !fs::is_regular_file(executable))
+        throw std::runtime_error("MALT executable not found at " + executable.string() +
+                                 ". Run 'make malt' or set CRISP_MALT");
+
+    const auto ebmc = bin / (fs::is_regular_file(bin / "ebmc-slang") ? "ebmc-slang" : "ebmc");
+    std::vector<std::string> args{executable.string(), "mine", "--ebmc", ebmc.string(),
+                                  "--workdir", (scratch / "malt").string(),
+                                  "--output", (scratch / "smart_assertion.sv").string(),
+                                  "--timeout", std::to_string(task.timeout_seconds.value)};
     if (task.top) args.insert(args.end(), {"--top", task.top->value});
     if (task.clock) args.insert(args.end(), {"--clock", task.clock->value});
-    if (task.reset) args.insert(args.end(), {"--reset", task.reset->value.signal +
-        (task.reset->value.polarity == front::Polarity::low ? ":0" : ":1")});
+    if (task.reset) {
+        args.insert(args.end(), {"--reset", task.reset->value.signal});
+        if (task.reset->value.polarity == front::Polarity::low) args.push_back("--active-low");
+    }
     if (task.thread.value) args.insert(args.end(), {"--jobs", std::to_string(task.thread.value)});
-    // SMART preprocesses the design as the proof does: the same include directories and defines.
-    for (const auto& dir : task.includes) args.insert(args.end(), {"--include-dir", dir.value.string()});
+    for (const auto& dir : task.includes) args.insert(args.end(), {"-I", fs::absolute(dir.value).string()});
     for (const auto& define : task.defines)
-        args.insert(args.end(), {"--define", define.value.name + (define.value.value ? "=" + *define.value.value : "")});
-    // Spec 23 section 8: SMART reads the design through EBMC's front end and checks with EBMC.
-    if (task.rtl_mode.value == front::RtlMode::relaxed) args.push_back("--allow-constant-oob-read");
+        args.insert(args.end(), {"-D", define.value.name + (define.value.value ? "=" + *define.value.value : "")});
     for (const auto& file : task.files) args.push_back(fs::absolute(file.value).string());
 
     const auto wait = run_tool(task, std::move(args), deadline);
     if (wait.timed_out) throw std::runtime_error("SMART exceeded the task timeout");
     if (!WIFEXITED(wait.status) || WEXITSTATUS(wait.status) != 0)
         throw std::runtime_error("SMART mining failed");
-
-    const auto output = task_output_dir(task) / "smart_assertion.sv";
-    if (!publish_file(temporary_output, output, deadline))
-        throw std::runtime_error("SMART output exceeded the task timeout");
-    std::cout << "  SMART assertions  " << output.string() << '\n';
 }
 
 // ---- veval (spec 25) ----
@@ -1939,6 +1943,8 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
     const auto deadline = start + std::chrono::seconds(seconds);
     const auto output = task_output_dir(task);
     TaskProgress progress(output);
+    const auto assertions = output / "smart_assertion.sv";
+    if (task.smart.value == front::ToolUse::on) fs::remove(assertions);
     check_options(task);
     // Generated Verilog refers to files in scratch. Keep the SALT stem out
     // of those paths, since it may contain characters such as a newline.
@@ -2118,6 +2124,11 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
                                                          : scratch.path / (std::to_string(i) + ".violation");
             if (verdict.empty()) claims.push_back(claim_of(task, p, witness, ic3_directory(scratch.path, i)));
         }
+    }
+    if (task.smart.value == front::ToolUse::on && !diagnostics && !wait.timed_out) {
+        if (Clock::now() >= deadline || !publish_file(scratch.path / "smart_assertion.sv", assertions, deadline))
+            throw std::runtime_error("SMART output exceeded the task timeout");
+        std::cout << "  SMART assertions  " << assertions.string() << '\n';
     }
     if (diagnostics) {
         std::ifstream log(scratch.path / "diagnostics.log");

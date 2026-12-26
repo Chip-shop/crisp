@@ -28,7 +28,5 @@ expect 0 'legal.p_follows  passed' -- "$ex/rtl-mode.salt" legal                 
 malt inspect --top counter -DSTOP=10 "$ex/counter.sv" > /dev/null
 printf 'aag 0 0 0 1 0\n0\n' > trivial.aag
 vmc-check info trivial.aag | grep -F 'well-formed true'
-if [ -x "$root/bin/smart" ]; then
-    smart --check-env || echo "smoke: smart --check-env exited $? (missing simulator tools are reported above)"
-fi
+malt mine --help > /dev/null
 echo "smoke: all checks passed"
