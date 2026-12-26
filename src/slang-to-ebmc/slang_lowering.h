@@ -78,6 +78,11 @@ private:
   exprt event_term(const TimingControl &timing) const;
   exprt explicit_event(const TimedStatement &) const;
   void timed_initial(const ProceduralBlockSymbol &, const TimingControl &);
+  void reset_edge(
+    const symbol_exprt &edge,
+    const TimedStatement &,
+    const SignalEventControl &clock,
+    const source_locationt &);
   verilog_statementt timed_body(const TimedStatement &);
   exprt legacy_event(const TimingControl &timing) const;
   void check_recursion(const SubroutineSymbol &sub) const;
