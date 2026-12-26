@@ -71,8 +71,9 @@ the inputs. Two bits, or a bit that shares its reset with the logic, can cause a
 two edges in any case, so such a reset is rejected. So is a reset that reads its own register.
 
 Each always_ff process may reset its own static part of an array, such as `mem[i][j]` or
-`q[7:4]`. A part that is reset to `'x` gets a free value while the reset is active, and X with
-`--four-state`.
+`q[7:4]`. In cycle mode, an `always_comb` block can drive a separate, statically indexed
+element when its bits are disjoint from every reset target. A part that is reset to `'x`
+gets a free value while the reset is active, and X with `--four-state`.
 
 ## Clock gates
 

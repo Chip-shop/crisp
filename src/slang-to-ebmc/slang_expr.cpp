@@ -2959,6 +2959,25 @@ std::optional<exprt> expr_lowerert::reset_part(const Expression &select) const
       part->second.select->type->isMatching(*select.type) &&
       !has_effect(select, false, &ctx.design))
       return ctx.symbols.lookup_ref(part->second.backing).symbol_expr();
+
+    // A combinational driver may own a separate element of the public
+    // array. Only the slices that have resets use backing registers.
+    if(
+      procedure.process->procedureKind == ProceduralBlockKind::AlwaysComb &&
+      select.kind == ExpressionKind::ElementSelect && inside(select) == base &&
+      path.isFullyStatic() && !has_effect(select, false, &ctx.design))
+    {
+      const auto [low, high] = path.lspBounds;
+      for(const auto &[bounds, _] : it->second)
+        if(low <= bounds->second && bounds->first <= high)
+          ctx.timing_gap(
+            select.sourceRange.start(), "overlapping async-reset element");
+      // Bypass reset_register for this element only. A read conversion
+      // (for example a signedness cast) cannot serve as an lvalue.
+      auto element = expression(select);
+      if(element.id() == ID_verilog_bit_select)
+        return element;
+    }
   }
   if(is_select(*inside(select)))
     return {};

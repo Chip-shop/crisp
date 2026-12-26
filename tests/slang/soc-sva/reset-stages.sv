@@ -5,11 +5,14 @@ module pipe(input clk, rst_n, input en, input [7:0] d);
   logic [0:N][7:0] p;
   logic [N:0] v;
   logic [7:0] u [0:N];
-  assign v[0] = en, u[0] = d;
 `ifdef PROCESS
-  always_comb p[0] = d;
+  always_comb begin
+    p[0] = d;
+    v[0] = en;
+    u[0] = d;
+  end
 `else
-  assign p[0] = d;
+  assign p[0] = d, v[0] = en, u[0] = d;
 `endif
   for(genvar i = 0; i < N; i++)
     always_ff @(posedge clk or negedge rst_n)
