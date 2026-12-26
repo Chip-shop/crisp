@@ -2511,8 +2511,8 @@ exprt expr_lowerert::binary(const BinaryExpression &b, const typet &t) const
   return result;
 }
 
-// At least one operand has X/Z bits. Without --four-state, only equality
-// has a two-valued result.
+// At least one operand has X/Z bits. Keep both planes for bitwise
+// operators even when the destination uses two-valued storage.
 exprt expr_lowerert::four_valued_binary(
   const BinaryExpression &b,
   irep_idt id,
@@ -2559,6 +2559,10 @@ exprt expr_lowerert::four_valued_binary(
                      : ID_verilog_logical_inequality,
       bit,
       {std::move(lhs), std::move(rhs)});
+  if(
+    !four_state && (id == ID_bitand || id == ID_bitor || id == ID_bitxor ||
+                    id == ID_bitxnor))
+    return node(id, make_four_valued(t), {std::move(lhs), std::move(rhs)});
   if(!is_case_equality(id) && !four_state)
     ctx.gap(at, "four-state binary operator");
   if(is_case_equality(id))

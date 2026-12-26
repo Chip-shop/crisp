@@ -1,0 +1,10 @@
+CORE
+bitwise-x.sv
+--frontend slang-strict --bound 2
+^\[main\.masked\].*: PROVED up to bound 2$
+^\[main\.known\].*: PROVED up to bound 2$
+^\[main\.coerced\].*: PROVED up to bound 2$
+^\[main\.free\].*: REFUTED$
+^\[main\.other\].*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
