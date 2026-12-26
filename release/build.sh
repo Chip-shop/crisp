@@ -9,7 +9,15 @@ export LDFLAGS='-static-libstdc++ -static-libgcc'   # the CMake projects: slang 
 link='LINKFLAGS=-static-libstdc++ -static-libgcc'   # EBMC and Crisp, linked by CBMC's makefiles
 
 if [ "$bundle" = on ]; then JOBS=$jobs release/solvers.sh; fi
-JOBS=$jobs release/cvc5.sh   # cvc5's prebuilt static package needs glibc >= 2.32
-make JOBS="$jobs" "$link" VERSION="$version" crisp
-make JOBS="$jobs" "$link" CVC5_ROOT=build/cvc5 smart
-make JOBS="$jobs" "$link" VERSION="$version" BUNDLE_SOLVERS="$bundle" CVC5_ROOT=build/cvc5 dist
+if [ "${BUNDLE_SMART:-off}" = on ]; then
+    JOBS=$jobs release/cvc5.sh
+    export CVC5_ROOT=build/cvc5
+fi
+
+# Rust requests -lstdc++ and -lgcc_s explicitly. Resolve both to GCC's static
+# archives in the release build so the resulting binary needs only glibc.
+mkdir -p build/static
+ln -sf "$(g++ -print-file-name=libstdc++.a)" build/static/libstdc++.a
+ln -sf "$(gcc -print-file-name=libgcc_eh.a)" build/static/libgcc_s.a
+export RUSTFLAGS="-L native=$PWD/build/static"
+make JOBS="$jobs" "$link" VERSION="$version" BUNDLE_SOLVERS="$bundle" dist

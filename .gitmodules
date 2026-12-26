@@ -12,3 +12,7 @@
 	url = https://github.com/Chip-shop/malt.git
 	branch = master
 	ignore = untracked
+[submodule "src/components/vmc-check"]
+	path = src/components/vmc-check
+	url = https://github.com/Chip-shop/vmc-check.git
+	ignore = untracked
