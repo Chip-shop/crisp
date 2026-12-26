@@ -284,9 +284,6 @@ struct lowering_contextt
   using bit_boundst = std::optional<std::pair<uint64_t, uint64_t>>;
   using reset_elementst = std::map<bit_boundst, reset_targett>;
   std::map<const Symbol *, reset_elementst> reset_targets{};
-  // A process on a gated clock with several resets: the net that is high in
-  // a cycle in which a reset becomes active
-  std::map<const ProceduralBlockSymbol *, irep_idt> reset_edges{};
 
   [[noreturn]] void gap(
     SourceLocation at,

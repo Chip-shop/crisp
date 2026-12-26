@@ -57,6 +57,10 @@ observable value is `rst ? R : q_reg` and the next state is `rst ? R : d` (with 
 reversed for active-low reset). EBMC does not prove this timing assumption. It also covers a
 reset that logic derives from top-level inputs, such as `rst_ni & ~testmode_i`.
 
+For multiple asynchronous resets, the cycle model follows level-sensitive hardware
+synthesis semantics (`DFFSR`) on both gated and ungated clocks. The first active reset
+in the `if`/`else if` chain determines the register value.
+
 The logic may also read one register bit, as behind a reset synchronizer: the bit changes once
 after a clock edge. As with several inputs, the front end assumes that it changes together with
 the inputs. Two bits, or a bit that shares its reset with the logic, can cause a glitch between
@@ -80,9 +84,8 @@ while it is low. The latch is then transparent in every frame, and the value of 
 in the model is its enable. An `always_ff` on it runs if the enable or an asynchronous reset is
 active, and an assertion on it holds in the cycles that the gate passes.
 
-With several resets, the `else if` arms count only from the edge of a reset, not while it is
-high: if the first reset is released while the gate is closed, no event runs the process, and
-the register keeps its value although a second reset is still active.
+A lower-priority reset that remains active takes effect as soon as all higher-priority
+resets are released, even while the gate is closed.
 
 - A temporal property, a cover and a procedural concurrent assertion on a gated clock are
   `UNSUPPORTED`: they count edges of that clock.
