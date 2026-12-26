@@ -345,7 +345,7 @@ std::optional<exprt> sva_lowerert::default_disable(const Expression &pending)
       !node->as<syntax::DefaultDisableDeclarationSyntax>().attributes.empty())
       ctx.gap(
         pending.sourceRange.start(), "unsupported default disable declaration");
-    return disable_condition(pending);
+    return disable_condition(pending, false, true);
   }
   catch(const lowering_gapt &error)
   {
@@ -356,11 +356,95 @@ std::optional<exprt> sva_lowerert::default_disable(const Expression &pending)
   }
 }
 
-exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
-  const
+exprt sva_lowerert::disable_condition(
+  const Expression &e,
+  bool bound_input,
+  bool settle) const
 {
-  // The RTL builder evaluates disable and the property in the same state.
-  // A register written in the NBA region can change before disable is tested.
+  // Only an actual disable node goes through EBMC's settle_disable_iff.
+  // Prove the local combinational cone acyclic before handing it to that
+  // pass. Stop at storage: the next-state RHS reads the pre-edge image.
+  std::map<const Symbol *, bool> verified;
+  const auto driven = [&](auto &&self, const ValueSymbol &signal) -> bool
+  {
+    if(
+      signal.kind == SymbolKind::Parameter ||
+      ctx.design.steady_inputs.contains(&signal))
+      return true;
+    if(
+      !settle || !history_drivers || ctx.semantics.four_state ||
+      ctx.design.clocks || signal.getParentScope() != current.names.scope ||
+      !signal.getType().isIntegral())
+      return false;
+    auto [it, fresh] = verified.emplace(&signal, false);
+    if(!fresh)
+      return it->second;
+    const auto *rhs = clock_passt::wire_initializer(signal, *history_drivers);
+    if(!rhs)
+    {
+      const Symbol *writer = nullptr;
+      for(const auto *driver : history_drivers->getDrivers(signal))
+      {
+        if(driver->flags.has(analysis::DriverFlags::Initializer))
+          continue;
+        if(writer && writer != driver->containingSymbol)
+          return false;
+        writer = driver->containingSymbol;
+      }
+      const AssignmentExpression *assign = nullptr;
+      if(!writer)
+        return false;
+      if(const auto *p = writer->as_if<ProceduralBlockSymbol>())
+      {
+        if(p->procedureKind == ProceduralBlockKind::AlwaysComb)
+        {
+          const auto *s = p->getBody().as_if<ExpressionStatement>();
+          assign = s ? s->expr.as_if<AssignmentExpression>() : nullptr;
+        }
+        else
+        {
+          const auto *t = p->getBody().as_if<TimedStatement>();
+          if(!t || (p->procedureKind != ProceduralBlockKind::Always &&
+                    p->procedureKind != ProceduralBlockKind::AlwaysFF))
+            return false;
+          const auto reset = async_reset(*t);
+          if(!process_edge(t->timing) &&
+             (!reset || std::any_of(
+                reset->resets.begin(), reset->resets.end(), [&](auto *r)
+                { return !ctx.design.steady_inputs.contains(r); })))
+            return false;
+          bool writes = false, valid = true;
+          t->stmt.visit(makeVisitor(
+            [&](auto &, const AssignmentExpression &a)
+            {
+              if(a.left().getSymbolReference() == &signal)
+              {
+                writes = true;
+                valid &= a.isNonBlocking() && !a.timingControl &&
+                         a.left().kind == ExpressionKind::NamedValue;
+              }
+            }));
+          it->second = writes && valid;
+          return it->second;
+        }
+      }
+      else if(const auto *c = writer->as_if<ContinuousAssignSymbol>())
+        assign = c->getAssignment().as_if<AssignmentExpression>();
+      if(
+        !assign || assign->op || assign->timingControl ||
+        assign->left().kind != ExpressionKind::NamedValue ||
+        assign->left().getSymbolReference() != &signal)
+        return false;
+      rhs = &assign->right();
+    }
+    bool valid = !has_effect(*rhs, false);
+    rhs->visit(makeVisitor(
+      [&](auto &, const ValueExpressionBase &ref)
+      { valid = valid && self(self, ref.symbol); },
+      [&](auto &, const CallExpression &) { valid = false; }));
+    it->second = valid;
+    return valid;
+  };
   const auto steady = [&](const Symbol &symbol)
   {
     const auto it = ctx.identifiers.find(&symbol);
@@ -382,7 +466,10 @@ exprt sva_lowerert::disable_condition(const Expression &e, bool bound_input)
         it == ctx.identifiers.end() ||
         !ctx.symbols.lookup_ref(it->second).is_input ||
         ctx.symbols.lookup_ref(it->second).is_output)
-        ctx.gap(ref.sourceRange.start(), "state-dependent disable iff");
+      {
+        if(!driven(driven, ref.symbol))
+          ctx.timing_gap(ref.sourceRange.start(), "state-dependent disable iff");
+      }
     },
     [&](auto &, const HierarchicalValueExpression &ref)
     {
@@ -2056,7 +2143,8 @@ exprt sva_lowerert::lowered_property(const propertyt &p) const
   if(!p.disabled())
     return result;
   const auto &condition = p.disable ? p.disable->condition : *p.fallback;
-  auto reset = disable_condition(condition, p.bound_input);
+  auto reset = disable_condition(
+    condition, p.bound_input, p.module_level && p.clock && !p.gate);
   if(!p.cover())
     return disabled_property(std::move(reset), std::move(result), p.at);
   // A cover requires a complete, enabled match. Sequence disable is

@@ -42,7 +42,10 @@ struct sva_lowerert
 
 private:
   const Symbol *clocking_block(const ClockingBlockSymbol &);
-  exprt disable_condition(const Expression &, bool bound_input = false) const;
+  exprt disable_condition(
+    const Expression &,
+    bool bound_input = false,
+    bool settle = false) const;
   void assertion_declarations(
     const Symbol &,
     const syntax::SyntaxList<syntax::LocalVariableDeclarationSyntax> &,

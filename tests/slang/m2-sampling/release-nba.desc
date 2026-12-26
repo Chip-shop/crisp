@@ -1,8 +1,9 @@
 CORE
 release-nba.sv
---frontend slang-strict --show-symbol-table
-slang frontend: state-dependent disable iff not supported
-^EXIT=2$
+--frontend slang-strict --bound 0
+^\[main\.high\] .*: PROVED up to bound 0$
+^\[main\.low\] .*: REFUTED$
+^EXIT=10$
 ^SIGNAL=0$
 --
 using --frontend ebmc

@@ -1,0 +1,6 @@
+CORE
+register-disable.sv
+--frontend slang-strict --bound 4 -D NEGATIVE
+^\[main\.nonseparable\] .*: UNSUPPORTED: disable iff combines registers and inputs$
+^EXIT=10$
+^SIGNAL=0$

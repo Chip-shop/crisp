@@ -131,7 +131,7 @@ TEST_CASE(
   std::ofstream(path) << R"(
 module main(input wire clk, d);
   bit rst = 1;
-  always_ff @(posedge clk) rst <= 0;
+  always @(posedge clk) rst = 0;
 )" << (late ? "" : declaration)
                       << R"(
   guard: assume property (@(posedge clk) d);
@@ -144,7 +144,7 @@ module main(input wire clk, d);
 )" << (late ? declaration : "")
                       << "endmodule\n";
 
-  // The native retry would test rst before the nonblocking update.
+  // A blocking writer is outside the verified NBA fragment.
   // Inspect both decisions without synthesizing this design.
   for(const auto *mode : {"slang-strict", "slang"})
   {
@@ -1821,7 +1821,7 @@ TEST_CASE(
       "register-disable",
       "@(posedge clk or posedge rst) if(rst)",
       "disable iff (b) b |-> a",
-      "state-dependent disable iff"},
+      ""},
     shapet{
       "call-disable",
       "@(posedge clk or posedge rst) if(rst)",

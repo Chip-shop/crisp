@@ -12,8 +12,7 @@ module leaf #(parameter bit OFF = 0) (
   tied: assert property (@(posedge clk) disable iff (!rst_n || test || OFF) clear |=> q == 0);
   tied_wrong: assert property (@(posedge clk) disable iff (!rst_n || test) clear |=> q == 1);
   // disable iff reads busy after the clock edge and the body before it, so
-  // every second attempt fails (1800-2017 16.12). One frame per cycle has no
-  // place for the later value; event slots do.
+  // every second attempt fails (1800-2017 16.12).
   state: assert property (@(posedge clk) disable iff (busy) !busy);
 endmodule
 module main(input logic clk, rst_n, clear, input logic [3:0] d, output logic [3:0] o);

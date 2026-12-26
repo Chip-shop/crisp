@@ -130,7 +130,8 @@ test-witness: build/crisp
 # The Slang front end's own suite, run through EBMC's command line, and its unit tests.
 test-slang: build/ebmc-slang
 	cd tests/slang && "$(abspath $(CBMC))/regression/test.pl" -e -p -c "$(abspath $<)" && \
-		python3 frontend/worker.py "$(abspath $<)" && python3 m2-timing/slot-trace.py "$(abspath $<)"
+		python3 frontend/worker.py "$(abspath $<)" && python3 m2-timing/slot-trace.py "$(abspath $<)" && \
+		python3 clock-equivalence.py "$(abspath $<)"
 
 test-slang-unit: build/ebmc-slang
 	+$(EBMC_MAKE) "$(abspath build/tests/test-slang-unit)"

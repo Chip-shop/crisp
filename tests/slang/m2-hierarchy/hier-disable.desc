@@ -5,7 +5,7 @@ hier-disable.sv
 ^\[main\.l\.wrong\] .*: REFUTED$
 ^\[main\.l\.tied\] .*: PROVED up to bound 5$
 ^\[main\.l\.tied_wrong\] .*: REFUTED$
-^\[main\.l\.state\] .*: UNSUPPORTED: state-dependent disable iff$
+^\[main\.l\.state\] .*: REFUTED$
 ^\[main\.up\] .*: PROVED up to bound 5$
 ^\[main\.up_wrong\] .*: REFUTED$
 ^\[main\.up_state\] .*: UNSUPPORTED: hierarchical disable iff$

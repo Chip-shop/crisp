@@ -1,5 +1,4 @@
-// The widened select alone would send this design with an unsupported property
-// to native EBMC, which cannot elaborate it. The other verdicts stay.
+// A widened select alongside a state-dependent disable in a child module.
 module child(input clk, rst, input [3:0] a, input [1:0] i);
   wire w = a[i];
   logic en;

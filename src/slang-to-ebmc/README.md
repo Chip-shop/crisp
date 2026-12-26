@@ -149,9 +149,19 @@ A change to the lowering must keep these:
   the design uses event slots, or is rejected. `design_indext::canonical()` returns null for a
   gated clock, so that a caller which does not know about gates fails.
 - **`disable iff` reads the values after the clock edge** (1800-2017 16.12), but the body those
-  before it. One frame per cycle holds both only for `steady_inputs`: parameters, constants and
-  inputs of the top. A condition on a register, or on a net it drives, is a gap there; event
-  slots (`--slang-clock-mode multi`) check it.
+  before it. In the binary cycle model, EBMC's `settle_disable_iff` (1f25b0c4) builds
+  post-edge wires from the register update equations, including on the first edge.
+  Inputs hold through the edge. The body still sees the pre-edge register and the
+  usual asynchronous reset mask. No next-frame input enters the property.
+  Module assertions with a verified clock can read local nonblocking registers
+  (including resets from steady inputs) through acyclic, singly driven whole nets
+  and simple `always_comb` assignments. Hierarchical state, blocking writers,
+  cutpoints and ambiguous drivers remain outside this check. For a multicycle
+  attempt EBMC requires a disjunction of input-only and state-only terms, since
+  changed inputs can abort an old attempt before the next update. Mixed sampled
+  and register controls can also be unsupported. Use `--buechi` for temporal
+  checks with induction or IC3. Event slots additionally model changes between
+  edges, including reset pulses outside the cycle timing assumptions.
 - **Declare, then lower.** `build_index()` declares all symbols and completes `design_indext`.
   The lowering reads the index through a const reference.
 - **Slang decides types and widths.** Conversions come from the elaborated tree.
