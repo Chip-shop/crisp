@@ -1,0 +1,17 @@
+CORE
+undecided-comparison.sv
+--frontend slang-strict --bound 2
+^\[main\.stored\] .*: INCONCLUSIVE$
+^\[main\.read_x\] .*: INCONCLUSIVE$
+^\[main\.division\] .*: REFUTED$
+^\[main\.no_literal\] .*: INCONCLUSIVE$
+^\[main\.member\] .*: INCONCLUSIVE$
+^\[main\.part\] .*: INCONCLUSIVE$
+^\[main\.rtl\] .*: REFUTED$
+^\[main\.local_x\] .*: PROVED up to bound 2$
+^\[main\.two_state\] .*: PROVED up to bound 2$
+^\[main\.converted\] .*: PROVED up to bound 2$
+^\[main\.known_bit\] .*: PROVED up to bound 2$
+^\[main\.same\] .*: PROVED up to bound 2$
+^EXIT=10$
+^SIGNAL=0$

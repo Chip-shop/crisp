@@ -1,4 +1,4 @@
-module main(input bit clk, input logic [7:0] data);
+module main(input bit clk, input bit [7:0] data);
   typedef logic [3:0][1:0] lanes_t;
   function automatic lanes_t rotate(lanes_t v, integer shift);
     lanes_t tmp;

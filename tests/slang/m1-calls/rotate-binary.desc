@@ -5,8 +5,8 @@ rotate.sv
 ^\[main\.order\] .*: PROVED up to bound 2$
 ^\[main\.again\] .*: PROVED up to bound 2$
 ^\[main\.wrong\] .*: REFUTED$
-^\[main\.unknown\] .*: REFUTED$
-^\[main\.known\] .*: REFUTED$
+^\[main\.unknown\] .*: INCONCLUSIVE$
+^\[main\.known\] .*: INCONCLUSIVE$
 ^EXIT=10$
 ^SIGNAL=0$
 --
