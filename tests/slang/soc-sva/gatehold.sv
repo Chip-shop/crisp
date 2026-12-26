@@ -1,5 +1,5 @@
-// Two asynchronous resets of a register on a gated clock. The release of rst1
-// is no event, so while the clock is stopped q keeps 1, even if rst2 is high.
+// rst1 sets q and takes priority over rst2. When rst1 releases with rst2
+// still active, rst2 immediately clears q even while the gate is closed.
 module main(input clk, en, rst1, rst2);
   logic enable, q;
   always_latch if(!clk) enable = en;

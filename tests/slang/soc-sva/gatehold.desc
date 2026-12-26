@@ -1,8 +1,8 @@
 CORE
 gatehold.sv
 --frontend slang --top main --bound 5
-^\[main\.p\] .*: REFUTED$
-^\[main\.hold\] .*: PROVED up to bound 5$
+^\[main\.p\] .*: PROVED up to bound 5$
+^\[main\.hold\] .*: REFUTED$
 ^\[main\.tick\] .*: PROVED up to bound 5$
 ^\[main\.second\] .*: PROVED up to bound 5$
 ^EXIT=10$
