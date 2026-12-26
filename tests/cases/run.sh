@@ -1069,7 +1069,7 @@ has 'passed in array_function_top.u_child (veval), bmc depth 2'
 run 3 veval array_function_unprintable
 has 'passed in array_function_top.u_child (veval), bmc depth 2'
 has 'array_function_top.p_update  unknown'
-has 'veval: no landing'
+has 'veval: veval cannot encode it:'
 # veval's local environment (spec 25, 2.4): an observed internal register,
 # a reset asserted at the initial instant, and a clamp on an input.
 run 0 veval observe

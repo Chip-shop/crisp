@@ -43,6 +43,42 @@ static std::optional<mp_integer> staticArrayElement(const exprt& expression) {
 }
 
 exprt prepareTypedPrint(exprt expression) {
+    // An explicit CBMC array literal prints as a SystemVerilog concatenation
+    // `{e0, e1, ...}`, which cannot be indexed by element (a bit select on it
+    // reads one bit of the flattened vector). Lower `array_exprt[i]` directly
+    // to its zero-based element selection before declared-index rewriting.
+    if (expression.id() == ID_index && expression.operands().size() == 2 &&
+        expression.operands()[0].id() == ID_array &&
+        !expression.operands()[0].operands().empty()) {
+        const auto& elems = expression.operands()[0].operands();
+        const auto& idx = expression.operands()[1];
+        if (std::all_of(elems.begin() + 1, elems.end(),
+                        [&](const exprt& e) { return e == elems.front(); }))
+            return prepareTypedPrint(elems.front());
+        symbol_tablet empty;
+        namespacet ns(empty);
+        if (const auto k = numeric_cast<mp_integer>(simplify_expr(idx, ns));
+            k && *k >= 0 && *k < elems.size())
+            return prepareTypedPrint(elems[numeric_cast_v<std::size_t>(*k)]);
+        const auto& idxType = idx.type();
+        if (idxType.id() == ID_bool && elems.size() >= 2)
+            return prepareTypedPrint(if_exprt{idx, elems[1], elems[0]});
+        if (idxType.id() == ID_integer || can_cast_type<bitvector_typet>(idxType)) {
+            std::optional<mp_integer> maxIdx;
+            if (can_cast_type<bitvector_typet>(idxType)) {
+                const auto w = to_bitvector_type(idxType).get_width();
+                maxIdx = (idxType.id() == ID_signedbv)
+                    ? (w > 1 ? power(2, w - 1) - 1 : mp_integer{0})
+                    : (power(2, w) - 1);
+            }
+            exprt mux = elems.back();
+            for (std::size_t i = elems.size() - 1; i-- > 0;) {
+                if (maxIdx && mp_integer{i} > *maxIdx) continue;
+                mux = if_exprt{equal_exprt{idx, from_integer(i, idxType)}, elems[i], std::move(mux)};
+            }
+            return prepareTypedPrint(std::move(mux));
+        }
+    }
     // Decode before cast rendering introduces printer-only explicit casts.
     const auto element = staticArrayElement(expression);
     // A select into an unpacked array declared descending or with an offset,
