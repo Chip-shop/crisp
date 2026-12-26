@@ -73,18 +73,21 @@ template <typename Work> void parallel(std::size_t count, std::size_t threads, c
     std::atomic<std::size_t> next{0};
     std::exception_ptr failed;
     std::mutex mutex;
+    const auto worker = [&] {
+        for (std::size_t n; (n = next++) < count;)
+            try {
+                work(n);
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!failed) failed = std::current_exception();
+                next = count;
+            }
+    };
     std::vector<std::thread> pool;
-    for (std::size_t i = 0; i < std::min(count, std::max<std::size_t>(1, threads)); ++i)
-        pool.emplace_back([&] {
-            for (std::size_t n; (n = next++) < count;)
-                try {
-                    work(n);
-                } catch (...) {
-                    std::lock_guard<std::mutex> lock(mutex);
-                    if (!failed) failed = std::current_exception();
-                    next = count;
-                }
-        });
+    try {
+        while (pool.size() + 1 < std::min(count, threads)) pool.emplace_back(worker);
+    } catch (const std::exception&) {} // the system has no more threads: this one and those that started do the work
+    worker();
     for (auto& thread : pool) thread.join();
     if (failed) std::rethrow_exception(failed);
 }
