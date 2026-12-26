@@ -82,6 +82,14 @@ typet type_lowerert::type(
     ctx.gap(at, "tagged or unpacked union with --four-state");
   if(c.isString() && decl && decl->kind == SymbolKind::Parameter)
     return typet{ID_verilog_string};
+  if(const auto *fp = c.as_if<FloatingType>();
+     fp && decl && decl->kind == SymbolKind::Parameter)
+  {
+    if(fp->floatKind == FloatingType::Real)
+      return verilog_real_typet{}.lower();
+    if(fp->floatKind == FloatingType::RealTime)
+      return verilog_realtime_typet{}.lower();
+  }
   if(const auto *enumeration = c.as_if<EnumType>())
   {
     const auto found = ctx.identifiers.find(enumeration);

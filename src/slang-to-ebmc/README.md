@@ -34,6 +34,10 @@ either name or both. This option and `--ignore-diagnostic-tasks` discard informa
 unselected warning messages while preserving supported argument writes. An unselected
 procedural error is rejected.
 
+Slang evaluates `real` and `realtime` parameters at elaboration. Their values can
+determine integral constants, widths and generate branches. Runtime real operands and
+storage remain unsupported.
+
 ## Simulation constructs
 
 A cycle model has no simulation time, end or output. The front end treats the constructs that

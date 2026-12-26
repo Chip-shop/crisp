@@ -316,6 +316,14 @@ void loweringt::set_parameter_value(const ParameterSymbol &p, symbolt &result)
   const auto at = p.location;
   const auto &value = p.getValue();
   result.is_macro = true;
+  if(value.isReal())
+  {
+    ieee_float_valuet number;
+    number.from_double(value.real());
+    result.value = number.to_expr();
+    result.value.type() = result.type;
+    return;
+  }
   const auto *init = p.getInitializer();
   if(exprs.x_parameter(p))
   {
