@@ -1,6 +1,7 @@
 // The IC3 component on random circuits that are small enough to visit all of their states, and its backends on programs that
 // misbehave. make test-ic3 builds this with the address and undefined behavior sanitizers.
 
+#include "check/lrat.hpp"
 #include "ic3/backend.hpp"
 #include "ic3/circuit.hpp"
 #include "ic3/ic3.hpp"
@@ -317,6 +318,22 @@ void stopping() {
     const auto answer = check(*model, never);
     require(std::holds_alternative<Unsafe>(answer) && std::get<Unsafe>(answer).inputs.size() == 41, "a run of 41 cycles");
 }
+
+// The structural prover reads only formulas that are complete and use the variables that they declare.
+void formulas(const fs::path& dir) {
+    const auto cnf = dir / "formula.cnf";
+    const auto prove = [&](const std::string& text) {
+        std::ofstream(cnf) << text;
+        return crisp::check::prove_by_structure(cnf, dir / "formula.lrat");
+    };
+    require(prove("p cnf 1 2\n1 0\n-1 0\n"), "a contradiction has a proof");
+    require(!prove("p cnf 2 1\n1 2 0"), "a formula that holds has no proof");
+    for (const std::string text :
+         {"", "p cnf 1", "p dnf 1 1\n1 0\n", "p cnf 1 1\n2 0\n", "p cnf 1 2\n1 0\n-2 0\n", "p cnf 1 1\n1", "p cnf 1 2\n1 0\n",
+          "p cnf 1 1\n18446744073709551617 0\n", "p cnf 1 1\n1- 0\n", "p cnf 1 1\n--1 0\n", "p cnf 1 1\n- 1 0\n",
+          "p cnf 1 1\nx1 0\n", "p cnf 1 1000000000000\n1 0\n", "p cnf 1 -1\n1 0\n", "p cnf 2147483647 1\n2147483647 0\n"})
+        fails([&] { prove(text); }, "the formula " + text);
+}
 } // namespace
 
 int main() {
@@ -325,6 +342,7 @@ int main() {
     int status = 0;
     try {
         files(name);
+        formulas(name);
         for (const auto kind : {Off::unused, Off::constant, Off::input}) {
             const auto answer = check(*comparator(kind), never);
             judge(*comparator(kind), answer, "comparator");
