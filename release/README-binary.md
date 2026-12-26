@@ -16,11 +16,9 @@ The proof exits with status 0 and reports `token_formal.p_no_conflict` as `prove
 was built without them (`BUNDLE_SOLVERS=off`), install Yices 2 and Spot and put `yices-smt2` and `ltl2tgba`
 on `PATH`.
 
-Use `malt --help` for assertion mining and `vmc-check compose MANIFEST` for independent replay.
-RTL sampling needs Verilator. Certified proof generation also needs an LRAT-capable `cadical` on `PATH`.
-
-For `smart on`, use a build with `BUNDLE_SMART=on` or set `CRISP_SMART` to a separate legacy
-`smart` executable. Its arguments differ from `malt`. SMART also needs Verilator 5.037 or 5.047,
-a C++ compiler, make and Python 3. `smart --check-env` reports what is missing.
+Set `smart on` or `malt on` under `[options]` to run the bundled `malt mine` before checking
+the original design. RTL sampling needs Verilator, a C++ compiler and Make on `PATH`.
+Run `malt mine --help` for standalone use. For certified proof generation, also put an
+LRAT-capable `cadical` on `PATH`. Use `vmc-check compose MANIFEST` for independent replay.
 
 Licenses: `LICENSE` (Crisp), `THIRD_PARTY_NOTICES.md` and `licenses/`.

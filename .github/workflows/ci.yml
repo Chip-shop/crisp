@@ -36,7 +36,6 @@ jobs:
             make JOBS=4 test'
 
   test-smart:
-    # Verilator 5.037 (oss-cad-suite 2025-06-04) until MALT normalizes the first clock edge.
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -47,14 +46,13 @@ jobs:
         with:
           path: |
             .ccache
-            build/solvers
             src/components/hw-cbmc/lib/cbmc/minisat-2.2.1
-            src/components/smartVerilog/.deps
-            build/cvc5
-          key: smart-${{ hashFiles('release/Containerfile', 'release/solvers.sh', 'release/cvc5.sh') }}-${{ github.sha }}
-          restore-keys: smart-${{ hashFiles('release/Containerfile', 'release/solvers.sh', 'release/cvc5.sh') }}-
+            build/oss-cad-suite
+            build/malt
+          key: smart-${{ hashFiles('release/Containerfile', 'Makefile', 'src/components/smartVerilog/rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: smart-${{ hashFiles('release/Containerfile', 'Makefile', 'src/components/smartVerilog/rust/Cargo.lock') }}-
       - name: Build the container
-        run: docker build -t crisp-build -f release/Containerfile release
+        run: docker build --build-arg DIST_TOOLS=on -t crisp-build -f release/Containerfile release
       - name: make test-smart
         run: |
           docker run --rm -v "$PWD:/src" -w /src -e CCACHE_DIR=/src/.ccache -e OSS_CAD_SUITE_DATE=2025-06-04 crisp-build bash -c '
@@ -62,9 +60,10 @@ jobs:
             git config --global --add safe.directory "*"
             dnf -y -q install epel-release && dnf -y -q install ccache
             export PATH="/usr/lib64/ccache:$PATH" JOBS=4   # ccache masquerades as gcc/g++ ahead of GCC 14
-            release/solvers.sh
-            export PATH="$PWD/build/solvers/bin:$PWD/src/components/smartVerilog/.deps/oss-cad-suite/bin:$PATH"
-            release/cvc5.sh   # cvc5 1.4.2 from source: the prebuilt package needs glibc >= 2.32
-            make JOBS=4 CVC5_ROOT=build/cvc5 deps
+            if [ ! -x build/oss-cad-suite/bin/verilator ]; then
+              mkdir -p build
+              curl -fsSL "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/$OSS_CAD_SUITE_DATE/oss-cad-suite-linux-x64-${OSS_CAD_SUITE_DATE//-/}.tgz" | tar -xz -C build
+            fi
+            export PATH="$PWD/build/oss-cad-suite/bin:$PATH"
             verilator --version
-            make JOBS=4 CVC5_ROOT=build/cvc5 test-smart'
+            make JOBS=4 test-smart'

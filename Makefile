@@ -1,9 +1,6 @@
 JOBS ?= 4
 CMAKE ?= cmake
 SMART := src/components/smartVerilog
-SMART_DEPS_ROOT ?= $(SMART)/.deps
-SMART_DEPS_INSTALL := src/components/install-smart-deps.sh
-CVC5_ROOT ?= src/components/cvc5/packages/1.4.2
 VEVAL := src/components/veval
 HWCBMC := src/components/hw-cbmc
 CBMC := $(HWCBMC)/lib/cbmc
@@ -24,7 +21,7 @@ IC3_MINISAT := $(HWCBMC)/src/old-ic3/minisat
 IC3_INCLUDES := -isystem $(HWCBMC)/3p -isystem $(IC3_MINISAT) -isystem $(CBMC)/src
 APP_OBJECTS := build/main.o build/check/run.o build/check/process.o $(FRONT_OBJECTS) $(IC3)
 
-.PHONY: crisp clean ebmc slang-ebmc test test-front test-ic3 test-witness test-slang test-slang-unit test-veval test-smart deps smart smart-deps slang dist FORCE
+.PHONY: crisp clean ebmc slang-ebmc test test-front test-ic3 test-witness test-slang test-slang-unit test-veval test-smart test-malt smart slang dist FORCE
 # The default target: Crisp, EBMC with the Slang front end, and the slang program that rtl-mode strict runs.
 crisp: build/crisp build/ebmc-slang slang
 
@@ -179,7 +176,7 @@ $(CADICAL_SRC)/build/libcadical.a: $(CADICAL_SRC)/build/makefile
 	$(MAKE) -C $(@D) -j$(JOBS) libcadical.a
 
 ifeq ($(MALT_RUST_DIR),$(SMART)/rust)
-malt: $(SMART)/CMakeLists.txt
+malt: $(SMART)/rust/Cargo.toml
 endif
 ifeq ($(SLANG_BUILD_DIR),$(SLANG)/build)
 malt: slang
@@ -203,7 +200,6 @@ vmc-check:
 endif
 
 # The release archive (spec 49). release/build.sh builds the solvers in the release container.
-BUNDLE_SMART ?= off
 BUNDLE_SOLVERS ?= on
 SOLVERS := $(if $(filter on,$(BUNDLE_SOLVERS)),build/solvers/bin/yices-smt2 build/solvers/bin/ltl2tgba)
 DIST := build/dist/crisp-$(VERSION)-linux-x86_64
@@ -214,14 +210,11 @@ ifeq ($(shell echo '$(VERSION)' | grep -Eq '$(CALVER)' && echo ok),)
 $(error make dist: VERSION '$(VERSION)' is not CalVer YY.M.D[.N])
 endif
 endif
-dist: crisp malt vmc-check $(if $(filter on,$(BUNDLE_SMART)),smart)
+dist: crisp malt vmc-check
 	@for f in $(SOLVERS); do test -x $$f || { echo "make dist: $$f is missing; see release/build.sh" >&2; exit 2; }; done
 	rm -rf $(DIST)
 	mkdir -p $(DIST)/bin $(DIST)/share/crisp/examples
 	install -m755 build/crisp $(SLANG)/build/bin/slang dist/bin/malt dist/bin/vmc-check $(SOLVERS) $(DIST)/bin/
-ifeq ($(BUNDLE_SMART),on)
-	install -m755 $(SMART)/build/smart $(DIST)/bin/
-endif
 	install -m755 build/ebmc-slang $(DIST)/bin/ebmc
 	ln -s ebmc $(DIST)/bin/ebmc-slang
 	cp -r examples/token $(DIST)/share/crisp/examples/
@@ -232,28 +225,11 @@ endif
 
 -include $(APP_OBJECTS:.o=.d) build/tests/front.d build/ic3/main.d
 
-$(SMART)/CMakeLists.txt:
+$(SMART)/rust/Cargo.toml:
 	git submodule update --init -- $(SMART)
 
-deps: ebmc smart-deps
-	SMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" CVC5_ROOT="$(abspath $(CVC5_ROOT))" "$(SMART_DEPS_INSTALL)" --deps-only
+smart: malt
 
-smart-deps: $(SMART)/CMakeLists.txt
-	@if test -L "$(SMART_DEPS_ROOT)"; then unlink "$(SMART_DEPS_ROOT)"; fi
-	SMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" CVC5_ROOT="$(abspath $(CVC5_ROOT))" "$(SMART_DEPS_INSTALL)" --build-deps
-
-.PHONY: $(SMART)/build
-$(SMART)/build: | $(SMART)/CMakeLists.txt
-$(SMART)/build:
-	@if test -L "$@"; then unlink "$@"; fi; mkdir -p "$@"
-
-smart: ebmc slang smart-deps | $(SMART)/build
-	$(CMAKE) -S "$(SMART)" -B "$(SMART)/build" -DCMAKE_BUILD_TYPE=Release \
-		-DSMART_EXTERNAL_HWCBMC=ON -DSMART_HWCBMC_DIR="$(abspath $(HWCBMC))" \
-		-DSLANG_ROOT="$(abspath $(SLANG))" -DSLANG_BUILD_DIR="$(abspath $(SLANG)/build)" \
-		-DSMART_DEPS_ROOT="$(abspath $(SMART_DEPS_ROOT))" -DCVC5_ROOT="$(abspath $(CVC5_ROOT))"
-	$(CMAKE) --build "$(SMART)/build" --target smart --parallel "$(JOBS)"
-
-test-smart: smart crisp
-	$(CMAKE) --build "$(SMART)/build" --target test_smart_ebmc --parallel "$(JOBS)"
+test-malt: test-smart
+test-smart: malt crisp
 	bash tests/smart/run.sh

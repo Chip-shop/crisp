@@ -38,7 +38,7 @@ vmc-check.
 
 ```sh
 make malt vmc-check
-dist/bin/malt --help
+dist/bin/malt mine --help
 make dist VERSION=26.12.25 BUNDLE_SOLVERS=off
 ```
 
@@ -46,15 +46,14 @@ The archive is under `build/dist/`. For the release container, build `release/Co
 with `--build-arg DIST_TOOLS=on` and run `release/build.sh VERSION` to include Yices and Spot.
 
 - `make malt` builds `src/components/smartVerilog/rust` with its lockfile, Slang's static
-  libraries and CaDiCaL rel-2.1.3-elevate. It has no cvc5 dependency. Override `MALT_RUST_DIR`
+  libraries and CaDiCaL rel-2.1.3-elevate. Override `MALT_RUST_DIR`
   for a separate workspace. To reuse existing libraries, set `SLANG_ROOT`, `SLANG_BUILD_DIR`
   (including `lib/{libsvlang,libfmt}.a` or `lib64/{libsvlang,libfmt}.a` and generated
   headers) and `CADICAL_LIB_DIR` (CaDiCaL `rel-2.1.3-elevate` or compatible).
 - `make vmc-check` builds the standalone checker in `src/components/vmc-check` or
   `VMC_CHECK_DIR`. Set `VMC_CHECK_BIN` to an existing executable to skip Lake entirely.
-- `smart on` still calls the legacy C++ CLI. Build it with `make smart` and set
-  `CRISP_SMART`, or pass `BUNDLE_SMART=on` to include it and build its cvc5 dependencies.
-  The two CLIs take different arguments.
+- `smart on` and `malt on` run `malt mine`. Build it with `make malt` and put Verilator
+  on `PATH`. Set `CRISP_MALT` to override the executable.
 
 ## How it works
 
@@ -70,7 +69,7 @@ one or more tasks, each with a mode such as `bmc`, `kind`, `pdr` or `compose`. C
 Beyond the basic engines:
 
 - `mode compose` builds a proof from cut obligations, each proved on its own.
-- `smart on` mines extra assertions with SMART ([Chip-shop/malt](https://github.com/Chip-shop/malt)).
+- `smart on` mines extra assertions with Rust MALT ([Chip-shop/malt](https://github.com/Chip-shop/malt)).
 - `veval on` splits the check hierarchically with veval ([Chip-shop/slice](https://github.com/Chip-shop/slice)).
 
 Everything else (task-file details, `rtl-mode`, the slang frontend, optional components and their tests,

@@ -125,7 +125,7 @@ stub() {
 selected() {
     local expected=$1 status=0
     shift
-    env -u CRISP_SLANG -u CRISP_SMART "$@" "$layout/build/crisp" "$salt" "$task" \
+    env -u CRISP_SLANG -u CRISP_SMART -u CRISP_MALT "$@" "$layout/build/crisp" "$salt" "$task" \
         > "$capture/out" 2> "$capture/err" || status=$?
     if [[ $status != 2 ]] || ! grep -Fxq -- "error: selected $expected" "$capture/out" "$capture/err"; then
         cat "$capture/out" "$capture/err" >&2
@@ -134,26 +134,35 @@ selected() {
     fi
 }
 
-for tool in slang smart; do
+for tool in slang malt; do
     settings=()
     salt=$root/tests/cases/rtl-mode.salt
     task=legal
     fallback=src/components/slang/build/bin/slang
     variable=CRISP_SLANG
-    if [[ $tool == smart ]]; then
-        settings=("CRISP_SLANG=$slang")
+    if [[ $tool == malt ]]; then
+        settings=("CRISP_SLANG=$slang" "PATH=$layout/tools")
         salt=../cases/mining.salt
         task=task1
-        fallback=src/components/smartVerilog/build/smart
-        variable=CRISP_SMART
+        fallback=dist/bin/malt
+        variable=CRISP_MALT
     fi
     stub "overrides/$tool" "$tool override"
     stub "$layout/build/$tool" "$tool sibling"
     stub "$layout/$fallback" "$tool source tree"
     selected "$tool override" "${settings[@]}" "$variable=overrides/$tool"
+    if [[ $tool == malt ]]; then
+        selected "malt override" "${settings[@]}" CRISP_SMART=overrides/malt
+        selected "malt override" "${settings[@]}" CRISP_MALT=overrides/malt CRISP_SMART=missing
+    fi
     selected "$tool sibling" "${settings[@]}"
     mv -- "$layout/build/$tool" "$layout/$tool"
     selected "$tool source tree" "${settings[@]}"
+    if [[ $tool == malt ]]; then
+        stub "$layout/tools/malt" "malt PATH"
+        selected "malt PATH" "${settings[@]}"
+        rm "$layout/tools/malt"
+    fi
     mkdir -- "$layout/build/$tool"
     selected "$tool source tree" "${settings[@]}"
 done

@@ -108,6 +108,9 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
           "props/fifo_props.sv\n[design]\ntop fifo\nclock clk\nreset rst_n low\n");
     check_fifo(input, cpus, {2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 16, 17, 18});
 
+    write(input, files + "[options]\nmalt on\n");
+    require(ready(input).at(0).smart.value == ToolUse::on, "malt aliases smart");
+
     write(input, tasks + "[resource]\ntask1:\nthread 4\n--\ntimeout 30\n" + files);
     auto pair = ready(input);
     require(pair.size() == 2 && pair[0].thread.value == 4 && pair[1].thread.value == cpus &&
