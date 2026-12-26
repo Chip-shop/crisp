@@ -24,8 +24,8 @@ clock-gate.sv
 ^\[main\.wrong_nested_hold\] .*: REFUTED$
 ^\[main\.wrong_pulp\] .*: REFUTED$
 ^\[main\.wrong_never\] .*: REFUTED$
-^\[main\.c\.next\] .*: UNSUPPORTED: temporal property on a gated clock$
-^\[main\.c\.seen\] .*: UNSUPPORTED: temporal property on a gated clock$
+^\[main\.c\.next\] .*: PROVED up to bound 5$
+^\[main\.c\.seen\] .*: PROVED$
 ^EXIT=10$
 ^SIGNAL=0$
 --

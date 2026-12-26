@@ -133,6 +133,8 @@ private:
     const exprt &value,
     const SVInt &initial,
     const std::optional<exprt> &cold) const;
+  exprt
+  gated_history(const sampled_callt &, const exprt &value, bool warm) const;
   exprt native_history(
     const sampled_callt &,
     exprt value,

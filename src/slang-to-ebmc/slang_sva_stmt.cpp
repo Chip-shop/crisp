@@ -1376,7 +1376,7 @@ struct sva_lowerert::propertyt
   const Symbol *clock = nullptr;
   bool contract_root = false; // observes the root of a clock contract
   // The gated clock of the property, high in the cycles that it samples
-  const Expression *gate = nullptr;
+  std::optional<exprt> gate{};
   bool checker_clock = false; // in a checker, on the clock of all processes
   bool flat = false;          // clocked and never disabled, in a flat design
   bool shared_cover = false;  // a cover on the clock of all processes
@@ -1810,27 +1810,45 @@ void sva_lowerert::reject_invalid_default(const Expression *fallback) const
 const Symbol *sva_lowerert::property_clock(propertyt &p)
 {
   const Symbol *clock = current.process_clock;
-  if(!p.module_level && !clock && exprs.procedure.process)
-    if(const auto *timed =
-         exprs.procedure.process->getBody().as_if<TimedStatement>())
-    {
-      const auto reset = async_reset(*timed);
-      if(ctx.design.gated(reset ? *reset->edge : timed->timing))
-        ctx.timing_gap(p.at, "procedural assertion on a gated clock");
-    }
-  if(p.module_level && p.timing && ctx.design.gated(p.timing->clocking))
+  const auto *process = exprs.procedure.process;
+  const auto *timed = !p.module_level && process
+                        ? process->getBody().as_if<TimedStatement>()
+                        : nullptr;
+  const auto *event = p.timing ? &p.timing->clocking : nullptr;
+  if(timed && !event)
+    event = &timed->timing;
+  if(event && !clocking_reference(*event))
   {
-    // A check within one cycle holds in each cycle that the gate passes.
-    const auto *block = clocking_reference(p.timing->clocking);
-    const auto &event = block ? block->getEvent() : p.timing->clocking;
-    clock = process_edge(event);
-    std::vector<const Expression *> disables;
-    if(
-      !p.checked() || !same_tick(p.body, clock, disables) || !disables.empty())
-      ctx.timing_gap(p.at, "temporal property on a gated clock");
-    p.gate = &event.as<SignalEventControl>().expr;
-    return clock;
+    const auto *edge = event->as_if<SignalEventControl>();
+    if(ctx.design.gated(*event))
+      p.gate = boolean(exprs.expression(edge->expr));
+    else if(edge && ctx.design.clocks && ctx.design.clocks->has_contract())
+    {
+      auto id = ctx.design.clocks->gated_clock_enable(edge->expr);
+      if(!id.empty())
+        p.gate = symbol_exprt{id, bool_typet{}};
+    }
+    if(p.gate)
+    {
+      clock = process_edge(*event);
+      if(
+        !clock || ctx.semantics.four_state || !history_drivers ||
+        (!p.checked() && !p.cover()) || current.names.in_checker() ||
+        (!p.module_level &&
+         (timed ? process_edge(timed->timing) != clock
+                : !process ||
+                    process->procedureKind != ProceduralBlockKind::AlwaysComb)))
+        ctx.timing_gap(p.at, "unverified gated assertion site");
+      return clock;
+    }
   }
+  if(timed)
+    if(
+      const auto reset = async_reset(*timed);
+      reset && ctx.design.gated(*reset->edge))
+      ctx.timing_gap(p.at, "procedural assertion with gated reset event");
+  if(event && ctx.design.gated(*event))
+    ctx.timing_gap(p.at, "gated clocking block");
   if(p.timing)
   {
     if(!p.module_level)
@@ -1873,7 +1891,7 @@ void sva_lowerert::check_property_scope(propertyt &p) const
     p.cover() && p.module_level && p.clock &&
     (p.disabled() || !current.names.top || current.names.in_checker()) &&
     shared_clock(p.clock);
-  if(p.cover() && !p.flat && !p.shared_cover)
+  if(p.cover() && !p.gate && !p.flat && !p.shared_cover)
     ctx.gap(p.at, p.description());
 
   if(
@@ -1894,7 +1912,7 @@ void sva_lowerert::check_property_scope(propertyt &p) const
                   !p.fallback && shared_clock(p.clock);
   if(
     !flat_scope && !ctx.design.process_clocks.empty() &&
-    (p.disable || p.fallback) && !p.bound_input)
+    (p.disable || p.fallback) && !p.bound_input && !p.gate)
     ctx.timing_gap(p.at, "disable iff across instance clocks");
 }
 
@@ -2031,6 +2049,20 @@ void sva_lowerert::check_property_calls(propertyt &p)
   std::size_t instances = 0;
   bool in_trigger = false;
   auto check_calls = makeVisitor(
+    [&](auto &, const NamedValueExpression &ref)
+    {
+      if(
+        p.gate && !p.module_level &&
+        ref.symbol.getParentScope()->asSymbol().kind ==
+          SymbolKind::StatementBlock)
+        ctx.timing_gap(at, "procedural capture on a gated clock");
+    },
+    [&](auto &visitor, const ClockingAssertionExpr &event)
+    {
+      if(p.gate)
+        ctx.timing_gap(at, "nested gated property event");
+      visitor.visitDefault(event);
+    },
     [&](auto &visitor, const CaseAssertionExpr &cases)
     {
       cases.expr.visit(visitor);
@@ -2043,6 +2075,8 @@ void sva_lowerert::check_property_calls(propertyt &p)
     },
     [&](auto &visitor, const AssertionInstanceExpression &call)
     {
+      if(p.gate)
+        ctx.timing_gap(at, "named assertion on a gated clock");
       if(!p.module_level)
         ctx.gap(at, "procedural named assertion");
       if(++instances > 4096)
@@ -2052,6 +2086,12 @@ void sva_lowerert::check_property_calls(propertyt &p)
     },
     [&](auto &, const ClockingEventExpression &event)
     {
+      if(p.gate)
+      {
+        if(process_edge(event.timingControl) != p.clock)
+          ctx.timing_gap(at, "conflicting gated sampled-value clock");
+        return;
+      }
       const auto *signal = assertion_clock(event.timingControl);
       if(p.clock && !ctx.design.same_clock(p.clock, signal))
         ctx.timing_gap(
@@ -2061,7 +2101,11 @@ void sva_lowerert::check_property_calls(propertyt &p)
     [&](auto &visitor, const CallExpression &call)
     {
       if(!call.isSystemCall())
+      {
+        if(p.gate && !ctx.design.pure_call(call))
+          ctx.timing_gap(at, "impure call on a gated clock");
         return visitor.visitDefault(call);
+      }
       const auto name = call.getSubroutineName();
       const auto function = system_function(name);
       if(
@@ -2086,7 +2130,7 @@ void sva_lowerert::check_property_calls(propertyt &p)
         p.sampled = true;
         return;
       }
-      if(p.dual || (p.cover() && !ctx.semantics.four_state))
+      if(p.dual || (p.cover() && !p.gate && !ctx.semantics.four_state))
         ctx.gap(at, "sampled cover or dual");
       p.sampled = true;
       visitor.visitDefault(call);
@@ -2134,17 +2178,11 @@ exprt sva_lowerert::lowered_property(const propertyt &p) const
     p.dual
       ? boolean(exprs.expression(p.simple->expr), ctx.semantics.four_state)
       : assertion_expr(p.body, p.kind, sequence || (p.cover() && p.disabled()));
-  if(p.gate)
-    result = sva_overlapped_implication_exprt{
-      sva_boolean_exprt{
-        boolean(exprs.expression(*p.gate)), verilog_sva_sequence_typet{}},
-      std::move(result),
-      verilog_sva_property_typet{}};
   if(!p.disabled())
     return result;
   const auto &condition = p.disable ? p.disable->condition : *p.fallback;
-  auto reset = disable_condition(
-    condition, p.bound_input, p.module_level && p.clock && !p.gate);
+  auto reset =
+    disable_condition(condition, p.bound_input, p.module_level && p.clock);
   if(!p.cover())
     return disabled_property(std::move(reset), std::move(result), p.at);
   // A cover requires a complete, enabled match. Sequence disable is
@@ -2158,7 +2196,8 @@ exprt sva_lowerert::lowered_property(const propertyt &p) const
 exprt sva_lowerert::property_condition(
   const ConcurrentAssertionStatement &a,
   bool module_level,
-  bool unlabeled)
+  bool unlabeled,
+  bool guarded)
 {
   const auto at = a.sourceRange.start();
   if(ctx.semantics.multi_clock)
@@ -2169,11 +2208,6 @@ exprt sva_lowerert::property_condition(
   const auto *fallback =
     ctx.compilation.getDefaultDisable(*current.names.scope);
   const bool inherited = fallback && !disable && !declared_disable(spec);
-  if(
-    !ctx.semantics.four_state &&
-    a.assertionKind == AssertionKind::CoverProperty && unlabeled &&
-    current.names.top && !current.names.in_checker() && !disable && !inherited)
-    ctx.gap(at, "unlabeled cover property");
   if(inherited)
     reject_invalid_default(fallback);
   const auto &body = disable ? disable->expr : spec;
@@ -2189,22 +2223,33 @@ exprt sva_lowerert::property_condition(
     inherited,
     body};
   p.clock = property_clock(p);
+  if(
+    !p.gate && !ctx.semantics.four_state &&
+    a.assertionKind == AssertionKind::CoverProperty && unlabeled &&
+    current.names.top && !current.names.in_checker() && !disable && !inherited)
+    ctx.gap(at, "unlabeled cover property");
   check_property_scope(p);
-  check_property_form(p);
+  if(!p.gate)
+    check_property_form(p);
   const ScopeGuard clear_locals([&] { assertions.samples.locals.clear(); });
   check_property_calls(p);
-  if(const auto hazard = temporal_hazard(body, p.disabled(), p.cover()))
+  if(
+    const auto hazard =
+      temporal_hazard(body, p.disabled() && !p.gate, p.cover()))
     ctx.gap(at, hazard.reason);
-  check_process_clock(p);
+  if(!p.gate)
+    check_process_clock(p);
 
   const auto *clock = p.clock;
   auto &samples = assertions.samples;
   samples.active = clock;
+  samples.gate = p.gate ? &*p.gate : nullptr;
   const bool no_mixed = std::none_of(
     ctx.design.process_clocks.begin(),
     ctx.design.process_clocks.end(),
     [](const auto &entry) { return entry.second.mixed; });
-  samples.shared = clock && (flat_scope || (shared_clock(clock) && no_mixed));
+  samples.shared =
+    p.gate || (clock && (flat_scope || (shared_clock(clock) && no_mixed)));
   const bool monitor = !flat_scope && module_level &&
                        !ctx.design.process_clocks.empty() && samples.shared;
   samples.monitor = monitor && current.names.top;
@@ -2214,12 +2259,29 @@ exprt sva_lowerert::property_condition(
     [&]
     {
       samples.active = nullptr;
+      samples.gate = nullptr;
       samples.shared = false;
       samples.monitor = false;
       samples.child = false;
       samples.frames.clear();
       samples.triggered.clear();
     });
+  if(p.gate)
+  {
+    if(!p.triggers.empty() || (guarded && (!p.simple || p.simple->repetition)))
+      ctx.timing_gap(at, "trigger or guarded temporal gated assertion");
+    exprt reset = false_exprt{};
+    if(p.disabled())
+    {
+      const auto &d = disable ? disable->condition : *fallback;
+      d.visit(
+        makeVisitor([&](auto &, const CallExpression &)
+                    { ctx.timing_gap(at, "call in gated disable iff"); }));
+      reset = disable_condition(d, true);
+    }
+    auto value = assertion_expr(body, p.kind, false);
+    return gated_property(std::move(value), *p.gate, reset, p.cover(), at);
+  }
   for(const auto *call : p.triggers)
     samples.triggered.emplace(call, triggered(*call, p.kind));
   auto result = lowered_property(p);
@@ -2232,7 +2294,7 @@ exprt sva_lowerert::property_condition(
   // entire hierarchy, including processes in later sibling instances.
   if(clock && !flat_scope && !shared_clock(clock))
     ctx.timing_gap(at, "conflicting sampling event");
-  if(clock && !current.process_clock && !p.gate)
+  if(clock && !current.process_clock)
     current.clock = clock;
   if(ctx.semantics.four_state && p.sampled)
     set_written_source(result, a.propertySpec);
@@ -2257,16 +2319,12 @@ verilog_statementt sva_lowerert::assertion(
   const auto *fail = immediate ? immediate->ifFalse : concurrent->ifFalse;
   // Reject actions before any property-local recovery. They may write RTL
   // or contain another assertion, even when the outer check is unsupported.
-  auto gated = concurrent && module_level && ctx.design.clocks
-                 ? ctx.design.clocks->gated_assertion(*concurrent, *this)
-                 : std::nullopt;
   if(
     !reporting_action(pass) ||
-    (!gated &&
-     !reporting_action(
-       fail,
-       kind == AssertionKind::Assert ||
-         (kind == AssertionKind::Assume && !ctx.semantics.four_state))))
+    !reporting_action(
+      fail,
+      kind == AssertionKind::Assert ||
+        (kind == AssertionKind::Assume && !ctx.semantics.four_state)))
     ctx.gap(at, "assertion action");
   if(
     site == assertion_sitet::restricted || kind == AssertionKind::Expect ||
@@ -2322,9 +2380,11 @@ verilog_statementt sva_lowerert::assertion(
     }
     else
     {
-      condition =
-        gated ? std::move(*gated)
-              : property_condition(*concurrent, module_level, label.empty());
+      condition = property_condition(
+        *concurrent,
+        module_level,
+        label.empty(),
+        site == assertion_sitet::procedural);
     }
   }
   catch(const lowering_gapt &e)

@@ -23,3 +23,25 @@ registers.update(dict.fromkeys(
 for engine in ["--bound 4", "--k-induction --bound 5 --buechi", "--ic3 --buechi"]:
     check("m2-sampling/register-disable.sv", "single", engine, registers)
 check("m2-sampling/register-disable.sv", "multi", "--bound 9", registers)
+
+edges = dict.fromkeys("""
+    launch abort_first cold same_edge pause overlap two past_ok depth rise fall stable_ok abort_wait history
+    hit pending monitor.proc_ok monitor.proc_hit tick_sample explicit_ok window repeat_ok comb_ok
+    next_ok first_ok together both follow_ok rep_range never weak_ok
+""".split(), "PROVED")
+edges.update(dict.fromkeys("""
+    bad_launch monitor.proc_miss no_edges bug late_bug past_bug stable_bug no_hit closed monitor.proc_bad miss repeat_bad
+    all_bad inside_bad every_bad either_bad follow_bad
+""".split(), "REFUTED"))
+edges["monitor.proc_assume"] = "ASSUMED"
+source = "soc-sva/gated-edges.sv"
+for engine in ["--bound 10", "--ic3 --buechi", "--k-induction --bound 12 --buechi"]:
+    check(source, "single", engine, dict(edges, pulse="ASSUMED"))
+
+# Strong liveness needs a loop. The slot reference checks the terminal state
+# after the last gated edge, including the absence of a subsequent tick.
+edges.update(strong_ok="PROVED", strong_bad="REFUTED", eventually_ok="PROVED",
+             eventually_bad="REFUTED", until_bad="REFUTED")
+check(source, "single", "--bound 14 -D STRONG", dict(edges, pulse="ASSUMED"))
+check(source, "multi", "--bound 21 -D SLOTS",
+      {**edges, "assume.1": "ASSUMED", "assume.2": "ASSUMED"})

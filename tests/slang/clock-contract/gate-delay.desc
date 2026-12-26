@@ -1,6 +1,6 @@
 CORE
 gated.sv
---frontend slang --clock-gate-contract gated.contract -D GATE_DELAY
-clock gate contract requires a single-sample assertion
-^EXIT=2$
+--frontend slang-strict --top gated --clock-gate-contract gated.contract -D GATE_DELAY --bound 8 --property gated.p_delay
+^\[gated\.p_delay\].*: REFUTED$
+^EXIT=10$
 ^SIGNAL=0$

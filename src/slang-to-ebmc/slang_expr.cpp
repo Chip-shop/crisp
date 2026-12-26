@@ -761,7 +761,8 @@ std::optional<exprt> expr_lowerert::cold_signal(const sampled_callt &s) const
         nondet_symbol_exprt{id2string(symbol.name) + "::cold", symbol.type};
   }
   if(
-    (samples.edge ? !s.past : s.explicit_clock || s.gated()) &&
+    ((samples.edge || samples.gate) ? !s.past
+                                    : s.explicit_clock || s.gated()) &&
     four_state_type && top_input)
   {
     // A binary input differs from its pre-simulation X on the first tick.
@@ -969,6 +970,61 @@ exprt expr_lowerert::native_history(
   return if_exprt{valid, result, *cold};
 }
 
+// Use EBMC's enabled $past stages for both the operand and validity.
+// Disabling attempts never disables sampling (16.9.3).
+exprt expr_lowerert::gated_history(
+  const sampled_callt &s,
+  const exprt &value,
+  bool warm) const
+{
+  exprt take = *samples.gate;
+  if(s.gated())
+  {
+    if(has_effect(*s.args[2], false))
+      ctx.timing_gap(s.at, "effectful sample gate");
+    take = and_exprt{take, boolean(expression(*s.args[2]))};
+  }
+  const auto past = [&](const exprt &v)
+  {
+    auto call = system_function_call("$past", v.type());
+    call.arguments() = {v, from_integer(s.depth, integer_typet{}), take};
+    call.add_source_location() = location(ctx.sources, s.at);
+    return call;
+  };
+  exprt prior = past(value);
+  std::optional<exprt> cold;
+  if(!warm || s.gated())
+  {
+    const auto initial = default_sample(s);
+    if(initial.hasUnknown())
+    {
+      // Only a direct binary input has a known comparison against X.
+      if(s.past || !s.ref || !ctx.design.top_inputs.contains(&s.ref->symbol))
+        ctx.timing_gap(s.at, "unknown cold gated sample");
+      cold = cold_signal(s);
+      if(!cold)
+        ctx.timing_gap(s.at, "unknown cold gated sample");
+    }
+    else if(bool(initial != 0))
+      prior = if_exprt{
+        past(true_exprt{}), prior, types.literal(initial, value.type(), s.at)};
+  }
+  if(s.past)
+    return prior;
+  const auto lsb = [](const exprt &v) -> exprt
+  { return v.type().id() == ID_bool ? v : extractbit_exprt{v, 0}; };
+  exprt result;
+  if(s.name == "$stable")
+    result = equal_exprt{value, prior};
+  else if(s.name == "$changed")
+    result = notequal_exprt{value, prior};
+  else if(s.name == "$rose")
+    result = and_exprt{not_exprt{lsb(prior)}, lsb(value)};
+  else
+    result = and_exprt{lsb(prior), not_exprt{lsb(value)}};
+  return cold ? if_exprt{past(true_exprt{}), result, *cold} : result;
+}
+
 exprt expr_lowerert::sampled_call(const CallExpression &call) const
 {
   const auto at = call.sourceRange.start();
@@ -981,15 +1037,17 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   const auto &input = s.input;
   const bool four = ctx.semantics.four_state;
   const bool four_state_type = input.type->isFourState();
-  auto cold = cold_signal(s);
+  auto cold = samples.gate ? std::nullopt : cold_signal(s);
   // In binary mode some operands still require proven warm history.
-  if(!four && !samples.edge && s.gated() && four_state_type && !cold)
+  if(
+    !four && !samples.edge && !samples.gate && s.gated() && four_state_type &&
+    !cold)
     ctx.timing_gap(at, "unknown gated sample default");
   const bool rose = samples.monitor && name == "$rose" && s.ref &&
                     ctx.design.top_inputs.contains(&s.ref->symbol) &&
                     four_state_type && input.type->getBitWidth() == 1;
   const bool unknown =
-    !four && !samples.edge &&
+    !four && !samples.edge && !samples.gate &&
     (!samples.active || (four_state_type && !cold && !rose)) &&
     reads_cold_frame(s);
   input.visit(makeVisitor(
@@ -1014,6 +1072,8 @@ exprt expr_lowerert::sampled_call(const CallExpression &call) const
   // Keep the native zero history for zero defaults and warm-only samples.
   const auto frame = samples.frames.find(&call);
   const bool warm = frame != samples.frames.end() && frame->second >= s.depth;
+  if(samples.gate)
+    return gated_history(s, value, warm);
   if(
     four || samples.edge || (!four_state_type && !cold && (s.gated() || !warm)))
   {

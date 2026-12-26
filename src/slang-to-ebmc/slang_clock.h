@@ -92,7 +92,6 @@ class clock_passt : private clock_linkst
   std::map<std::string, std::string> gate_connections{};
   std::string connected_signal(std::string) const;
   std::string clock_gate_enable(const std::string &) const;
-  std::string gated_clock_enable(const Expression &) const;
 
   const Expression *clock_gate_value_source(const ValueSymbol &) const;
   const ProceduralBlockSymbol *
@@ -140,9 +139,7 @@ public:
     statement_lowerert &,
     const ProceduralBlockSymbol &,
     const TimedStatement &) const;
-  std::optional<exprt> gated_assertion(
-    const ConcurrentAssertionStatement &,
-    const sva_lowerert &) const;
+  std::string gated_clock_enable(const Expression &) const;
 };
 } // namespace slang_to_ebmc
 #endif

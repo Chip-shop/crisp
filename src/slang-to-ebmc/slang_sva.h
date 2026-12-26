@@ -113,7 +113,14 @@ private:
   exprt property_condition(
     const ConcurrentAssertionStatement &,
     bool module_level,
-    bool unlabeled);
+    bool unlabeled,
+    bool guarded);
+  exprt gated_property(
+    exprt body,
+    const exprt &enable,
+    const exprt &reset,
+    bool cover,
+    SourceLocation) const;
   void reject_invalid_default(const Expression *fallback) const;
   const Symbol *property_clock(propertyt &);
   void check_property_scope(propertyt &) const;

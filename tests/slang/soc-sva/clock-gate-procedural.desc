@@ -3,7 +3,7 @@ clock-gate.sv
 -D PROCEDURAL --frontend slang --top main --bound 5
 ^\[main\.hold\] .*: PROVED up to bound 5$
 ^\[main\.c\.2\.now\] .*: REFUTED$
-^\[main\.c\.2\.later\] .*: UNSUPPORTED: procedural assertion on a gated clock$
+^\[main\.c\.2\.later\] .*: REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
 --

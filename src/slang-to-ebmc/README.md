@@ -92,12 +92,51 @@ active, and an assertion on it holds in the cycles that the gate passes.
 A lower-priority reset that remains active takes effect as soon as all higher-priority
 resets are released, even while the gate is closed.
 
-- A temporal property, a cover and a procedural concurrent assertion on a gated clock are
-  `UNSUPPORTED`: they count edges of that clock.
 - A gate without the latch, with a latch that is open while the clock is high, or on a second
   clock is rejected. So is a gated clock that is read as data, or used on its falling edge.
 - The native front end never retries a design with a clock gate or `$value$plusargs`. It ignores
   both.
+
+### Assertions on a gated clock
+
+The binary cycle model uses the audited gate enable, including parent gates, or
+the effective enable from a clock contract. Attempts start only on enabled edges.
+Each finite match path has a Boolean stage for each delay. Initially all stages
+are false. On a root cycle a stage takes the following value, in priority order.
+
+1. A true `disable iff` clears it even if the gate is closed.
+2. An enabled edge advances the previous prefix if its test passed.
+3. Otherwise it keeps its value.
+
+An implication launches its consequent at every matching endpoint, or one
+enabled edge later for `|=>`. A weak sequence fails when its last alternative
+dies. A cover needs a completed match. A permanently stopped clock cannot
+complete a pending cover or violate a weak next-edge obligation. Strong next
+and strong until require progress unless disabled. No fairness is assumed.
+
+| Form | Supported fragment |
+|---|---|
+| Finite sequences | Nonempty bounded `##n`, `##[m:n]`, consecutive `[*n]` and `[*m:n]`, sequence `and` and `or` via EBMC's finite matcher. Outer `intersect`, `within`, `throughout` and `first_match` are supported. |
+| Properties | One `\|->` or `\|=>` with a finite antecedent, a finite sequence as a property, and `#-#` or `#=#` with a Boolean consequent. Covers accept finite matches, without vacuous implication hits. |
+| Temporal operators | Boolean operands of `nexttime`, `nexttime[n]`, `always`, `until`, `s_nexttime`, `s_eventually` and `s_until`. The last five are module-level checks. Closed cycles satisfy the waiting condition and cannot supply a matching tick. |
+| History | `$past` (including a sample gate), `$rose`, `$fell`, `$stable` and `$changed` use enabled history independent of disable. Cold samples use declaration defaults. An unknown default needs a proven warm read or a known first comparison with a binary input. |
+| Sites | Module assertions, assumptions and property covers, and unguarded concurrent statements in a single-edge process or an explicitly clocked property in `always_comb`. Conditional procedural sites are limited to single predicates. |
+| Disable | A steady input expression, including a default disable. Gated monitors cannot use register-driven disable because their stage updates precede EBMC's property settling pass. |
+
+Mixed or nested events, named instances, local captures, unbounded delays or
+repetitions, repetitions with branching operands and unsupported compositions
+are rejected. The existing expansion checks apply before matching. The gated
+monitor also limits the total path lengths and first-match guards to 4096
+terms and the expanded history to 4096 stages per property. It requires
+initialization and an uncut design.
+
+Use word-level `--bound` for strong liveness. IC3 and k-induction reject the
+generated strong until, even with `--buechi`. The regression in
+`tests/slang/clock-equivalence.py` compares cycle verdicts to an explicit
+low-phase gate in event slots. Data must hold across the rising edge for this
+comparison. For operators outside the slot grammar, the reference spells out
+equivalent tests on the fixture's four enabled edges and checks progress at
+the terminal state.
 
 ## Source files
 
@@ -130,7 +169,7 @@ elaborate()                 parse, elaborate and analyze with slang; report diag
 | `slang_sva.h`, `slang_sva_stmt.cpp` | Assertion statements and sequences, in cycles (`property_condition`) or event slots (`clocked_predicate`) |
 | `slang_assertions.cpp` | Named sequences and properties, assertion bindings |
 | `slang_temporal.cpp`, `slang_sva_cost.h` | Property operators, limits on their expansion, the clock audit |
-| `slang_clock.h`, `slang_clock_alias.cpp`, `slang_clock_contract.cpp`, `slang_clock_gate.cpp` | `--clock-aliases` and `--clock-gate-contract` |
+| `slang_clock.h`, `slang_clock_alias.cpp`, `slang_clock_contract.cpp`, `slang_clock_gate.cpp` | Clock aliases, contracts and gated assertion monitors |
 | `slang_inject.cpp` | Properties added to an open session |
 | `slang_diagnostics.cpp` | Diagnostic system tasks |
 

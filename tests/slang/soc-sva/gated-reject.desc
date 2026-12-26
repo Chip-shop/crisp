@@ -1,0 +1,15 @@
+CORE
+gated-reject.sv
+--frontend slang --slang-clock-mode single --bound 4
+^\[main\.mixed\] .*: UNSUPPORTED: nested gated property event$
+^\[main\.sample\] .*: UNSUPPORTED: conflicting gated sampled-value clock$
+^\[main\.unbounded\] .*: UNSUPPORTED: unbounded or invalid sequence delay$
+^\[main\.reset\] .*: UNSUPPORTED: state-dependent disable iff$
+^\[main\.huge\] .*: UNSUPPORTED: gated monitor exceeds 4096 terms$
+^\[main\.deep\] .*: UNSUPPORTED: gated monitor exceeds 4096 terms$
+^\[main\.scope\.capture\] .*: UNSUPPORTED: procedural capture on a gated clock$
+^\[main\.guarded\] .*: UNSUPPORTED: trigger or guarded temporal gated assertion$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

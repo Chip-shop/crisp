@@ -385,6 +385,7 @@ struct sampling_statet
 {
   const Symbol *active = nullptr;
   const exprt *edge = nullptr;
+  const exprt *gate = nullptr; // Enable of the assertion's cycle clock
   bool control = false; // Abort or disable condition.
   bool unsampled = false; // EBMC reads registers after the clock edge.
   bool shared = false;
