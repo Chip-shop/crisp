@@ -11,6 +11,7 @@
 #include <util/symbol_table.h>
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_expr.h>
+#include <verilog/verilog_lowering.h>
 
 #include <algorithm>
 #include <functional>
@@ -179,6 +180,84 @@ bool restorePast(exprt& value, const exprt& cold, const exprt& ticks) {
     for (std::size_t i = 0; i < value.operands().size(); ++i)
         if (!restorePast(value.operands()[i], cold.operands()[i], ticks)) return false;
     return true;
+}
+
+// Decode a known four-state aval/bval constant (bval == 0) of width W bits.
+std::optional<std::pair<std::size_t, mp_integer>> knownFourStateConstant(const exprt& expr) {
+    const auto& e = skip_typecast(expr);
+    if (!can_cast_type<bitvector_typet>(e.type())) return {};
+    const auto total = to_bitvector_type(e.type()).get_width();
+    if (total < 2 || (total & 1) != 0) return {};
+    const auto width = total / 2;
+    if (e.is_constant()) {
+        const auto bits = bvrep2integer(to_constant_expr(e).get_value(), total, false);
+        if (bits >= power(2, width)) return {};
+        return std::make_pair(width, bits);
+    }
+    if (e.id() == ID_concatenation && e.operands().size() == 2) {
+        const auto& bval = skip_typecast(e.operands()[0]);
+        const auto& aval = skip_typecast(e.operands()[1]);
+        if (!bval.is_constant() || !aval.is_constant()) return {};
+        const auto bvalInt = bval.type().id() == ID_bool
+            ? (bval.is_true() ? mp_integer{1} : mp_integer{0})
+            : can_cast_type<bitvector_typet>(bval.type())
+                ? bvrep2integer(to_constant_expr(bval).get_value(), to_bitvector_type(bval.type()).get_width(), false)
+                : mp_integer{1};
+        if (bvalInt != 0) return {};
+        if (aval.type().id() == ID_bool)
+            return std::make_pair(width, aval.is_true() ? mp_integer{1} : mp_integer{0});
+        if (!can_cast_type<bitvector_typet>(aval.type())) return {};
+        return std::make_pair(
+            width,
+            bvrep2integer(to_constant_expr(aval).get_value(), to_bitvector_type(aval.type()).get_width(), false));
+    }
+    return {};
+}
+
+// In an assertion's `disable iff (C) body', replacing four-state `a !== c'
+// (with c free of X/Z) by two-valued `a != c' in a positive position of C only
+// weakens the disable trigger (an X in a makes `!==` true, disabling more often),
+// so proving the local property with `!=` soundly proves the original assertion.
+void strengthenDisableCondition(exprt& e) {
+    if (e.id() == ID_and || e.id() == ID_or || e.id() == ID_typecast || e.id() == ID_sva_boolean) {
+        for (auto& op : e.operands()) strengthenDisableCondition(op);
+        return;
+    }
+    if (e.id() != ID_notequal || e.operands().size() != 2) return;
+    // Truth conversion wraps a 1-bit result as `(x != 0)`.
+    if (e.operands()[1] == 0 && e.operands()[0].type().id() != ID_bv) {
+        strengthenDisableCondition(e.operands()[0]);
+        return;
+    }
+    for (int side = 0; side < 2; ++side) {
+        const auto& candidate = skip_typecast(e.operands()[side]);
+        const auto& literal = e.operands()[1 - side];
+        const auto& lost = candidate.find("#lost_value");
+        if (lost.is_nil()) continue;
+        const auto known = knownFourStateConstant(literal);
+        if (!known) continue;
+        exprt twoValued = verilog_lowering(static_cast<const exprt&>(lost));
+        if (has_subexpr(twoValued, ID_nondet_symbol)) continue;
+        const auto [width, value] = *known;
+        if (twoValued.type().id() == ID_bool && width == 1) {
+            e = notequal_exprt{std::move(twoValued), from_integer(value, bool_typet{})};
+            return;
+        }
+        if (can_cast_type<bitvector_typet>(twoValued.type())) {
+            const unsignedbv_typet target{width};
+            e = notequal_exprt{
+                typecast_exprt::conditional_cast(std::move(twoValued), target),
+                from_integer(value, target)};
+            return;
+        }
+    }
+}
+
+void strengthenDisableInequality(exprt& property) {
+    exprt* head = &property;
+    while (head->id() == ID_sva_always) head = &head->operands()[0];
+    if (head->id() == ID_sva_disable_iff)
+        strengthenDisableCondition(to_sva_disable_iff_expr(*head).condition());
 }
 
 // EBMC reads an out-of-range element as a free value too. Drop that branch
@@ -361,7 +440,11 @@ void readSourceProperties(const symbol_tablet& source, transition_systemt& syste
     for (auto it = system.symbol_table.begin(); it != system.symbol_table.end(); ++it) {
         if (!it->second.is_property || it->second.value.is_nil()) continue;
         auto& value = it.get_writeable_symbol().value;
-        if (has_subexpr(value, ID_nondet_symbol)) dropFreeBranches(value);
+        if (has_subexpr(value, ID_nondet_symbol)) {
+            if (value.id() != ID_sva_assume && !has_subexpr(value, ID_sva_assume))
+                strengthenDisableInequality(value);
+            dropFreeBranches(value);
+        }
         auxiliary.expand(value);
         readNamedArrays(value);
         declareAllLocals(value);
