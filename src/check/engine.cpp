@@ -253,7 +253,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     cmdlinet cmd;
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
-                  "(allow-constant-oob-read)(coi)(coi-seed)(frontend):"
+                  "(allow-constant-oob-read)(coi)(coi-seed)(frontend):(checked-property):"
                   "(slang-clock-mode):(slang-multi-clock)(four-state)(trace)(clock-aliases)"
                   "(clock-gate-contract):(clock-gate-start-reset)") ||
         config.set(cmd))
@@ -282,6 +282,21 @@ void select_properties(const front::Task& task, ebmc_propertiest& properties) {
                                  ": [options] properties: pattern '" + pattern.value +
                                  "' matches no assertion");
     }
+}
+
+// Name the assertions that a run with exact [options] properties uses: its targets, the lemmas that it assumes and
+// the steps of its certificate. Slang then sends the design to native EBMC only for an unsupported one of these.
+void name_checked(cmdlinet& cmd, const front::Task& task, const ObligationInputs& obligation) {
+    std::vector<std::string> names;
+    for (const auto& pattern : task.properties) {
+        if (pattern.value.find_first_of("*?") != std::string::npos) return; // it may select any assertion
+        names.push_back(pattern.value);
+    }
+    if (names.empty()) return;
+    names.insert(names.end(), obligation.assume.begin(), obligation.assume.end());
+    if (obligation.past) names.insert(names.end(), obligation.past->begin(), obligation.past->end());
+    for (const auto& step : obligation.certification.steps) names.push_back(step.property);
+    for (const auto& name : names) cmd.set("checked-property", name);
 }
 
 [[noreturn]] void reset_error(const front::Setting<front::Reset>& reset, const std::string& detail) {
@@ -1060,6 +1075,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
            const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident) {
     std::string shown;
     auto cmd = command_line(task, &shown);
+    name_checked(cmd, task, obligation);
     if (operation == EngineRun::control) cmd = without_certification(cmd);
     if (operation == EngineRun::trigger) cmd.set("minisat");
     if (task.obligations.empty() && !obligation.cuts.empty())

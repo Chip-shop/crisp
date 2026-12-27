@@ -2679,6 +2679,18 @@ symbol_tablet loweringt::run(
   // injected design to native as a whole, as the AssertionNoClock fallback.
   if((lowering.ctx.recovery.inject = inject))
     lowering.ctx.recovery.widen(top.location, "default clock injection");
+  // The verdict of a property that the run does not check cannot be lost.
+  lowering.ctx.recovery.listing =
+    cmd.isset("show-properties") || cmd.isset("json-properties");
+  for(const char *names : {"property", "checked-property"})
+    if(cmd.isset(names))
+    {
+      auto &checked = lowering.ctx.recovery.checked;
+      if(!checked)
+        checked.emplace();
+      checked->insert(
+        cmd.get_values(names).begin(), cmd.get_values(names).end());
+    }
   lowering.scopes = snapshot_scopes;
   lowering.analysis_manager = &analysis;
   // Ignoring initialization or cutting state can remove the first-frame guard.
@@ -2746,22 +2758,22 @@ symbol_tablet loweringt::lower_modules(
     warning.source_location = location(ctx.sources, at);
     warning << "slang [omission] " << what << messaget::eom;
   }
-  // No lost native verdict: with an unsupported property, a design that a
-  // widening used to send to native still takes the whole-design fallback.
-  // Native cannot check a property with a timing gap, or a design that it
-  // cannot read: keep the property unsupported.
+  // No lost native verdict: with an unsupported property that the run checks,
+  // a design that a widening used to send to native still takes the
+  // whole-design fallback. Native cannot check a property with a timing gap,
+  // or a design that it cannot read: keep the property unsupported.
   if(
-    recovery.first_widening && !recovery.property_gaps.empty() &&
+    recovery.first_widening && !recovery.checked_gaps.empty() &&
     (recovery.inject ||
      (std::none_of(
-        recovery.property_gaps.begin(),
-        recovery.property_gaps.end(),
+        recovery.checked_gaps.begin(),
+        recovery.checked_gaps.end(),
         [](const lowering_gapt &g) { return g.kind == gap_kindt::timing; }) &&
       native_retry())))
     ctx.gap(
       recovery.first_widening->first,
       recovery.first_widening->second + " with an unsupported " +
-        recovery.property_gaps.front().construct);
+        recovery.checked_gaps.front().construct);
   for(const auto &gap : recovery.property_gaps)
   {
     auto &warning = message.warning();

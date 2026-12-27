@@ -1,0 +1,12 @@
+CORE
+gap-unchecked.sv
+--frontend slang --top main --show-properties
+^main\.l\.now: always \(!main\.l\.rst_n \|-> !main\.l\.q\)$
+^main\.l\.wrong: always \(!main\.l\.rst_n \|-> main\.l\.q\)$
+^main\.other: unsupported hierarchical disable iff$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc
+--
+A listing checks no property.

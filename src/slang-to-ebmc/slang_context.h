@@ -234,6 +234,11 @@ struct recovery_statet
   bool four_state = false;
   bool inject = false; // The run with an injected default clock.
   std::vector<lowering_gapt> property_gaps{};
+  // What the run checks: every assumption, and the assertions with these
+  // names or, without names, all of them. A listing checks nothing.
+  std::optional<std::set<std::string>> checked{};
+  bool listing = false;
+  std::vector<lowering_gapt> checked_gaps{}; // The property gaps among them.
   // Report each construct once per source site, even across instances.
   // Retry still depends on the first widening in traversal order.
   using noticet = std::pair<SourceLocation, std::string>;

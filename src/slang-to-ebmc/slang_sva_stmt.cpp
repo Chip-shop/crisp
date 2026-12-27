@@ -52,8 +52,14 @@ void recovery_statet::unsupported_property(
   if(strict)
     throw gap;
   set_unsupported_property(symbol.type, gap.construct);
-  if(kind == AssertionKind::Assume || kind == AssertionKind::Restrict)
+  const bool assumption =
+    kind == AssertionKind::Assume || kind == AssertionKind::Restrict;
+  if(assumption)
     set_unsupported_assumption(symbol.type);
+  if(
+    !listing &&
+    (assumption || !checked || checked->count(id2string(symbol.display_name()))))
+    checked_gaps.push_back(gap);
   property_gaps.push_back(std::move(gap));
 }
 

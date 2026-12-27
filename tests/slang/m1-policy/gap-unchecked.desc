@@ -1,0 +1,13 @@
+CORE
+gap-unchecked.sv
+--frontend slang --top main --bound 4 --property main.l.now --property main.l.wrong
+^file .*gap-unchecked\.sv line 26 column \d+: slang frontend: unsupported hierarchical disable iff$
+^\[main\.l\.now\] .*: PROVED up to bound 4$
+^\[main\.l\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+--
+The run does not check the property that slang cannot lower, so no native
+verdict is lost and the design keeps its asynchronous reset.

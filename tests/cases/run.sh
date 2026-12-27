@@ -732,6 +732,15 @@ for name in inside reset store; do
 done
 has 'parts.p_outside  refuted'
 has 'parts.p_free  refuted'
+# A property that slang cannot lower sends the design to native EBMC only for a task that checks it. Native reads
+# the asynchronous reset as a synchronous one, so the other tasks keep the reset that holds in its own cycle.
+run 0 gap-unchecked named
+has 'main.l.now  passed'
+run 1 gap-unchecked gap
+has 'main.other  refuted'
+run 0 gap-unchecked goal
+has 'obligation close  proved  kind depth 1'
+has 'main.l.now  proved (composed)'
 # Spec 21. The original verdict and the antecedent diagnostic are independent.
 for mode in bounded word bit induction pdr bdd auto; do
     run 0 vacuity "$mode"

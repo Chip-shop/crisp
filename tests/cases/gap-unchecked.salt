@@ -1,0 +1,27 @@
+[tasks]
+named
+gap
+goal
+
+[files]
+gap-unchecked.sv
+
+[design]
+top main
+clock clk
+
+[options]
+rtl-mode relaxed
+named: mode bmc
+named: depth 4
+named: properties main.l.now
+gap: mode bmc
+gap: depth 4
+gap: properties main.other
+goal: mode compose
+goal: goal main.l.now
+
+[obligation close]
+mode kind
+depth 1
+property main.l.now
