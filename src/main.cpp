@@ -11,8 +11,10 @@ using namespace crisp::front;
 constexpr char usage[] =
     "Usage: crisp [--multi-clock] [--four-state] FILE.salt [TASK...]\n"
     "       crisp --export-aiger PATH [--export-rounds N] FILE.salt [TASK]\n"
+    "       crisp --routes PATH FILE.salt [TASK]\n"
     "       crisp --help\n"
     "       crisp --version\n\n"
+    "  --routes PATH  Write typed route and step hints for compose cuts.\n"
     "  --export-aiger Write a compose goal cone. Cuts in obligation open have no driver.\n"
     "                 It is for a search: a counterexample in it need not be one of the design.\n"
     "  --export-rounds  How far to follow unnamed constraints, for example of memory reads (default 0).\n"
@@ -94,12 +96,14 @@ int main(int argc, char** argv) {
     const char* file = nullptr;
     const char* output = nullptr;
     std::size_t rounds = 0;
+    bool routes = false;
     std::vector<std::string> names;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
-        if (arg == "--export-aiger") {
+        if (arg == "--export-aiger" || arg == "--routes") {
+            routes = arg == "--routes";
             if (output || ++i == argc || !*argv[i]) {
-                std::cerr << "crisp: expected one --export-aiger PATH\n";
+                std::cerr << "crisp: expected one export option and PATH\n";
                 return 2;
             }
             output = argv[i];
@@ -138,8 +142,8 @@ int main(int argc, char** argv) {
     if (output) {
         try {
             if (tasks.size() != 1 || tasks.front().mode.value != Mode::compose)
-                throw std::runtime_error("--export-aiger requires one compose task");
-            crisp::check::export_aiger(tasks.front(), output, rounds);
+                throw std::runtime_error("export requires one compose task");
+            crisp::check::export_hints(tasks.front(), output, routes, rounds);
             return 0;
         } catch (const std::exception& error) {
             std::cerr << "crisp: " << error.what() << '\n';

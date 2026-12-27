@@ -27,7 +27,7 @@ using Deadline = std::chrono::steady_clock::time_point;
 // control reports the verdict of a composed proof's control, with no witness.
 // trigger is vacuity on the SAT backend. certify writes a certificate of a verdict to SCRATCH/cert.
 enum class EngineRun {
-    validate_reset, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, instances, control, certify
+    validate_reset, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, routes, instances, control, certify
 };
 
 // certify on: one check of a proof, and what it needs to be certified.
@@ -118,6 +118,7 @@ VevalLanding decode_landing(const std::string&);
 
 // veval's lowering: announces the selected assertions, writes one product per
 // landing instance into scratch/veval, and returns the landings (lower.cpp).
+void write_routes(const front::Task&, const std::filesystem::path&);
 std::vector<VevalLanding> lower_for_veval(const front::Task&, const std::filesystem::path& scratch, Reporter);
 
 } // namespace crisp::check

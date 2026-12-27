@@ -40,7 +40,7 @@ const symbol_exprt* rootSymbol(const exprt& expression) {
     const exprt* root = &expression;
     while (root->id() == ID_member) {
         const auto& aggregate = to_member_expr(*root).struct_op();
-        if (aggregate.type().id() != ID_struct || !aggregate.type().get_bool(ID_packed)) return nullptr;
+        if (aggregate.type().id() != ID_struct) return nullptr;
         root = &aggregate;
     }
     return root->id() == ID_symbol ? &to_symbol_expr(*root) : nullptr;

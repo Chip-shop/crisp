@@ -9,13 +9,18 @@
 #include <frontend/sva/LocalVariables.h>
 #include <frontend/sva/Properties.h>
 #include <lowering/LowerDesign.h>
+#include <lowering/Symbolic/CombinationalDefinitions.h>
+#include <lowering/connectivity/ConnectionMap.h>
 #include <lowering/output/WriteLocalSpecs.h>
 
 #include <ebmc/transition_system.h>
+#include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/namespace.h>
 #include <verilog/verilog_bits.h>
 
 #include <algorithm>
+#include <fstream>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -41,9 +46,7 @@ std::optional<front::Reset> reset_premise(const exprt& predicate) {
     return front::Reset{name.substr(name.rfind('.') + 1), low ? front::Polarity::low : front::Polarity::high};
 }
 
-} // namespace
-
-std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::path& scratch, Reporter reporter) {
+frontend::ElaboratedDesign elaborate(const front::Task& task) {
     if (!task.top) throw std::runtime_error("veval needs [design] top");
     frontend::ElaborateOptions options;
     for (const auto& file : task.files) options.files.push_back(fs::absolute(file.value).string());
@@ -59,6 +62,172 @@ std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::pat
     // veval can retry rejected designs natively to recover local checks.
     if (!relaxed && design.slangRefused)
         throw std::runtime_error("rtl-mode strict: Slang rejected the design; veval cannot use the native fallback");
+    return design;
+}
+
+unsigned width(const exprt& e) {
+    if (e.type().id() == ID_bv) return e.type().get_size_t(ID_width);
+    const auto n = verilog_bits_opt(e.type());
+    return n && *n > 0 && *n <= 65535 ? n->to_ulong() : 0;
+}
+
+std::string leaf(const exprt& e) {
+    if (e.id() == ID_member) {
+        const auto& m = to_member_expr(e);
+        const auto base = leaf(m.struct_op());
+        return base.empty() ? base : base + "." + id2string(m.get_component_name());
+    }
+    if (e.id() != ID_symbol) return {};
+    return frontend::displayName(id2string(to_symbol_expr(e).get_identifier()));
+}
+
+// Prefix expressions within TSV fields. Reject unsupported operations as a
+// unit, including width-changing casts and nonconstant slice positions.
+std::string term(const exprt& e, const std::string& prefix, unsigned depth = 0) {
+    const auto w = width(e);
+    if (!w || depth > 8) return {};
+    const auto size = std::to_string(w) + ":";
+    const auto name = leaf(e);
+    if (name.compare(0, prefix.size(), prefix) == 0 && name.find(".$") == name.npos &&
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.$[]") == name.npos)
+        return "net:" + size + name.substr(prefix.size());
+    if (e.id() == ID_constant && w <= 8) {
+        const auto k = numeric_cast<unsigned>(e);
+        if (k) return "const:" + size + std::to_string(*k);
+    }
+    if (e.operands().empty()) return {};
+    const auto& a = e.operands()[0];
+    // A port can be rebuilt from every field of a packed record.
+    if (e.id() == ID_concatenation && a.id() == ID_member) {
+        const auto& root = to_member_expr(a).struct_op();
+        if (root.type().id() != ID_struct || !root.type().get_bool(ID_packed)) return {};
+        const auto& fields = to_struct_type(root.type()).components();
+        if (fields.size() != e.operands().size() || width(root) != w) return {};
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const auto& part = e.operands()[i];
+            if (part.id() != ID_member || to_member_expr(part).struct_op() != root ||
+                to_member_expr(part).get_component_name() != fields[i].get_name()) return {};
+        }
+        return term(root, prefix, depth + 1);
+    }
+    const auto x = term(a, prefix, depth + 1);
+    if (x.empty()) return {};
+    if (e.id() == ID_typecast && width(a) == w) return x;
+    if ((e.id() == ID_not || e.id() == ID_bitnot) && w == 1) return "not " + x;
+    if (e.operands().size() != 2) return {};
+    const auto& b = e.operands()[1];
+    if (e.id() == ID_extractbits || e.id() == ID_extractbit) {
+        const auto i = numeric_cast<unsigned>(b);
+        if (i && *i == 0 && w == width(a)) return x;
+        if (i && w <= width(a) && *i <= width(a) - w)
+            return "slice:" + size + std::to_string(*i) + " " + x;
+    }
+    const auto y = term(b, prefix, depth + 1);
+    if (y.empty() || width(a) != width(b) || w != 1) return {};
+    if (e.id() == ID_equal || e.id() == ID_notequal)
+        return (e.id() == ID_equal ? "eq " : "not eq ") + x + " " + y;
+    if ((e.id() == ID_and || e.id() == ID_bitand) && width(a) == 1) return "and " + x + " " + y;
+    return {};
+}
+
+} // namespace
+
+void write_routes(const front::Task& task, const fs::path& path) {
+    auto design = elaborate(task);
+    const auto& system = design.transitionSystem();
+    const auto aliases = lowering::signalAliases(system);
+    const lowering::symbolic::CombinationalDefinitions definitions(system, aliases);
+    const auto prefix = task.top->value + ".";
+    std::set<std::string> requested, records;
+    for (const auto& o : task.obligations)
+        for (const auto& c : o.cuts) requested.insert(prefix + c.value);
+    auto emit = [&](const std::string& pin, unsigned w, const exprt& value, bool step) {
+        // A step samples the entire guard and RHS one clock earlier.
+        auto visit = [&](auto& self, const exprt& e, const std::string& guard, unsigned depth) -> void {
+            if (width(e) != w || !w || depth > 3) return;
+            if (e.id() == ID_if) {
+                const auto& mux = to_if_expr(e);
+                const auto g = term(mux.cond(), prefix);
+                if (g.empty() || width(mux.cond()) != 1) return;
+                const auto base = guard.empty() ? "" : "and " + guard + " ";
+                self(self, mux.true_case(), base + g, depth + 1);
+                self(self, mux.false_case(), base + "not " + g, depth + 1);
+                return;
+            }
+            const auto rhs = term(e, prefix);
+            if (rhs.empty() || leaf(e) == pin || (step && e.id() == ID_constant)) return;
+            records.insert(std::string(step ? "step\t" : "route\t") + pin.substr(prefix.size()) + "\t" +
+                std::to_string(w) + "\t" + (guard.empty() ? "true" : guard) + "\t" + rhs);
+        };
+        visit(visit, value, "", 0);
+    };
+    const auto key = [&](const irep_idt& id) { return aliases.count(id) ? aliases.at(id) : id; };
+    std::multimap<irep_idt, std::string> targets;
+    for (const auto& [id, symbol] : system.symbol_table.symbols) {
+        const auto pin = frontend::displayName(id2string(id));
+        if (requested.count(pin)) targets.emplace(key(id), pin);
+    }
+    for (const auto& edge : lowering::connectionMap(system))
+        for (const auto& binding : edge.bindings) {
+            const auto pin = leaf(binding.port);
+            if (binding.isOutput) continue;
+            if (!requested.count(pin)) continue;
+            const auto& actual = binding.parentExpr;
+            const auto w = width(binding.port);
+            if (actual.id() == ID_symbol) {
+                const auto& root = to_symbol_expr(actual);
+                const auto expanded = definitions.expand({root}, edge.instance, [&](const symbol_exprt& s) {
+                    return s.get_identifier() != root.get_identifier();
+                });
+                if (!expanded.empty()) emit(pin, w, expanded.begin()->second, false);
+            }
+            emit(pin, w, actual, false);
+        }
+    // Include top-level equations without a child binding. Full expansion
+    // can also decline a mux when only one arm is printable.
+    std::vector<const exprt*> pending{&system.trans_expr.trans(), &system.trans_expr.invar()};
+    while (!pending.empty()) {
+        const auto& e = *pending.back();
+        pending.pop_back();
+        if (e.id() == ID_and) {
+            for (const auto& op : e.operands()) pending.push_back(&op);
+        } else if (e.id() == ID_equal) {
+            const auto& eq = to_equal_expr(e);
+            // Slang can cast both sides of a Boolean port binding to bit[0:0].
+            const auto& lhs = eq.lhs().id() == ID_typecast && width(eq.lhs()) == width(to_typecast_expr(eq.lhs()).op())
+                ? to_typecast_expr(eq.lhs()).op() : eq.lhs();
+            const bool step = lhs.id() == ID_next_symbol;
+            if (!step && lhs.id() != ID_symbol) continue;
+            const auto range = targets.equal_range(key(lhs.get(ID_identifier)));
+            for (auto it = range.first; it != range.second; ++it)
+                if (step || eq.rhs().id() == ID_if || it->second == leaf(lhs))
+                    emit(it->second, width(lhs), eq.rhs(), step);
+        }
+    }
+    // Narrow constants from source assumptions are vocabulary for guard
+    // search only. Never turn them into unconditional routing equations.
+    for (const auto& p : sva::readProperties(system, design.messageHandler()).properties) {
+        if (!p.isAssumption) continue;
+        pending.push_back(&p.sentence);
+        while (!pending.empty()) {
+            const auto& e = *pending.back();
+            pending.pop_back();
+            if (e.id() == ID_equal && to_equal_expr(e).lhs().id() == ID_extractbits &&
+                to_equal_expr(e).rhs().id() == ID_constant) {
+                const auto field = term(e, prefix);
+                if (!field.empty()) records.insert("control\t" + field);
+            }
+            for (const auto& op : e.operands()) pending.push_back(&op);
+        }
+    }
+    std::ofstream out(path);
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    for (const auto& line : records) out << line << '\n';
+    out.close();
+}
+
+std::vector<VevalLanding> lower_for_veval(const front::Task& task, const fs::path& scratch, Reporter reporter) {
+    auto design = elaborate(task);
     auto& system = design.transitionSystem();
 
     auto set = sva::readProperties(system, design.messageHandler());

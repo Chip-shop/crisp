@@ -236,4 +236,43 @@ done
 status=0
 "$root/build/crisp" --export-aiger rounds.aig --export-rounds x rounds.salt >/dev/null 2>&1 || status=$?
 [[ $status == 2 ]]
+
+cat > routes.sv <<'SV'
+typedef struct { bit [7:0] payload; bit [2:0] op; } fields_t;
+module stage(input bit clk, rst, en, input bit [7:0] d, other, output bit [7:0] q);
+    always_ff @(posedge clk) if (rst) q <= 0; else if (en) q <= d;
+endmodule
+module shell(input bit clk, rst, sel, input bit [7:0] a, b, input fields_t fields);
+    wire [7:0] selected = sel ? a : b;
+    wire [7:0] q;
+    stage u(clk, rst, fields.op == 3'd1, selected, fields.payload, q);
+    keep: assert property (@(posedge clk) !rst && fields.op == 3'd1 |=> q == $past(selected));
+endmodule
+SV
+cat > routes.salt <<'EOF'
+[options]
+frontend slang
+mode compose
+goal shell.keep
+[obligation close]
+mode pdr
+property shell.keep
+cut u.d
+cut u.other
+cut u.en
+cut u.q
+cut u.absent
+[files]
+routes.sv
+[design]
+top shell
+clock clk
+EOF
+"$root/build/crisp" --routes hints.tsv routes.salt
+grep -Fx $'route\tu.d\t8\tnet:1:sel\tnet:8:a' hints.tsv
+grep -Fx $'route\tu.d\t8\tnot net:1:sel\tnet:8:b' hints.tsv
+grep -Fx $'route\tu.other\t8\ttrue\tnet:8:fields.payload' hints.tsv
+grep -Fx $'route\tu.en\t1\ttrue\teq net:3:fields.op const:3:1' hints.tsv
+grep -Fx $'step\tu.q\t8\tand not net:1:u.rst net:1:u.en\tnet:8:u.d' hints.tsv
+if grep -q absent hints.tsv; then exit 1; fi
 echo 'Front CLI tests passed (spec 9.1–9.13).'

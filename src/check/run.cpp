@@ -1957,7 +1957,7 @@ void Reporter::send(std::size_t index, const char* status, const std::string& de
     }
 }
 
-void export_aiger(front::Task task, const fs::path& path, std::size_t rounds) {
+void export_hints(front::Task task, const fs::path& path, bool routes, std::size_t rounds) {
     ObligationInputs inputs;
     auto& plan = inputs.certification;
     plan.export_only = true;
@@ -1977,15 +1977,15 @@ void export_aiger(front::Task task, const fs::path& path, std::size_t rounds) {
     const auto start = Clock::now();
     const auto limit = std::chrono::duration_cast<std::chrono::seconds>(Deadline::max() - start);
     const auto deadline = start + std::chrono::seconds(std::min<std::uint64_t>(task.timeout_seconds.value, limit.count()));
-    const auto wait = run_worker(task, scratch.path, deadline, events, EngineRun::certify, {}, inputs);
-    if (wait.timed_out) throw std::runtime_error("AIGER export timed out");
+    const auto wait = run_worker(task, scratch.path, deadline, events, routes ? EngineRun::routes : EngineRun::certify, {}, inputs);
+    if (wait.timed_out) throw std::runtime_error("hint export timed out");
     if (wait.status) {
         std::ifstream log(scratch.path / "diagnostics.log");
         if (log.peek() != EOF) std::cerr << log.rdbuf();
-        throw std::runtime_error("AIGER export failed");
+        throw std::runtime_error("hint export failed");
     }
-    if (!publish_file(scratch.path / "cone.aig", fs::absolute(path), deadline))
-        throw std::runtime_error("AIGER export timed out");
+    if (!publish_file(scratch.path / (routes ? "routes.tsv" : "cone.aig"), fs::absolute(path), deadline))
+        throw std::runtime_error("hint export timed out");
 }
 
 void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
