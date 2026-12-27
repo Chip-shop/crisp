@@ -781,27 +781,36 @@ loweringt::reset_collectort::whole_value(const Expression &e) const
            : e;
 }
 
-// The bits of a variable that nested element and part selects with constant
-// bounds name
+// Whether nested element and part selects with constant bounds name the bits
+// of a variable
+static bool static_part(const ValuePath &path, const design_indext &design)
+{
+  if(!path.isFullyStatic() || has_effect(*path.fullExpr, false, &design))
+    return false;
+  for(const auto &select : path)
+  {
+    const auto *value = select.kind == ExpressionKind::ElementSelect
+                          ? &select.as<ElementSelectExpression>().value()
+                        : select.kind == ExpressionKind::RangeSelect
+                          ? &select.as<RangeSelectExpression>().value()
+                          : nullptr;
+    if(
+      select.kind == ExpressionKind::MemberAccess ||
+      (value && !(value->type->isPackedArray() ||
+                  (value->type->getCanonicalType().kind ==
+                     SymbolKind::FixedSizeUnpackedArrayType &&
+                   select.kind == ExpressionKind::ElementSelect))))
+      return false;
+  }
+  return true;
+}
+
 lowering_contextt::bit_boundst
 loweringt::reset_collectort::part(const Expression &e)
 {
   const ValuePath path(e, eval);
-  if(!path.isFullyStatic() || has_effect(e, false, &design))
+  if(!static_part(path, design))
     reject();
-  for(const auto &select : path)
-    if(
-      const auto *value =
-        select.kind == ExpressionKind::ElementSelect
-          ? &select.as<ElementSelectExpression>().value()
-        : select.kind == ExpressionKind::RangeSelect
-          ? &select.as<RangeSelectExpression>().value()
-          : nullptr)
-      if(!(value->type->isPackedArray() ||
-           (value->type->getCanonicalType().kind ==
-              SymbolKind::FixedSizeUnpackedArrayType &&
-            select.kind == ExpressionKind::ElementSelect)))
-        reject();
   return path.lspBounds;
 }
 
@@ -985,22 +994,116 @@ void loweringt::declare_reset(
         (bounds->first <= other->second && other->first <= bounds->second))
         reject();
     q.is_lvalue = false;
-    auto name = "$async_reg$" + id2string(q.base_name);
-    auto type = q.type;
-    if(target.select)
-    {
-      const auto index = element_index(target, exprs);
-      name += "$" + (index ? std::to_string(*index)
-                           : std::to_string(bounds->first) + "_" +
-                               std::to_string(bounds->second));
-      type = exprs.expression(*target.select, true).type();
-    }
-    auto reg = current.named_symbol(ctx, name, type, p.location);
-    reg.is_lvalue = true;
     target.owner = &p;
-    target.backing = reg.name;
-    elements.emplace(bounds, std::move(target));
-    ctx.add(std::move(reg));
+    add_reset_target(q, bounds, std::move(target), elements);
+  }
+}
+
+// The register behind a variable, or behind the part that the target selects
+void loweringt::add_reset_target(
+  const symbolt &q,
+  lowering_contextt::bit_boundst bounds,
+  lowering_contextt::reset_targett target,
+  lowering_contextt::reset_elementst &elements)
+{
+  auto name = "$async_reg$" + id2string(q.base_name);
+  auto type = q.type;
+  if(target.select)
+  {
+    const auto index = element_index(target, exprs);
+    name += "$" + (index ? std::to_string(*index)
+                         : std::to_string(bounds->first) + "_" +
+                             std::to_string(bounds->second));
+    type = exprs.expression(*target.select, true).type();
+  }
+  auto reg = current.named_symbol(ctx, name, type, target.owner->location);
+  reg.is_lvalue = true;
+  target.backing = reg.name;
+  elements.emplace(bounds, std::move(target));
+  ctx.add(std::move(reg));
+}
+
+// A process may store a part of a variable that has asynchronous resets
+// for other parts only. The part gets a register of its own, without a reset.
+// Any other store keeps its gap at the store itself.
+void loweringt::declare_clocked_parts(
+  const ProceduralBlockSymbol &p,
+  const design_indext &design)
+{
+  const auto *timed = p.getBody().as_if<TimedStatement>();
+  if(!timed || (!process_edge(timed->timing) && !async_reset(*timed)))
+    return;
+  EvalContext eval{p};
+  // The parts that nonblocking assignments store. A read after any other
+  // store would see the observable value, not the stored one.
+  std::map<
+    const ValueSymbol *,
+    std::map<std::pair<uint64_t, uint64_t>, const Expression *>>
+    stores;
+  std::set<const ValueSymbol *> other;
+  const auto store = [&](const Expression &target, bool nonblocking)
+  {
+    ValuePath::visitPaths(
+      target,
+      eval,
+      [&](const ValuePath &path)
+      {
+        const auto *symbol = path.rootSymbol();
+        const auto it =
+          symbol ? ctx.reset_targets.find(symbol) : ctx.reset_targets.end();
+        if(it == ctx.reset_targets.end() || it->second.contains(std::nullopt))
+          return;
+        if(!nonblocking)
+          other.insert(symbol);
+        else if(
+          path.rootExpr->kind == ExpressionKind::NamedValue &&
+          path.fullExpr != path.rootExpr && static_part(path, design))
+          stores[symbol].emplace(path.lspBounds, path.fullExpr);
+      },
+      true);
+  };
+  timed->stmt.visit(makeVisitor(
+    [&](auto &v, const AssignmentExpression &a)
+    {
+      store(a.left(), a.isNonBlocking() && !a.timingControl);
+      v.visitDefault(a);
+    },
+    [&](auto &v, const UnaryExpression &u)
+    {
+      if(OpInfo::isLValue(u.op))
+        store(u.operand(), false);
+      v.visitDefault(u);
+    },
+    [&](auto &v, const CallExpression &call)
+    {
+      if(call.hasOutputArgs())
+        for(const auto *argument : call.arguments())
+          store(*argument, false);
+      v.visitDefault(call);
+    }));
+  for(const auto &[symbol, parts] : stores)
+  {
+    if(
+      other.contains(symbol) ||
+      symbol->getParentScope()->getContainingInstanceOrChecker() !=
+        p.getParentScope()->getContainingInstance())
+      continue;
+    auto &elements = ctx.reset_targets.at(symbol);
+    const auto &q = ctx.symbols.lookup_ref(ctx.identifiers.at(symbol));
+    for(const auto &[bounds, select] : parts)
+    {
+      const auto disjoint = [&](const auto &element)
+      {
+        return element.first->second < bounds.first ||
+               bounds.second < element.first->first;
+      };
+      if(!std::all_of(elements.begin(), elements.end(), disjoint))
+        continue;
+      lowering_contextt::reset_targett target;
+      target.owner = &p;
+      target.select = select;
+      add_reset_target(q, bounds, std::move(target), elements);
+    }
   }
 }
 
@@ -1374,7 +1477,7 @@ void loweringt::declare_modules(
   symbol.value = verilog_module_instancet{module_name(instance)};
   ctx.add(std::move(symbol));
 
-  declaration_passt declarations{builder, {}, {}};
+  declaration_passt declarations{builder, {}, {}, {}};
   // Register header type parameters before their uses. Keep aggregate
   // body typedefs in members(), after non-ANSI ports have been checked.
   for(const auto &s : instance.body.members())
@@ -1450,6 +1553,14 @@ void loweringt::declare_modules(
   }
   if(!builder.clocks || !builder.clocks->replaces(instance))
     members(instance.body, &declarations);
+  // All asynchronous resets of the module are known now. Name each register
+  // in the scope of its process.
+  for(const auto &[p, prefix] : declarations.clocked)
+  {
+    const auto module = std::exchange(current.names.prefix, prefix);
+    declare_clocked_parts(*p, builder);
+    current.names.prefix = module;
+  }
   // Native checks children in source order before registering the
   // enclosing module's properties. This order is visible in the results.
   for(const auto *child : declarations.children)
@@ -2028,7 +2139,7 @@ void loweringt::declare_package(
   names.prefix = "Verilog::" + names.lexical_prefix;
   names.instance_prefix_length = names.prefix.size();
 
-  declaration_passt declarations{builder, {}, {}};
+  declaration_passt declarations{builder, {}, {}, {}};
   members(package, &declarations);
   for(const auto &sub : package.membersOfType<SubroutineSymbol>())
   {
@@ -2252,6 +2363,8 @@ void loweringt::declare_member(const Symbol &s, declaration_passt &declarations)
       (ctx.semantics.multi_clock ? ff && ctx.semantics.four_state
                                  : ff || legacy))
       declare_reset(*p, declarations.builder);
+    if(!p->isFromAssertion && !ctx.semantics.multi_clock && (ff || legacy))
+      declarations.clocked.emplace_back(p, current.names.prefix);
   }
   else if(const auto *sub = s.as_if<SubroutineSymbol>())
     rtl.declare_subroutine(*sub, declarations.builder);

@@ -1,0 +1,15 @@
+[tasks]
+strict
+relaxed
+
+[files]
+rtl-parts.sv
+
+[design]
+top parts
+
+[options]
+mode bmc
+depth 3
+strict: rtl-mode strict
+relaxed: rtl-mode relaxed

@@ -1,0 +1,9 @@
+CORE
+parts.sv
+--frontend slang -D OVERLAP --top main --bound 5
+slang frontend: outside write to async-reset element not supported
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)

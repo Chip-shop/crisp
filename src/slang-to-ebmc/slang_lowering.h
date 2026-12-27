@@ -109,6 +109,8 @@ class loweringt
     design_indext &builder;
     module_typet type;
     std::vector<const InstanceSymbol *> children;
+    // The clocked processes, each with the prefix of its scope
+    std::vector<std::pair<const ProceduralBlockSymbol *, std::string>> clocked;
   };
 
   using modulet = std::pair<const InstanceSymbol *, module_typet>;
@@ -136,6 +138,13 @@ class loweringt
   void declare_latch(const ProceduralBlockSymbol &);
   struct reset_collectort;
   void declare_reset(const ProceduralBlockSymbol &, design_indext &);
+  void add_reset_target(
+    const symbolt &,
+    lowering_contextt::bit_boundst,
+    lowering_contextt::reset_targett,
+    lowering_contextt::reset_elementst &);
+  void
+  declare_clocked_parts(const ProceduralBlockSymbol &, const design_indext &);
   void parameter_item(const ParameterSymbol &parameter);
   void parameter_kind(std::string_view name, bool local);
   void declaration(

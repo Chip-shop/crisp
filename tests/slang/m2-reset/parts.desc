@@ -1,0 +1,13 @@
+CORE
+parts.sv
+--frontend slang-strict --top main --bound 5
+^\[main\.high_reset\] .*: PROVED up to bound 5$
+^\[main\.high_store\] .*: PROVED up to bound 5$
+^\[main\.low_store\] .*: PROVED up to bound 5$
+^\[main\.low_hold\] .*: PROVED up to bound 5$
+^\[main\.low_reset\] .*: REFUTED$
+^\[main\.low_now\] .*: REFUTED$
+^\[main\.low_ones\] .*: REFUTED$
+^\[main\.low_initial\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$

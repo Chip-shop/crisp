@@ -721,6 +721,17 @@ run 1 rtl-oob explicit_x
 has 'oob_x.p_high_zero  refuted'
 run 1 rtl-oob relaxed_veval
 has 'oob.p_high_zero  refuted'
+# A part-select wider than its vector is an error under strict only. Under relaxed
+# the bits outside read as x, and a reset of one part of a register leaves the others.
+run 2 rtl-parts strict
+has "rtl-parts.sv:4:28: error: cannot select range of 4 elements from 'logic[1:0]' [-Wrange-width-oob]" err
+has '1 task, 0 proved, 0 passed, 0 refuted, 0 unknown'
+run 1 rtl-parts relaxed
+for name in inside reset store; do
+    has "parts.p_$name  passed"
+done
+has 'parts.p_outside  refuted'
+has 'parts.p_free  refuted'
 # Spec 21. The original verdict and the antecedent diagnostic are independent.
 for mode in bounded word bit induction pdr bdd auto; do
     run 0 vacuity "$mode"
