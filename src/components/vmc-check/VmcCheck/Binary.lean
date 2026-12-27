@@ -58,16 +58,23 @@ structure Canonical (a : Aiger) : Prop where
   ordered : ∀ g ∈ a.ands.toList, g.rhs0 < 2 * g.var ∧ g.rhs1 ≤ g.rhs0
   range : ∀ l ∈ a.textLits, l / 2 ≤ a.maxVar
 
+/-- The two conditions on every gate and on every literal are decided with `List.all`, which runs
+as a loop.  The library's instance for `∀ x ∈ l, p x` calls itself once per element, and a circuit
+with tens of millions of gates then needs more stack than a thread has. -/
 instance (a : Aiger) : Decidable a.Canonical :=
   decidable_of_iff (a.maxVar = a.inputs.size + a.latches.size + a.ands.size ∧
       a.inputs.toList = List.range' 1 a.inputs.size ∧
       a.latches.toList.map Latch.var = List.range' (a.inputs.size + 1) a.latches.size ∧
       a.ands.toList.map AndGate.var =
         List.range' (a.inputs.size + a.latches.size + 1) a.ands.size ∧
-      (∀ g ∈ a.ands.toList, g.rhs0 < 2 * g.var ∧ g.rhs1 ≤ g.rhs0) ∧
-      ∀ l ∈ a.textLits, l / 2 ≤ a.maxVar)
-    ⟨fun ⟨h1, h2, h3, h4, h5, h6⟩ => ⟨h1, h2, h3, h4, h5, h6⟩,
-      fun ⟨h1, h2, h3, h4, h5, h6⟩ => ⟨h1, h2, h3, h4, h5, h6⟩⟩
+      (a.ands.toList.all fun g => decide (g.rhs0 < 2 * g.var ∧ g.rhs1 ≤ g.rhs0)) = true ∧
+      (a.textLits.all fun l => decide (l / 2 ≤ a.maxVar)) = true)
+    ⟨fun ⟨h1, h2, h3, h4, h5, h6⟩ => ⟨h1, h2, h3, h4,
+        fun g hg => of_decide_eq_true (List.all_eq_true.mp h5 g hg),
+        fun l hl => of_decide_eq_true (List.all_eq_true.mp h6 l hl)⟩,
+      fun ⟨h1, h2, h3, h4, h5, h6⟩ => ⟨h1, h2, h3, h4,
+        List.all_eq_true.mpr fun g hg => decide_eq_true (h5 g hg),
+        List.all_eq_true.mpr fun l hl => decide_eq_true (h6 l hl)⟩⟩
 
 end Aiger
 

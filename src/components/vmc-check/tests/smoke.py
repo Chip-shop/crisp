@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self-contained smoke test for vmc-check (no external solvers required)."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,12 +11,13 @@ ROOT = Path(__file__).resolve().parent.parent
 VMC = ROOT / ".lake/build/bin/vmc-check"
 
 
-def run_vmc(*args):
+def run_vmc(*args, env=None):
     return subprocess.run(
         [str(VMC), *map(str, args)],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        env={**os.environ, **(env or {})},
     )
 
 
@@ -25,6 +27,24 @@ def expect(rc, proc, label):
             f"{label}: expected exit {rc}, got {proc.returncode}\n{proc.stdout}"
         )
     print(f"PASS {label} (exit {rc})")
+
+
+def chain_aig(gates: int) -> bytes:
+    """Binary AIGER: one input, one latch q (reset 0), and a chain of gates g1 = q & i,
+    g(k+1) = gk & i; the last gate is the next state of q and the bad literal."""
+    def varint(n):
+        out = bytearray()
+        while n >= 128:
+            out.append(128 + n % 128)
+            n //= 128
+        out.append(n)
+        return bytes(out)
+
+    last = 2 * (gates + 2)
+    out = bytearray(f"aig {gates + 2} 1 1 0 {gates} 1\n{last}\n{last}\n".encode())
+    for var in range(3, gates + 3):
+        out += varint(2) + varint(2 * var - 4)
+    return bytes(out)
 
 
 def solve_lrat(cnf_path: Path) -> str:
@@ -244,6 +264,16 @@ def main():
         # Placement attack: substitute goal/circuit.aag with safe circuit -> must reject!
         (blame_dir / "goal/circuit.aag").write_text("aag 2 1 1 0 0 1\n2\n4 4\n4\n")
         expect(1, run_vmc("compose-cex", bmpath, "goal", good_cex), "compose-cex substituted circuit rejected")
+
+        # 8. A circuit with 200000 gates in a chain, on a 256 KB stack: reading and checking a
+        # circuit takes a stack that does not grow with the number or the depth of its gates
+        chain = tmp / "chain.aig"
+        chain.write_bytes(chain_aig(200000))
+        small = {"LEAN_STACK_SIZE_KB": "256"}
+        expect(0, run_vmc("info", chain, env=small), "info large circuit on a small stack")
+        chain_dir = tmp / "chain"
+        expect(0, run_vmc("coi-reduce", chain, chain_dir, env=small), "coi-reduce large circuit on a small stack")
+        expect(0, run_vmc("coi", chain, chain_dir, env=small), "coi large circuit on a small stack")
 
     print("ALL VMC-CHECK SMOKE TESTS PASSED")
 
