@@ -327,9 +327,11 @@ static std::optional<verilog_elaborationt> elaborate(
   driver.options.numThreads = 1;
   // Keep compatibility modes narrow: allow only unambiguous relaxed diagnostics
   // and the PLENA compatibility flags without accepting conflicting drivers.
+  // An indexed part-select wider than its vector has a defined value: the
+  // bits outside the vector read as x, and writes to them have no effect.
   if(!strict)
-    driver.diagEngine.setBaselineSeverity(
-      diag::DeclarationsAtStart, DiagnosticSeverity::Warning);
+    for(auto code : {diag::DeclarationsAtStart, diag::RangeWidthOOB})
+      driver.diagEngine.setBaselineSeverity(code, DiagnosticSeverity::Warning);
   // A port drive can share a net with other drivers. Variables and
   // unresolved nets retain Slang's separate assignment diagnostics.
   if(four_state)

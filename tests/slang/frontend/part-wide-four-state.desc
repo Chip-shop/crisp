@@ -1,0 +1,11 @@
+CORE
+part-wide.sv
+--frontend slang --four-state -D EXACT --top main --bound 2
+^\[main\.up_low\] .*: PROVED up to bound 2$
+^\[main\.up_high\] .*: PROVED up to bound 2$
+^\[main\.down_low\] .*: PROVED up to bound 2$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

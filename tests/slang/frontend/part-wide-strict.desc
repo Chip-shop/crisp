@@ -1,0 +1,10 @@
+CORE
+part-wide.sv
+--frontend slang-strict --top main --bound 2
+cannot select range of 4 elements from 'logic\[1:0\]' \[-Wrange-width-oob\]
+cannot select range of 8 elements from 'logic\[3:0\]' \[-Wrange-width-oob\]
+^EXIT=2$
+^SIGNAL=0$
+--
+using --frontend ebmc
+^\[.*: (PROVED|REFUTED)
