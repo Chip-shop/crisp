@@ -96,9 +96,9 @@ if case in ("unknown", "local"): goal["verdict"] = "unknown"
 if case == "unlowered": result["goals"] = []
 if case == "multiple":
     second = candidate(r["targets"][1])
-    second["plan"]["obligations"][0]["mode"] = "pdr"
+    second["plan"]["obligations"][0].update(mode="pdr", depth=None)
     result["goals"].append(second)
-    for entry in result["goals"]: del entry["plan"]["obligations"][0]["depth"]
+    del goal["plan"]["obligations"][0]["depth"]
 if case in ("refuted", "constant", "escape-witness", "no-witness"):
     goal.update(verdict="refuted", violation_cex="violation.cex")
     (out / "violation.cex").write_text("trace\n")

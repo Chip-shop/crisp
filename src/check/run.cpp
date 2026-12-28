@@ -1077,7 +1077,7 @@ front::Task plan_task(const front::Task& task, const jsont& entry, const fs::pat
             throw std::runtime_error("invalid obligation mode, cuts or uses");
         proof << "\n[obligation " << token(step["name"]) << "]\nmode " << mode << '\n';
         const auto& fields = to_json_object(step);
-        if (fields.find("depth") != fields.end()) {
+        if (fields.find("depth") != fields.end() && !(mode == "pdr" && step["depth"].is_null())) {
             if (mode != "kind" || !step["depth"].is_number()) throw std::runtime_error("invalid obligation depth");
             proof << "depth " << step["depth"].value << '\n';
         }
