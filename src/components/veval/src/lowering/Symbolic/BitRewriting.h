@@ -15,9 +15,7 @@ namespace lowering {
 // it is an equality among the state constraints either way.
 //
 // A binding is a LIST of these, because a port is often a concatenation of
-// pieces of one bundle rather than one contiguous slice of it. On PLENA every
-// partial binding into a datapath module is such a concatenation, so handling
-// only the single-run case carried almost nothing.
+// pieces of one bundle.
 //
 // A run belongs to ONE signal. A port bound to `{s_1, s_0}' therefore has one
 // run per member, each recorded against the member it carries. ClaimedRebase

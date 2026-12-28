@@ -295,8 +295,7 @@ void simplifyComplements(exprt& expr) {
 // the symbols exactly as the forward substitution left them, casts and all,
 // and the casts are judged once, at the final comparison. (The first version
 // normalized between edges and so could not undo a route that changed shape
-// twice -- a false rejection the 2026-10-22 review reproduced on the Coral
-// concat corpus.)
+// twice.)
 void renameAtoms(exprt& expr, const std::map<irep_idt, irep_idt>& rename) {
     for (auto& op : expr.operands()) renameAtoms(op, rename);
     if (expr.id() == ID_symbol) {

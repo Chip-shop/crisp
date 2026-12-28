@@ -326,7 +326,7 @@ static std::optional<verilog_elaborationt> elaborate(
   // reserves stack address space that a caller's RLIMIT_AS may not allow.
   driver.options.numThreads = 1;
   // Keep compatibility modes narrow: allow only unambiguous relaxed diagnostics
-  // and the PLENA compatibility flags without accepting conflicting drivers.
+  // and the compatibility flags without accepting conflicting drivers.
   // An indexed part-select wider than its vector has a defined value: the
   // bits outside the vector read as x, and writes to them have no effect.
   if(!strict)
@@ -803,7 +803,7 @@ static std::optional<verilog_elaborationt> elaborate(
     // A module-local cycle check can miss different origins in siblings.
     check_edges();
     if(result.clock_gate)
-      message.status() << "coral-w4-env1-env2.v1 ENV1 "
+      message.status() << "w4-env1-env2.v1 ENV1 "
                        << result.clock_gate->test << "=0 | ENV2 "
                        << result.clock_gate->reset_n
                        << " at least two low samples"

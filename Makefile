@@ -6,7 +6,7 @@ HWCBMC := src/components/hw-cbmc
 CBMC := $(HWCBMC)/lib/cbmc
 SLANG := src/components/slang
 SLANG_PATCHED := build/slang-patched
-SLANG_PATCH := src/slang-to-ebmc/slang-v11-plena.patch
+SLANG_PATCH := src/slang-to-ebmc/slang-v11-compat.patch
 SLANG_EBMC := build/slang-to-ebmc
 # The fork's makefile for src/ebmc, extended with Crisp's own programs.
 EBMC_MAKE = $(MAKE) -s -C $(HWCBMC)/src/ebmc -f Makefile -f "$(abspath src/check/ebmc.mk)" CRISP_ROOT="$(CURDIR)"

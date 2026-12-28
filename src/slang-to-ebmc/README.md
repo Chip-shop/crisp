@@ -7,7 +7,7 @@ calls `slang_register_frontend()` before `ebmc_main()` or before it opens a resi
 Crisp uses this library by default for RTL in `.salt` tasks (`frontend slang`).
 Set `frontend native` in `[options]` to select EBMC's legacy Verilog frontend.
 
-The top-level Makefile applies `slang-v11-plena.patch` to a copy of the slang submodule,
+The top-level Makefile applies `slang-v11-compat.patch` to a copy of the slang submodule,
 builds the library in `build/slang-to-ebmc`, and links it into `build/crisp` and
 `build/ebmc-slang`. The latter is the EBMC command line with this front end:
 
@@ -21,7 +21,8 @@ build/ebmc-slang --frontend slang --top top --bound 20 design.sv
 ## Options
 
 Use `--frontend slang-strict` for strict diagnostics. Both modes accept `--clock-aliases` to
-verify a single rising-edge clock domain through scalar connections. A Coral v1 contract
+verify a single rising-edge clock domain through scalar connections. Clock gate contracts
+start with `w4-env1-env2.v1`. Older files may add a project prefix followed by a hyphen. A contract
 implies alias checking and constrains test enable low and reset assertions to at least two
 low samples. Add `--clock-gate-start-reset` to require reset at the first sample. Omit
 `--reset`, `--cutpoint` and `-p` when using a contract.

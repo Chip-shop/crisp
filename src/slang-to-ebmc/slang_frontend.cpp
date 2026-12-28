@@ -57,7 +57,7 @@ std::string slang_frontendt::help() const
     " {y--four-state}\t preserve X/Z in integral storage, operators, selects and sampled history with Slang and one top\n"
     " \t requires word-level --bound N for SAT/SMT checks. Supports traces and inspection. Same exclusions as --slang-multi-clock. Automatic clock selection also applies with --four-state.\n"
     " {y--clock-aliases}\t prove scalar clock aliases in the slang frontend\n"
-    " {y--clock-gate-contract} {ufile}\t check and model a Coral clock gate contract (implies --clock-aliases)\n"
+    " {y--clock-gate-contract} {ufile}\t check and model a clock gate contract (implies --clock-aliases)\n"
     " {y--clock-gate-start-reset}\t require initial reset under the gate contract\n"
     " {y--assert-diagnostic-tasks} {ulist}\t assert selected procedural tasks (warning,error)\n"
     " {y--ignore-diagnostic-tasks}\t discard $info and unselected $warning messages, retaining argument effects\n"

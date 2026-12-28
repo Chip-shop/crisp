@@ -228,11 +228,11 @@ Word-level SMT tasks (`level word`) use Yices. `mode kind`, `mode pdr` and tempo
 ### Slang frontend and clock gates
 
 Crisp passes the source files in order, along with the top, include directories
-and defines. The build applies the PLENA patch to a separate slang checkout.
+and defines. The build applies the compatibility patch to a separate slang checkout.
 Run `make test-slang`
 for the regression suite of the frontend and `make test-slang-unit` for its unit tests.
 
-For a Coral v1 clock gate contract, use the default frontend and set `clock-gate-contract FILE` in
+For a v1 clock gate contract, use the default frontend and set `clock-gate-contract FILE` in
 `[options]`. Crisp resolves the file relative to the SALT file. EBMC checks
 the clock connections and gate definitions, holds test enable low and
 requires at least two low samples whenever reset is asserted. Append

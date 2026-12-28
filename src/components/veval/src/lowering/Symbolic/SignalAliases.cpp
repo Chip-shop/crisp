@@ -54,11 +54,9 @@ std::map<irep_idt, irep_idt> signalAliases(
     // `assign a = b' between two signals of the same width but different
     // types -- a packed struct and the bit vector it is laid out as, say --
     // reaches here as an equality with a typecast on one side. It is still
-    // one net under two names, so look through the cast. Requiring the types
-    // to match exactly costs real transports: PLENA's TileLink A channel
-    // crosses the boundary as a vector and is given the channel's struct
-    // shape to name its fields, and a property about `opcode' then reached
-    // nothing at all.
+    // one net under two names, so look through the cast. A TileLink A channel may
+    // cross the boundary as a vector and use a struct inside the module
+    // to name fields such as opcode.
     // The single signal an expression denotes, bit for bit, or nothing.
     //
     // Three shapes count, and all three are ordinary RTL. A symbol. A

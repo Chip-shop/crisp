@@ -531,13 +531,15 @@ void clock_passt::load_clock_gate(
   std::ifstream in(path);
   std::string version, env1, env2, sync_key, mux_key, test, reset_n, clock,
     sync_path, mux, extra;
+  // Older contracts may qualify the format version with a project prefix.
   if(
     !(in >> version >> env1 >> test >> env2 >> reset_n >> clock >> sync_key >>
       sync_path >> mux_key >> mux) ||
-    version != "coral-w4-env1-env2.v1" || env1 != "ENV1" || env2 != "ENV2" ||
+    (version != "w4-env1-env2.v1" && !version.ends_with("-w4-env1-env2.v1")) ||
+    env1 != "ENV1" || env2 != "ENV2" ||
     sync_key != "RstSync" || mux_key != "reset-mux")
     reject(
-      "expected coral-w4-env1-env2.v1, ENV1, ENV2, RstSync and reset-mux "
+      "expected w4-env1-env2.v1, ENV1, ENV2, RstSync and reset-mux "
       "bindings");
 
   std::map<std::string, const InstanceSymbol *> listed;
@@ -626,7 +628,7 @@ void clock_passt::load_clock_gate(
   if(!has_active_definition(gate.sync->getDefinition(), rst_sync_v1))
     ctx.gap(
       gate.sync->location,
-      "clock gate contract requires the Coral v1 RstSync body");
+      "clock gate contract requires the v1 RstSync body");
   const auto *icg = gate.sync->body.find("icg");
   if(
     !icg || icg->kind != SymbolKind::Instance ||
@@ -634,7 +636,7 @@ void clock_passt::load_clock_gate(
       icg->as<InstanceSymbol>().getDefinition(), clock_gate_v1))
     ctx.gap(
       gate.sync->location,
-      "clock gate contract requires the Coral v1 low-phase ClockGate body");
+      "clock gate contract requires the v1 low-phase ClockGate body");
 
   for(const auto *connection : gate.sync->getPortConnections())
   {
@@ -708,7 +710,7 @@ void clock_passt::load_clock_gate(
       !has_active_definition(instance->getDefinition(), clock_gate_v1))
       ctx.gap(
         instance->location,
-        "clock gate contract requires an independent Coral v1 low-phase "
+        "clock gate contract requires an independent v1 low-phase "
         "ClockGate body");
     auto binding = [&](std::string_view key) -> const ValueSymbol &
     {

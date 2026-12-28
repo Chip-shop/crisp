@@ -13,15 +13,14 @@ namespace lowering {
 // representative of its class.
 //
 // Sigma sees port bindings and nothing else, and a designer almost never
-// hands a child's port straight to the boundary. PLENA writes
+// hands a child's port straight to the boundary. For example,
 //
 //     instr_mem_inst   .instr_tl_a_valid_o (instr_tl_a_valid),
 //     assign instr_mem_tl_a_valid_o = instr_tl_a_valid;
 //
 // so the chip's output IS the child's output port, one rename away. Without
 // following the rename, transport reports "does not reach this instance" --
-// truthfully in its own terms and quite wrongly about the design. On PLENA
-// that was 44 of 46 properties.
+// truthfully in its own terms and quite wrongly about the design.
 //
 // The classes are the connected components of the symbol-to-symbol
 // equalities among the state constraints. Those hold at every step, so a
