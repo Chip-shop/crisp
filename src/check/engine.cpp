@@ -1144,7 +1144,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     auto properties = built ? std::move(built->properties) : ebmc_propertiest::from_command_line(cmd, *system, messages);
     properties.properties.remove_if([](const auto& p) { return p.is_exists_path(); });
     // What the design itself assumes, before the lemmas are assumptions too.
-    if (!task.obligations.empty())
+    if (!task.obligations.empty() || operation == EngineRun::discover)
         for (const auto& p : properties.properties) {
             if (!p.is_assumption()) continue;
             std::ostringstream record;

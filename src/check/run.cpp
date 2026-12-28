@@ -401,6 +401,8 @@ struct Property {
     }
 };
 
+using DesignAssumptions = std::vector<std::pair<std::string, std::string>>; // name and location
+
 struct TaskEvents {
     std::vector<Property> properties;
     std::vector<VevalLanding> landings; // veval: the local checks
@@ -417,7 +419,7 @@ struct TaskEvents {
     std::vector<std::string> cuts;       // EBMC E47 records, "<name>:<width> state|net"
     std::string cut_error;               // EBMC E47 rejected a cut pattern
     std::map<std::size_t, std::string> locations;
-    std::vector<std::pair<std::string, std::string>> assumptions; // of the design itself: name, location
+    DesignAssumptions assumptions;
 };
 
 }  // namespace
@@ -794,7 +796,7 @@ struct LocalResult {
     std::set<std::string> decided; // conclusive local verdicts
     std::map<std::string, LocalVacuity> vacuity;
     std::map<std::string, HaggisHint> hints;
-    bool constant_undriven = false;
+    DesignAssumptions assumptions;
     bool failed = false, timed_out = false;
     std::shared_ptr<ResidentChild> resident = std::make_shared<ResidentChild>();
 };
@@ -966,7 +968,7 @@ void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadli
         throw std::runtime_error(ebmc_failed(scratch / "diagnostics.log", "Haggis assertion discovery"));
     }
     local.timed_out = wait.timed_out;
-    local.constant_undriven = task.undriven.value == front::Undriven::constant && !report.undriven.empty();
+    local.assumptions = std::move(report.assumptions);
     local.lines = std::move(report.properties);
     if (wait.timed_out) {
         for (auto& p : local.lines) p = {p.name, "unknown", "timeout during assertion discovery"};
@@ -989,7 +991,6 @@ jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline 
     if (ebmc.empty()) throw std::runtime_error("Haggis requires ebmc-slang or ebmc");
     const auto verilator = find_on_path("verilator");
     json_objectt tools{{"crisp", json_stringt{crisp.string()}}, {"ebmc", json_stringt{ebmc.string()}},
-                       {"vmc_check", task.certify.value ? json_stringt{certification_tools().vmc_check} : jsont{}},
                        {"verilator", verilator.empty() ? jsont{} : json_stringt{verilator}}};
 
     json_arrayt files, includes, defines;
@@ -1007,8 +1008,7 @@ jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline 
     // Leave the fractional second for Haggis to write partial results before the hard stop.
     const auto left = std::chrono::floor<std::chrono::seconds>(deadline - Clock::now()).count();
     const auto jobs = task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
-    json_objectt options{{"certify", jsont::json_boolean(task.certify.value)},
-                         {"timeout_seconds", json_numbert{std::to_string(std::max<std::int64_t>(1, left))}},
+    json_objectt options{{"timeout_seconds", json_numbert{std::to_string(std::max<std::int64_t>(1, left))}},
                          {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},
                          {"max_rounds", json_numbert{"16"}}};
     return json_objectt{{"version", json_numbert{"2"}}, {"design", design}, {"options", options}, {"tools", tools},
@@ -1018,6 +1018,8 @@ jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline 
 // Replay files must survive moving the output directory. Reject symlinks at every level.
 bool replay_file(const fs::path& out, const fs::path& path) {
     if (path.is_absolute() || path.string().find('\0') != std::string::npos) return false;
+    // Only Crisp may write replays and composition outputs.
+    if (path.extension() == ".salt" || path.lexically_normal().string().rfind("compose-", 0) == 0) return false;
     auto file = out;
     for (const auto& part : path) {
         file /= part;
@@ -1026,21 +1028,79 @@ bool replay_file(const fs::path& out, const fs::path& path) {
     return fs::is_regular_file(file);
 }
 
+// Emit one SALT token per protocol value. The normal frontend checks exact
+// properties, names, use order, protected cuts and depth, just as on replay.
+front::Task plan_task(const front::Task& task, const jsont& entry, const fs::path& out,
+                      const fs::path& dest, const fs::path& salt) {
+    const auto& plan = entry["plan"];
+    if (!plan["goal"].is_string() || plan["goal"].value != entry["property"].value)
+        throw std::runtime_error("plan.goal does not match property");
+    if (!plan["obligations"].is_array() || to_json_array(plan["obligations"]).empty())
+        throw std::runtime_error("expected nonempty obligations");
+    const auto token = [](const jsont& field) -> const std::string& {
+        if (!field.is_string() || field.value.empty() ||
+            field.value.find_first_of(" \t\r\n\f\v") != std::string::npos || field.value.find('\0') != std::string::npos)
+            throw std::runtime_error("expected a single nonempty SALT token");
+        return field.value;
+    };
+    const auto& contract = plan["contract_sv"];
+    if (!contract.is_string() || (!contract.value.empty() &&
+        (fs::path(contract.value).extension() != ".sv" || !replay_file(out, contract.value))))
+        throw std::runtime_error("invalid Haggis contract_sv");
+
+    std::ostringstream proof;
+    proof << "[files]\n";
+    for (const auto& file : task.files) proof << file.value.string() << '\n';
+    if (!contract.value.empty()) {
+        const auto file = dest / token(contract);
+        fs::create_directories(file.parent_path());
+        fs::copy_file(out / contract.value, file, fs::copy_options::skip_existing);
+        proof << "./" << file.lexically_relative(salt.parent_path()).string() << '\n';
+    }
+    proof << "\n[design]\ntop " << task.top->value << '\n';
+    if (task.clock) proof << "clock " << task.clock->value << '\n';
+    if (task.reset)
+        proof << "reset " << task.reset->value.signal
+              << (task.reset->value.polarity == front::Polarity::low ? " low\n" : " high\n");
+    for (const auto& dir : task.includes) proof << "include " << dir.value.string() << '\n';
+    for (const auto& d : task.defines)
+        proof << "define " << d.value.name << (d.value.value ? " " + *d.value.value : "") << '\n';
+    proof << "\n[resource]\nthread " << task.thread.value << "\ntimeout " << task.timeout_seconds.value << '\n';
+    if (task.ram_mib) proof << "ram " << task.ram_mib->value << "M\n";
+    proof << "\n[options]\nmode compose\ngoal " << token(plan["goal"])
+          << "\nfrontend " << front::spelling(task.frontend.value) << "\nrtl-mode " << front::spelling(task.rtl_mode.value)
+          << "\nundriven " << front::spelling(task.undriven.value) << "\nmulti-clock " << front::spelling(task.multi_clock.value)
+          << "\ncertify " << (task.certify.value ? "on" : "off") << '\n';
+    for (const auto& step : to_json_array(plan["obligations"])) {
+        const auto& mode = token(step["mode"]);
+        if ((mode != "kind" && mode != "pdr") || !step["cuts"].is_array() || !step["uses"].is_array())
+            throw std::runtime_error("invalid obligation mode, cuts or uses");
+        proof << "\n[obligation " << token(step["name"]) << "]\nmode " << mode << '\n';
+        const auto& fields = to_json_object(step);
+        if (fields.find("depth") != fields.end()) {
+            if (mode != "kind" || !step["depth"].is_number()) throw std::runtime_error("invalid obligation depth");
+            proof << "depth " << step["depth"].value << '\n';
+        }
+        proof << "property " << token(step["goal"]) << '\n';
+        for (const auto& cut : to_json_array(step["cuts"])) proof << "cut " << token(cut) << '\n';
+        for (const auto& use : to_json_array(step["uses"])) proof << "use " << token(use) << '\n';
+    }
+    fs::create_directories(salt.parent_path());
+    std::ofstream file(salt);
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file << proof.str();
+    file.close();
+    auto parsed = front::prepare_tasks(salt);
+    if (auto* error = std::get_if<front::FrontError>(&parsed)) throw std::runtime_error(error->message);
+    return std::move(std::get<std::vector<front::Task>>(parsed).front());
+}
+
+Property compose_plan(const front::Task& task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
+                      const fs::path& output, const DesignAssumptions& original);
+
 void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
                 LocalResult& local, TaskProgress& progress) {
     if (local.timed_out || local.lines.size() == local.decided.size()) return;
-    // Protocol v2 models undriven nets as fresh inputs. A changing input can
-    // refute a property that holds when the same net is constant.
-    if (local.constant_undriven) {
-        for (auto& p : local.lines) {
-            if (local.decided.count(p.name)) continue;
-            p.status = "unknown";
-            p.detail = "haggis: undriven const is unsupported";
-            progress.record("haggis", p);
-            if (task.haggis.value == front::ToolUse::only) progress.record("final", p);
-        }
-        return;
-    }
     const auto crisp = current_executable();
     const auto executable = haggis_executable(crisp.parent_path());
     if (!fs::is_regular_file(executable) || ::access(executable.c_str(), X_OK) != 0)
@@ -1086,42 +1146,53 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
         !result["version"].is_number() || result["version"].value != "2" || !result["goals"].is_array()) {
         throw std::runtime_error("missing or invalid Haggis v2 result.json");
     }
+    std::vector<std::pair<Property*, const jsont*>> returned;
     for (const auto& goal : to_json_array(result["goals"])) {
         const auto& name = goal["property"].value;
         const auto& verdict = goal["verdict"].value;
         const auto found = pending.find(name);
         if (!goal["property"].is_string() || found == pending.end() || !goal["verdict"].is_string() ||
-            (verdict != "proved" && verdict != "refuted" && verdict != "unknown") ||
-            !goal["certified"].is_boolean() || !goal["detail"].is_string())
+            (verdict != "plan" && verdict != "refuted" && verdict != "unknown") || !goal["detail"].is_string())
             throw std::runtime_error("invalid or unexpected goal in Haggis result.json: " + name);
-        for (const auto* key : {"proof_salt", "contract_sv", "lean_log", "violation_cex"}) {
-            const auto& path = goal[key];
-            if ((!path.is_null() && !path.is_string()) || (!path.value.empty() && !replay_file(out, path.value)))
-                throw std::runtime_error("invalid Haggis " + std::string(key) + " for " + name);
-        }
-        if (verdict != "unknown") {
-            const std::string key = verdict == "proved" ? "proof_salt" : "violation_cex";
-            const auto& path = goal[key].value;
-            if (path.empty() || fs::file_size(out / path) == 0)
-                throw std::runtime_error("missing Haggis " + key + " for " + name);
-        }
-        if (goal["certified"].is_true() || (task.certify.value && verdict == "proved")) {
-            const auto& log = goal["lean_log"].value;
-            std::ifstream in(out / log);
-            std::string answer;
-            if (verdict != "proved" || !goal["certified"].is_true() || log.empty() ||
-                !std::getline(in >> std::ws, answer) || answer != "VERIFIED SAFE" || !(in >> std::ws).eof())
-                throw std::runtime_error("Haggis proof for " + name + " requires certified=true and VERIFIED SAFE in lean_log");
-        }
-        auto& p = *found->second;
+        const auto& path = goal["violation_cex"];
+        if ((!path.is_null() && !path.is_string()) || (!path.value.empty() && !replay_file(out, path.value)))
+            throw std::runtime_error("invalid Haggis violation_cex for " + name);
+        if (verdict == "refuted" && (path.value.empty() || fs::file_size(out / path.value) == 0))
+            throw std::runtime_error("missing Haggis violation_cex for " + name);
+        returned.emplace_back(found->second, &goal);
         pending.erase(found);
-        p.status = verdict;
-        p.detail = "haggis: " + goal["detail"].value;
-        if (verdict == "refuted" && !goal["violation_cex"].value.empty())
-            p.detail += " " + (dest / goal["violation_cex"].value).string();
     }
-    // No verdict becomes visible until the entire response and all replay paths have passed validation.
-    fs::rename(out, dest);
+    // Keep plugin files out of Crisp's report and certificate directories.
+    fs::create_directories(dest);
+    fs::copy_file(out / "result.json", dest / "result.json");
+    for (std::size_t i = 0; i < returned.size(); ++i) {
+        auto& p = *returned[i].first;
+        const auto& entry = *returned[i].second;
+        const auto& verdict = entry["verdict"].value;
+        p.detail = "haggis: " + entry["detail"].value;
+        if (verdict == "refuted") {
+            // Haggis allows undriven inputs to change from cycle to cycle.
+            if (task.undriven.value == front::Undriven::constant) {
+                p.detail = "haggis: refutation incompatible with undriven const";
+                continue;
+            }
+            const auto& witness = entry["violation_cex"].value;
+            fs::create_directories((dest / witness).parent_path());
+            fs::copy_file(out / witness, dest / witness, fs::copy_options::skip_existing);
+            p.status = "refuted";
+            p.detail += " " + (dest / witness).string();
+        } else if (verdict == "plan") {
+            const auto index = std::to_string(i);
+            try {
+                const auto salt = dest / "plans" / index / "proof.salt";
+                const auto candidate = plan_task(task, entry, out, dest, salt);
+                p = compose_plan(candidate, scratch, deadline, progress, dest / ("compose-" + index), local.assumptions);
+            } catch (const std::exception& error) {
+                p.detail = error.what();
+            }
+            p.detail = p.status == "unknown" ? "haggis: plan did not compose (" + p.detail + ")" : "haggis: " + p.detail;
+        }
+    }
     for (const auto& p : local.lines) {
         if (local.decided.count(p.name)) continue;
         progress.record("haggis", p);
@@ -1265,8 +1336,9 @@ std::string invariant_in(const fs::path& dir) {
 // a certificate leaves the task incomplete.
 class Certifier {
 public:
-    Certifier(const front::Task& task, const fs::path& scratch, std::string timeout, std::uint64_t threads)
-        : task_(task), scratch_(scratch), timeout_(std::move(timeout)), threads_(threads), pool_(threads) {}
+    Certifier(const front::Task& task, const fs::path& scratch, std::string timeout, fs::path output)
+        : task_(task), scratch_(scratch), output_(std::move(output)), timeout_(std::move(timeout)),
+          threads_(task.thread.value), pool_(threads_) {}
 
     // Search for one certificate of each claim. The ones that have to wait for others share the time that is left.
     void run(const std::vector<Claim>& claims, Deadline deadline, const std::function<bool()>& poll = [] { return true; }) {
@@ -1325,7 +1397,7 @@ public:
 
 private:
     const front::Task& task_;
-    fs::path scratch_;
+    fs::path scratch_, output_;
     std::string timeout_;
     std::uint64_t threads_;
     WorkerPool pool_;
@@ -1352,7 +1424,7 @@ private:
             line.detail = wait.timed_out ? timeout_ : lines_of(dir / "diagnostics.log").back();
             return;
         }
-        const auto cert = task_output_dir(task_) / "cert" / file_name(claim.property);
+        const auto cert = output_ / "cert" / file_name(claim.property);
         fs::create_directories(cert.parent_path());
         fs::remove_all(cert);
         fs::rename(dir / "cert", cert);
@@ -1418,7 +1490,7 @@ struct ObligationRun {
     std::string instance, property, status = "unknown", detail, ebmc, location;
     std::vector<std::string> cuts;       // the patterns passed to EBMC
     std::vector<std::string> resolved;   // EBMC E47 records, in its order
-    std::vector<std::pair<std::string, std::string>> assumptions; // TaskEvents::assumptions
+    DesignAssumptions assumptions;
     std::string invariant, violation;    // certify on: see ProofStep
     double seconds = 0;
 };
@@ -1459,11 +1531,36 @@ std::string seconds_text(double seconds) {
 class Composer {
 public:
     Composer(const front::Task& task, const fs::path& scratch, Clock::time_point deadline, std::string timeout,
-             TaskProgress& progress)
-        : task_(task), scratch_(scratch), deadline_(deadline), timeout_(std::move(timeout)), progress_(progress),
-          pool_(task.thread.value) {}
+             TaskProgress& progress, fs::path output)
+        : task_(task), scratch_(scratch), output_(std::move(output)), deadline_(deadline), timeout_(std::move(timeout)),
+          progress_(progress), pool_(task.thread.value) {}
 
     void run(Summary& summary, Clock::time_point start) {
+        const auto [goal, proof] = compose();
+        for (const auto& outcome : outcomes_) summary.error |= outcome.error;
+        progress_.record("final", goal);
+        print_line(goal, summary, start, proof ? "proved (composed)" : "");
+        if (const auto names = proof ? assumption_names(*proof) : std::set<std::string>{}; !names.empty()) {
+            std::cout << "  NOTE: relies on " << names.size() << " design-internal assumption(s): ";
+            for (auto name = names.begin(); name != names.end(); ++name)
+                std::cout << (name == names.begin() ? "" : ", ") << *name;
+            std::cout << '\n';
+        }
+        if (certifier_) certifier_->report(goal.name, progress_, summary);
+    }
+
+    // The caller owns the final row and counts the goal once, after any fallback.
+    Property run_embedded(const DesignAssumptions& original) {
+        auto goal = compose(&original).first;
+        if (certifier_) {
+            Summary candidate;
+            certifier_->report(goal.name, progress_, candidate);
+        }
+        return goal;
+    }
+
+private:
+    std::pair<Property, std::optional<std::size_t>> compose(const DesignAssumptions* original = nullptr) {
         for (const auto& o : task_.obligations) {
             outcomes_.emplace_back();
             outcomes_.back().obligation = &o;
@@ -1475,42 +1572,46 @@ public:
                 if (!outcome.listed) list_instances(outcome, [this] { begin_ready(); });
         begin_ready();
         pool_.run();
-        for (const auto& outcome : outcomes_) summary.error |= outcome.error;
+        if (original) {
+            for (const auto& outcome : outcomes_) {
+                if (outcome.error)
+                    throw std::runtime_error("error in obligation " + outcome.obligation->name.value + ": " + outcome.detail);
+                for (const auto& run : outcome.runs)
+                    if (run.assumptions != *original)
+                        throw std::runtime_error("contract changed the design assumptions");
+            }
+        }
         Property goal{task_.goal->value, "unknown", {}};
         const auto proof = verdict(goal.detail);
-        std::optional<Certifier> certifier;
-        if (task_.certify.value) certifier.emplace(task_, scratch_, timeout_, task_.thread.value);
-        std::optional<Claim> failure;
+        const auto failure = !proof && task_.certify.value ? blame() : std::nullopt;
+        if (task_.certify.value && (proof || failure))
+            certifier_.emplace(task_, scratch_, timeout_, output_);
         if (proof) {
             goal.status = "proved";
-            if (certifier && task_.thread.value == 1) certifier->run({claim(*proof)}, deadline_);
-            controls(*proof, goal, task_.thread.value > 1 && certifier ? &*certifier : nullptr);
-        } else if (certifier && (failure = blame())) {
-            certifier->run({*failure}, deadline_);
+            if (certifier_ && task_.thread.value == 1) certifier_->run({claim(*proof)}, deadline_);
+            controls(*proof, goal, task_.thread.value > 1 && certifier_ ? &*certifier_ : nullptr);
+        } else if (failure) {
+            certifier_->run({*failure}, deadline_);
             // A counterexample of the design is one of the goal. A refuted obligation says nothing about the goal.
-            if (certifier->verdict(goal.name) == "refuted") {
+            if (certifier_->verdict(goal.name) == "refuted") {
                 goal.status = "refuted";
                 goal.detail = "decided by its certificate; " + goal.detail;
             }
         }
-        const auto report = task_output_dir(task_) / "compose-report.md";
-        write_report(report, goal, proof);
-        goal.detail = (proof ? "composed from obligation " + outcomes_[*proof].obligation->name.value : goal.detail) +
-                      "; report " + report.string();
-        progress_.record("final", goal);
-        print_line(goal, summary, start, proof ? "proved (composed)" : "");
-        if (const auto names = proof ? assumption_names(*proof) : std::set<std::string>{}; !names.empty()) {
-            std::cout << "  NOTE: relies on " << names.size() << " design-internal assumption(s): ";
-            for (auto name = names.begin(); name != names.end(); ++name)
-                std::cout << (name == names.begin() ? "" : ", ") << *name;
-            std::cout << '\n';
+        if (original && proof && certifier_ && certifier_->verdict(goal.name) != "proved") {
+            goal.status = "unknown";
+            goal.detail = "certificate did not verify";
         }
-        if (certifier && (proof || failure)) certifier->report(goal.name, progress_, summary);
+        const auto report = output_ / "compose-report.md";
+        write_report(report, goal, proof);
+        if (goal.status == "proved") goal.detail = "composed from obligation " + outcomes_[*proof].obligation->name.value;
+        goal.detail += "; report " + report.string();
+        return {goal, proof};
     }
 
-private:
     const front::Task& task_;
-    fs::path scratch_;
+    fs::path scratch_, output_;
+    std::optional<Certifier> certifier_;
     Clock::time_point deadline_;
     std::string timeout_;
     TaskProgress& progress_;
@@ -1713,7 +1814,7 @@ private:
                 result.violation = fs::absolute(violation).string();
             // An obligation's counterexample is its own evidence; it never refutes the goal (rule 5).
             const auto name = result.instance.empty() ? label : label + "." + result.instance;
-            const auto wave = task_output_dir(task_) / "obligations" / file_name(name, ".vcd");
+            const auto wave = output_ / "obligations" / file_name(name, ".vcd");
             if (result.detail.empty() && publish_file(dir / "0.vcd", wave, deadline_)) result.detail = wave.string();
         }
     }
@@ -1945,8 +2046,8 @@ private:
                 if (ebmc.empty() && !run.ebmc.empty()) ebmc = run.ebmc.substr(0, run.ebmc.find(':'));
         out << "# Composed proof: " << task_.salt_file.filename().string() << ", task " << task_name << "\n\n";
         out << "- Goal: `" << goal.name << "`\n";
-        out << "- Verdict: **" << (proof ? "proved (composed)" : goal.status) << "**";
-        if (!proof) out << ": " << goal.detail;
+        out << "- Verdict: **" << (goal.status == "proved" ? "proved (composed)" : goal.status) << "**";
+        if (goal.status != "proved") out << ": " << goal.detail;
         else if (const auto names = assumption_names(*proof); !names.empty())
             out << "\n- **Relies on " << names.size() << " design-internal assumption(s)**, which are not proved: "
                 << code_list(names);
@@ -2061,6 +2162,16 @@ private:
         }
     }
 };
+
+Property compose_plan(const front::Task& task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
+                      const fs::path& output, const DesignAssumptions& original) {
+    if (Clock::now() >= deadline) throw std::runtime_error("task timeout");
+    Scratch work(scratch, "compose.XXXXXX");
+    if (!fs::create_directory(output)) throw std::runtime_error("compose output already exists");
+    if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
+        !check_rtl(task, work.path, deadline)) throw std::runtime_error("strict RTL check failed");
+    return Composer(task, work.path, deadline, "task timeout", progress, output).run_embedded(original);
+}
 
 fs::path ic3_directory(const fs::path& scratch, std::size_t property) {
     return scratch / (std::to_string(property) + ".ic3");
@@ -2225,7 +2336,7 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
     const auto timeout = "timeout after " + std::to_string(seconds) + " s";
     // mode compose (spec 47): the obligations, up to thread engine runs at a time, then the composed verdict.
     if (task.mode.value == front::Mode::compose) {
-        Composer(task, scratch.path, deadline, timeout, progress).run(summary, start);
+        Composer(task, scratch.path, deadline, timeout, progress, output).run(summary, start);
         return;
     }
     const auto none_checked = [&](bool timed_out) {
@@ -2254,10 +2365,6 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
         for (const auto& line : local.lines) {
             if (!all && !local.decided.count(line.name)) continue;
             print_line(line, summary, start);
-            if (task.certify.value && line.status == "proved") {
-                std::cout << "  certificate  " << line.name << "  VERIFIED SAFE  haggis\n";
-                progress.record("certificate", {line.name, "VERIFIED SAFE", "haggis", "not applicable"});
-            }
         }
     };
     if (veval_only || task.haggis.value == front::ToolUse::only ||
@@ -2267,7 +2374,7 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
         return;
     }
     std::optional<Certifier> certifier;
-    if (task.certify.value) certifier.emplace(task, scratch.path, timeout, task.thread.value);
+    if (task.certify.value) certifier.emplace(task, scratch.path, timeout, output);
     const bool search = task.certify.value && task.mode.value != front::Mode::bmc;
     const auto wait = [&] {
         if (task.smart.value == front::ToolUse::on) {

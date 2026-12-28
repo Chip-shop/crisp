@@ -320,7 +320,15 @@ sends Haggis only the undecided assertions, including the deepest available
 lowered product and local counterexample. With `veval off`, Crisp still tries
 to lower each assertion for Haggis and skips local solving.
 
-An omitted goal or an `unknown` verdict goes to the whole-design engine.
+Haggis v2 can return a proof plan, a refutation with a counterexample, or
+`unknown`. Crisp validates each plan and runs its own Composer in-process
+on the original design with the proposed contract. Each obligation must
+use only earlier obligations. The proof must establish the exact requested
+assertion. With `certify on`, Crisp also requires its own certificate to pass
+Lean's `vmc-check` with `VERIFIED SAFE`.
+
+An omitted goal, an invalid or unsuccessful plan, a failed certificate, or
+an `unknown` verdict goes to the whole-design engine with `haggis on`.
 Use `haggis only` to report those goals as unknown and stop. All stages share
 the task timeout. At most one of `smart`, `veval` and `haggis` may be set to
 `only`. Haggis defaults to `off` and supports single-clock RTL. For example,
@@ -332,15 +340,16 @@ haggis on
 certify on
 ```
 
-If the design has undriven nets and uses `undriven const`, Crisp skips Haggis
-because v2 assumes fresh values each cycle. Remaining goals go to whole-design
-checking with `haggis on` and stay unknown with `haggis only`.
+With `undriven const`, Crisp ignores direct Haggis refutations because v2
+allows undriven nets to change each cycle. Crisp checks plans with the task's
+own undriven setting. A failed obligation alone leaves the goal open. A
+verified counterexample of the whole design (`VERIFIED CEX`) refutes it.
 
-With `certify on`, Crisp requires Haggis to report a certified proof and
-supply a Lean log containing only `VERIFIED SAFE` for each proved goal.
-Whole-design certificate search covers only the remaining goals.
-See `crisp-out/<salt-name>[_<task>]/haggis/result.json` for verdicts and paths
-to replay files relative to the same directory.
+Under `crisp-out/<salt-name>[_<task>]/haggis/`, `result.json` records the
+plugin response. Replay plan `i` with `crisp plans/<i>/proof.salt` from that
+directory. See `compose-<i>/compose-report.md` for the obligations and
+`compose-<i>/cert/` for certificate bundles. The task's progress file records
+the final verdicts, including any whole-design checks.
 
 Crisp looks for Haggis v2 at `CRISP_HAGGIS`, beside `crisp`, on `PATH`, then
 in `dist/bin` under the parent of the binary directory. Run
