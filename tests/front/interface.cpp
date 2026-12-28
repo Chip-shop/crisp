@@ -88,7 +88,8 @@ void check_fifo(const fs::path& file, std::uint64_t cpus, const FifoLines& ln) {
     origin(*second.name, salt, ln.second_name);
     require(second.mode.value == Mode::automatic && !second.mode.source &&
             second.smart.value == ToolUse::off && !second.smart.source &&
-            second.veval.value == ToolUse::off && !second.veval.source, "task2 default options");
+            second.veval.value == ToolUse::off && !second.veval.source &&
+            second.haggis.value == ToolUse::off && !second.haggis.source, "task2 default options");
     require(second.thread.value == cpus && !second.thread.source && !second.ram_mib &&
             second.timeout_seconds.value == 60 && !second.timeout_seconds.source, "task2 default resources");
 }
@@ -138,6 +139,18 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
     check_undriven("undriven const\ntask1: undriven error\n", 6, 5);
     check_undriven("task1: undriven error\nundriven const\n", 5, 6);
     check_undriven("task1:\nundriven error\n--\nundriven const\n", 6, 8);
+
+    write(input, tasks + files + "[options]\nhaggis on\ntask1: haggis off\nveval on\n");
+    const auto plugins = ready(input);
+    require(plugins[0].haggis.value == ToolUse::off && plugins[1].haggis.value == ToolUse::on &&
+            plugins[1].veval.value == ToolUse::on, "inherit and override haggis alongside veval");
+    origin(plugins[0].haggis, salt, 8);
+    origin(plugins[1].haggis, salt, 7);
+    for (const auto* option : {"certify on", "veval on"}) {
+        write(input, tasks + files + "[options]\nhaggis on\ntask1: haggis only\nproperties fifo.p\n" + option + "\n");
+        pair = ready(input);
+        require(pair[0].haggis.value == ToolUse::only && pair[1].haggis.value == ToolUse::on, option);
+    }
 
     // veval only checks each landing with mode, level, depth and properties (spec 25).
     write(input, files + "[options]\nveval only\nmode bmc\nlevel word\ndepth 5\nproperties top.*\n");
@@ -397,6 +410,17 @@ const InvalidCase invalid[] = {
     {"91-multi-value", SLANG_BMC "multi-clock single\n", 5, "expected auto, on, off"},
     {"92-multi-kind", "[options]\nfrontend slang\nmode kind\nmulti-clock on\n", 4, "multi-clock requires mode bmc"},
     {"93-certify-veval", "[options]\ncertify on\nveval on\n", 3, "certify on requires veval off"},
+    {"haggis-value", "[options]\nhaggis yes\n", 2, "expected on, off, only"},
+    {"haggis-smart", "[options]\nsmart only\nhaggis only\n", 3, "at most one"},
+    {"haggis-veval", "[options]\nhaggis only\nveval only\n", 3, "at most one"},
+    {"haggis-compose", COMPOSE "haggis on\n", 10, "mode compose requires haggis off"},
+    {"haggis-model", MODEL "[options]\nhaggis only\n", 4, "haggis only: does not apply"},
+    {"haggis-undriven", "[options]\nfrontend slang\nundriven const fifo.en\nhaggis on\n", 4,
+     "per-signal undriven requires haggis off"},
+    {"haggis-contract", "[options]\nfrontend slang\nclock-gate-contract c.txt\nhaggis only\n", 4,
+     "clock-gate-contract requires haggis off"},
+    {"haggis-multi", SLANG_BMC "multi-clock on\nhaggis on\n", 6, "multi-clock requires haggis off"},
+    {"haggis-four", SLANG_BMC "four-state on\nhaggis only\n", 6, "four-state requires haggis off"},
     {"94-compose-unknown-past", COMPOSE "[obligation a]\nmode kind\npast z\nproperty fifo.p\n", 12,
      "past: unknown obligation 'z'"}
 };

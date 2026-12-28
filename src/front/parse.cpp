@@ -203,6 +203,7 @@ void read_setting(const SettingLine& line, Task& scope) {
         else if (key == "level") line.set(scope.level, choice<Level>(line, level_names));
         else if (key == "smart" || key == "malt") line.set(scope.smart, choice<ToolUse>(line, tool_names));
         else if (key == "veval") line.set(scope.veval, choice<ToolUse>(line, tool_names));
+        else if (key == "haggis") line.set(scope.haggis, choice<ToolUse>(line, tool_names));
         else if (key == "depth") line.set(scope.depth, quantity(line));
         else if (key == "undriven") {
             if (line.words.size() == 3) {
@@ -235,7 +236,7 @@ void read_setting(const SettingLine& line, Task& scope) {
             line.expect(2, "one property name");
             line.set(scope.goal, line.words[1]);
         }
-        else line.fail("unknown key; expected mode, level, smart, malt, veval, depth, undriven, properties, "
+        else line.fail("unknown key; expected mode, level, smart, malt, veval, haggis, depth, undriven, properties, "
                        "rtl-mode, frontend, multi-clock, four-state, clock-gate-contract, goal, certify");
     } else {
         read_design(line, scope);

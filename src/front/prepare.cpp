@@ -83,6 +83,7 @@ void merge(Task& task, const Task& common) {
     inherit(task.level, common.level);
     inherit(task.smart, common.smart);
     inherit(task.veval, common.veval);
+    inherit(task.haggis, common.haggis);
     inherit(task.undriven, common.undriven);
     inherit(task.rtl_mode, common.rtl_mode);
     inherit(task.frontend, common.frontend);
@@ -137,6 +138,8 @@ void check_slang_options(const Task& task) {
         conflict(source, task.smart.source, option + " requires smart off");
     if (task.veval.value != ToolUse::off)
         conflict(source, task.veval.source, option + " requires veval off");
+    if (task.haggis.value != ToolUse::off)
+        conflict(source, task.haggis.source, option + " requires haggis off");
     for (const auto& file : task.files) {
         const auto ext = file.value.extension();
         if (ext != ".sv" && ext != ".v")
@@ -153,6 +156,8 @@ void check_options(Task& task) {
             conflict(source, task.smart.source, "per-signal undriven requires smart off");
         if (task.veval.value != ToolUse::off)
             conflict(source, task.veval.source, "per-signal undriven requires veval off");
+        if (task.haggis.value != ToolUse::off)
+            conflict(source, task.haggis.source, "per-signal undriven requires haggis off");
         std::set<std::string> signals;
         for (const auto& setting : task.undriven_overrides)
             if (!signals.insert(setting.value.signal).second)
@@ -168,6 +173,8 @@ void check_options(Task& task) {
             conflict(source, task.smart.source, "clock-gate-contract requires smart off");
         if (task.veval.value != ToolUse::off)
             conflict(source, task.veval.source, "clock-gate-contract requires veval off");
+        if (task.haggis.value != ToolUse::off)
+            conflict(source, task.haggis.source, "clock-gate-contract requires haggis off");
     }
     if (task.certify.value && task.veval.value != ToolUse::off)
         conflict(task.certify.source, task.veval.source, "certify on requires veval off");
@@ -181,8 +188,13 @@ void check_options(Task& task) {
     if (mode == Mode::kind && task.level.value == Level::bit)
         conflict(task.mode.source, task.level.source,
                  "mode kind conflicts with level bit; expected level auto or word, or mode bmc or pdr");
-    if (task.smart.value == ToolUse::only && task.veval.value == ToolUse::only)
-        conflict(task.smart.source, task.veval.source, "smart only and veval only conflict; expected at most one tool set to only");
+    const Setting<ToolUse>* exclusive = nullptr;
+    for (const auto* tool : {&task.smart, &task.veval, &task.haggis}) {
+        if (tool->value != ToolUse::only) continue;
+        if (exclusive)
+            conflict(exclusive->source, tool->source, "expected at most one of smart, veval and haggis set to only");
+        exclusive = tool;
+    }
     // veval only checks each landing with mode, level, depth and properties (spec 25).
     if (task.smart.value == ToolUse::only) {
         const auto& only = task.smart.source;
@@ -289,6 +301,7 @@ void check_model(const Task& task) {
         {written(task.clock_gate_contract), "[options] clock-gate-contract"},
         {unless_off(task.smart), "[options] smart " + std::string(spelling(task.smart.value))},
         {unless_off(task.veval), "[options] veval " + std::string(spelling(task.veval.value))},
+        {unless_off(task.haggis), "[options] haggis " + std::string(spelling(task.haggis.value))},
         {task.mode.value == Mode::compose ? task.mode.source : std::nullopt, "[options] mode compose"}};
     for (const auto& [source, key] : rejected)
         if (source) throw Diagnostic{source->line, key + ": does not apply to BTOR2/AIGER input"};
@@ -302,6 +315,8 @@ void check_compose(Task& task) {
         conflict(mode, task.smart.source, "mode compose requires smart off");
     if (task.veval.value != ToolUse::off)
         conflict(mode, task.veval.source, "mode compose requires veval off");
+    if (task.haggis.value != ToolUse::off)
+        conflict(mode, task.haggis.source, "mode compose requires haggis off");
     if (task.clock_gate_contract)
         conflict(mode, task.clock_gate_contract->source, "mode compose conflicts with clock-gate-contract");
     if (task.depth)

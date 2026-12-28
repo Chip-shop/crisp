@@ -53,7 +53,7 @@ undriven seq top.bus_response
 Explicitly listed nets are exempt from the task default. Each must be wholly
 undriven and may appear only once per task. Nets connected through an `inout`
 port cannot be listed. Both frontends support per-signal policies for cycle-based,
-two-state checks with SMART and veval off, outside `mode compose`.
+two-state checks with SMART, veval and Haggis off, outside `mode compose`.
 
 ### Composed proofs (`mode compose`)
 
@@ -90,7 +90,7 @@ with the property and cuts relative to that instance. The task is `proved`
 only when an obligation proves the goal with `kind` or `pdr` and every
 obligation it depends on through `use` or `past` is proved. Otherwise it is `unknown`
 and names the first failing obligation; a refuted obligation never refutes
-the goal. `mode compose` requires `smart off` and `veval off`.
+the goal. `mode compose` requires `smart off`, `veval off` and `haggis off`.
 
 Obligations that do not depend on each other run at the same time, as many as
 `[resource] thread` allows; each may use the memory that `ram` gives. `timeout`
@@ -246,7 +246,7 @@ mode bmc
 depth 8
 ```
 
-Omit `[design] reset` and keep `smart` and `veval` off. Contracts exclude
+Omit `[design] reset` and keep `smart`, `veval` and `haggis` off. Contracts exclude
 `mode compose` because cutting gates or their generated state can invalidate
 the contract. See [the regression example](../tests/cases/clock-gate.salt).
 
@@ -284,7 +284,7 @@ a reset pulse between clock edges.
 
 Event slots and four-state values require `frontend slang`, `mode bmc`, an
 explicit `depth` and a single top in the `.v` or `.sv` sources. Use `level auto`
-or `level word`. Keep SMART and veval off. Model reset in RTL
+or `level word`. Keep SMART, veval and Haggis off. Model reset in RTL
 and omit `[design] reset`, clock gate contracts, `undriven const`, and
 per-signal undriven settings. The optional scalar lasso JSON format cannot
 represent all event and four-state expressions. This does not affect VCDs.
@@ -309,8 +309,37 @@ design. Crisp checks the original sources independently.
 
 Set `veval only` under `[options]` to lower
 assertions and check their landing instances. `veval on` also checks remaining
-assertions on the whole design. Crisp links its veval support into the checker.
+assertions on the whole design after any Haggis checks. Crisp links veval into the checker.
 Run `make test-veval` for the tests of veval.
+
+### Haggis
+
+Set `haggis on` in `[options]` to try interface contracts before whole-design
+checking. Crisp discovers the selected assertions first. With `veval on`, it
+sends Haggis only the undecided assertions, including the deepest available
+lowered product and local counterexample. With `veval off`, Crisp still tries
+to lower each assertion for Haggis and skips local solving.
+
+An omitted goal or an `unknown` verdict goes to the whole-design engine.
+Use `haggis only` to report those goals as unknown and stop. All stages share
+the task timeout. At most one of `smart`, `veval` and `haggis` may be set to
+`only`. Haggis defaults to `off` and supports single-clock RTL. For example,
+
+```ini
+[options]
+veval off
+haggis on
+certify on
+```
+
+With `certify on`, Crisp requires Haggis to report a certified proof and
+supply a Lean log for each proved goal. Whole-design certificate search
+covers only the remaining goals. See `crisp-out/<salt-name>[_<task>]/haggis/result.json`
+for verdicts and paths to replay files relative to the same directory.
+
+Crisp looks for Haggis v2 at `CRISP_HAGGIS`, beside `crisp`, on `PATH`, then
+in `dist/bin` under the parent of the binary directory. Run
+`tests/cases/haggis.sh` to test the protocol with a mock executable.
 
 ## Lasso certificates
 

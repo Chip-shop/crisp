@@ -17,6 +17,6 @@ struct Summary {
 };
 
 void export_hints(front::Task, const std::filesystem::path&, bool routes, std::size_t rounds = 0);
-void run(const front::Task&, Summary&, bool multiple_tasks);
+void run(front::Task, Summary&, bool multiple_tasks);
 
 } // namespace crisp::check

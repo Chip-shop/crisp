@@ -6,6 +6,9 @@
 #include "witness.hpp"
 #include "version.h"
 
+#include <json/json_parser.h>
+#include <util/message.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -781,32 +784,45 @@ struct LocalVacuity {
     fs::path directory;
 };
 
-struct VevalResult {
-    std::vector<Property> lines;   // one per assertion veval saw, in source order
+struct HaggisHint {
+    VevalLanding landing;
+    fs::path local_cex_vcd;
+};
+
+struct LocalResult {
+    std::vector<Property> lines;   // one per selected assertion, in source order
     std::set<std::string> decided; // conclusive local verdicts
     std::map<std::string, LocalVacuity> vacuity;
+    std::map<std::string, HaggisHint> hints;
     bool failed = false, timed_out = false;
     std::shared_ptr<ResidentChild> resident = std::make_shared<ResidentChild>();
 };
 
 // Lower in one worker; then check each landing in its own worker, deepest
 // first, moving up one level after a local counterexample (algorithm 1).
-VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::time_point deadline,
-                      const std::string& timeout, TaskProgress& progress) {
-    VevalResult result;
+void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadline,
+               const std::string& timeout, TaskProgress& progress, LocalResult& result) {
     std::string events;
     const auto lowered = run_worker(task, scratch, deadline, events, EngineRun::lower);
-    const auto lowering = read_events(events);
+    auto lowering = read_events(events);
+    if (result.lines.empty()) result.lines = std::move(lowering.properties);
     if (lowered.timed_out) {
         result.timed_out = true;
-        for (const auto& p : lowering.properties) result.lines.push_back({p.name, "unknown", timeout + " (veval)"});
-        return result;
+        for (auto& p : result.lines) p = {p.name, "unknown", timeout + " (veval)"};
+        return;
     }
-    if (!WIFEXITED(lowered.status) || WEXITSTATUS(lowered.status) != 0) {
-        result.failed = true;
-        return result;
+    if (lowered.status != 0) {
+        // With veval off, lowering supplies optional hints only.
+        result.failed = task.veval.value != front::ToolUse::off;
+        return;
     }
     const auto& jobs = lowering.landings;
+    if (task.haggis.value != front::ToolUse::off && task.veval.value != front::ToolUse::only)
+        for (const auto& job : jobs) {
+            auto& hint = result.hints[job.property];
+            if (job.depth >= hint.landing.depth) hint.landing = job;
+        }
+    if (task.veval.value == front::ToolUse::off) return;
     // The landings of a property are nested: an instance comes before the ones below it.
     std::map<std::string, std::vector<std::size_t>> chains;
     for (std::size_t i = 0; i < jobs.size(); ++i) chains[jobs[i].property].push_back(i);
@@ -847,6 +863,7 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         local.properties = {{job.wrapper + "." + job.label, task.veval.source}};
         local.smart = {front::ToolUse::off, {}};
         local.veval = {front::ToolUse::off, {}};
+        local.haggis = {front::ToolUse::off, {}};
         std::string local_events;
         const auto wait = local_check(*result.resident, local, dir, deadline, local_events, EngineRun::solve_primary);
         const auto checked = read_events(local_events);
@@ -872,11 +889,19 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
             decided[job.property] = {job.property, "passed",
                                      "passed in " + job.instance + " (veval), " + detail + context};
         } else if (status == "refuted") {
+            auto trace = dir / "0.vcd";
+            // publish_file moves its source. Keep the deepest trace beside its product until synthesis ends.
+            const auto hint = result.hints.find(job.property);
+            if (detail.empty() && hint != result.hints.end() && hint->second.landing.depth == job.depth) {
+                hint->second.local_cex_vcd = trace;
+                trace = dir / "publish.vcd";
+                fs::create_hard_link(hint->second.local_cex_vcd, trace);
+            }
             const auto wave = task_output_dir(task) / "veval" / file_name(job.property) / file_name(job.instance, ".vcd");
             if (!detail.empty()) {
                 detail = "local counterexample in " + job.instance + " (" + detail + ")" + context;
                 notes[job.property].push_back(detail);
-            } else if (publish_file(dir / "0.vcd", wave, deadline)) {
+            } else if (publish_file(trace, wave, deadline)) {
                 detail = "local counterexample in " + job.instance + " " + wave.string() + context;
                 notes[job.property].push_back(detail);
             } else {
@@ -897,28 +922,187 @@ VevalResult run_veval(const front::Task& task, const fs::path& scratch, Clock::t
         }
     }
 
-    for (const auto& p : lowering.properties) {
+    for (auto& p : result.lines) {
         if (const auto found = decided.find(p.name); found != decided.end()) {
-            result.lines.push_back(found->second);
+            p = found->second;
             result.decided.insert(p.name);
             continue;
         }
-        std::string detail;
-        if (p.status == "unlowered") detail = p.detail;
+        const bool unlowered = p.status == "unlowered";
+        std::string detail = unlowered ? p.detail : "";
         for (const auto& note : notes[p.name]) detail += (detail.empty() ? "" : "; ") + note;
         if (result.timed_out) detail = timeout + (detail.empty() ? "" : "; " + detail);
         else if (detail.empty()) detail = "no landing";
-        result.lines.push_back({p.name, "unknown", "veval: " + detail});
+        p.status = "unknown";
+        p.detail = "veval: " + detail;
         // In only mode this is the CLI's final decision. A deadline alone
         // supplies no evidence for landings that never returned a result.
         if (task.veval.value == front::ToolUse::only &&
-            (!result.timed_out || p.status == "unlowered" || !notes[p.name].empty()))
-            progress.record("final", result.lines.back());
+            (!result.timed_out || unlowered || !notes[p.name].empty()))
+            progress.record("final", p);
     }
-    return result;
 }
 
-void finish_local_vacuity(VevalResult& result, Deadline deadline, TaskProgress& progress) {
+// ---- Haggis v2 ----
+
+fs::path haggis_executable(const fs::path& bin) {
+    if (const char* path = std::getenv("CRISP_HAGGIS"); path && *path) return fs::absolute(path);
+    const auto sibling = bin / "haggis";
+    if (fs::is_regular_file(sibling) && ::access(sibling.c_str(), X_OK) == 0) return sibling;
+    if (auto path = find_on_path("haggis"); !path.empty()) return path;
+    return bin.parent_path() / "dist/bin/haggis";
+}
+
+// Only EBMC's selection determines the inventory. Lowering and synthesis can each omit goals.
+void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadline, LocalResult& local) {
+    fs::remove_all(task_output_dir(task) / "haggis");
+    std::string events;
+    const auto wait = run_worker(task, scratch, deadline, events, EngineRun::discover);
+    auto report = read_events(events);
+    if (!report.configuration.empty()) throw std::runtime_error(report.configuration);
+    if (!wait.timed_out && (wait.status != 0 || !report.announced)) {
+        for (const auto& error : report.undriven) std::cerr << "crisp: " << error << '\n';
+        throw std::runtime_error(ebmc_failed(scratch / "diagnostics.log", "Haggis assertion discovery"));
+    }
+    local.timed_out = wait.timed_out;
+    local.lines = std::move(report.properties);
+    if (wait.timed_out) {
+        for (auto& p : local.lines) p = {p.name, "unknown", "timeout during assertion discovery"};
+    } else if (!task.top && !local.lines.empty()) {
+        const auto& name = local.lines.front().name;
+        const auto top = name.substr(0, name.find('.'));
+        for (const auto& p : local.lines)
+            if (p.name.rfind(top + ".", 0) != 0) throw std::runtime_error("specify a single [design] top for Haggis");
+        task.top = front::Setting<std::string>{top, task.haggis.source};
+    }
+}
+
+jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline deadline,
+                     const fs::path& crisp, json_arrayt targets) {
+    const auto bin = crisp.parent_path();
+    auto ebmc = bin / "ebmc-slang";
+    if (!fs::is_regular_file(ebmc)) ebmc = bin / "ebmc";
+    if (!fs::is_regular_file(ebmc)) ebmc = find_on_path("ebmc-slang");
+    if (ebmc.empty()) ebmc = find_on_path("ebmc");
+    if (ebmc.empty()) throw std::runtime_error("Haggis requires ebmc-slang or ebmc");
+    const auto verilator = find_on_path("verilator");
+    json_objectt tools{{"crisp", json_stringt{crisp.string()}}, {"ebmc", json_stringt{ebmc.string()}},
+                       {"vmc_check", task.certify.value ? json_stringt{certification_tools().vmc_check} : jsont{}},
+                       {"verilator", verilator.empty() ? jsont{} : json_stringt{verilator}}};
+
+    json_arrayt files, includes, defines;
+    for (const auto& file : task.files) files.push_back(json_stringt{fs::absolute(file.value).string()});
+    for (const auto& dir : task.includes) includes.push_back(json_stringt{fs::absolute(dir.value).string()});
+    for (const auto& d : task.defines)
+        defines.push_back(json_stringt{d.value.name + (d.value.value ? "=" + *d.value.value : "")});
+    jsont reset;
+    if (task.reset)
+        reset = json_objectt{{"signal", json_stringt{task.reset->value.signal}},
+                             {"active_low", jsont::json_boolean(task.reset->value.polarity == front::Polarity::low)}};
+    json_objectt design{{"top", json_stringt{task.top->value}}, {"files", files}, {"includes", includes},
+                        {"defines", defines}, {"clock", task.clock ? json_stringt{task.clock->value} : jsont{}},
+                        {"reset", reset}, {"relaxed", jsont::json_boolean(task.rtl_mode.value == front::RtlMode::relaxed)}};
+    const auto left = std::chrono::ceil<std::chrono::seconds>(deadline - Clock::now()).count();
+    const auto jobs = task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
+    json_objectt options{{"certify", jsont::json_boolean(task.certify.value)},
+                         {"timeout_seconds", json_numbert{std::to_string(std::max<std::int64_t>(1, left))}},
+                         {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},
+                         {"max_rounds", json_numbert{"16"}}};
+    return json_objectt{{"version", json_numbert{"2"}}, {"design", design}, {"options", options}, {"tools", tools},
+                        {"workdir", json_stringt{(scratch / "haggis-work").string()}}, {"targets", std::move(targets)}};
+}
+
+// Replay files must survive moving the output directory. Reject symlinks at every level.
+bool replay_file(const fs::path& out, const fs::path& path) {
+    if (path.is_absolute() || path.string().find('\0') != std::string::npos) return false;
+    auto file = out;
+    for (const auto& part : path) {
+        file /= part;
+        if (part == ".." || fs::is_symlink(file)) return false;
+    }
+    return fs::is_regular_file(file);
+}
+
+void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
+                LocalResult& local, TaskProgress& progress) {
+    if (local.timed_out || local.lines.size() == local.decided.size()) return;
+    const auto crisp = current_executable();
+    const auto executable = haggis_executable(crisp.parent_path());
+    if (!fs::is_regular_file(executable) || ::access(executable.c_str(), X_OK) != 0)
+        throw std::runtime_error("Haggis executable not found at " + executable.string() + ". Set CRISP_HAGGIS");
+    const auto request = scratch / "haggis-request.json";
+    const auto out = scratch / "haggis-out";
+    const auto dest = task_output_dir(task) / "haggis";
+    std::map<std::string, Property*> pending;
+    json_arrayt targets;
+    for (auto& p : local.lines) {
+        if (local.decided.count(p.name)) continue;
+        pending.emplace(p.name, &p);
+        p.status = "unknown";
+        p.detail = "haggis: no result";
+        const auto& hint = local.hints[p.name];
+        const auto& job = hint.landing;
+        targets.push_back(json_objectt{
+            {"property", json_stringt{p.name}}, {"instance", json_stringt{job.instance}},
+            {"product", json_stringt{job.product.string()}}, {"wrapper", json_stringt{job.wrapper}},
+            {"label", json_stringt{job.label}}, {"local_cex_vcd", json_stringt{hint.local_cex_vcd.string()}}});
+    }
+    std::ofstream file(request);
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file << haggis_request(task, scratch, deadline, crisp, std::move(targets)) << '\n';
+    file.close();
+    const auto wait = run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
+                                      "--out", out.string()}, deadline);
+    if (wait.timed_out) {
+        local.timed_out = true;
+        for (auto& item : pending) item.second->detail = "haggis: task timeout";
+        return;
+    }
+    const int code = WIFEXITED(wait.status) ? WEXITSTATUS(wait.status) : -1;
+    jsont result;
+    null_message_handlert messages;
+    if (fs::is_symlink(out) || !replay_file(out, "result.json") ||
+        parse_json((out / "result.json").string(), messages, result) ||
+        !result["version"].is_number() || result["version"].value != "2" || !result["goals"].is_array()) {
+        if (code != 0 && code != 2 && code != 3)
+            throw std::runtime_error("Haggis failed (exit " + std::to_string(code) + ") without a valid result.json");
+        throw std::runtime_error("missing or invalid Haggis v2 result.json");
+    }
+    for (const auto& goal : to_json_array(result["goals"])) {
+        const auto& name = goal["property"].value;
+        const auto& verdict = goal["verdict"].value;
+        const auto found = pending.find(name);
+        if (!goal["property"].is_string() || found == pending.end() || !goal["verdict"].is_string() ||
+            (verdict != "proved" && verdict != "refuted" && verdict != "unknown") ||
+            !goal["certified"].is_boolean() || !goal["detail"].is_string())
+            throw std::runtime_error("invalid or unexpected goal in Haggis result.json: " + name);
+        for (const auto* key : {"proof_salt", "contract_sv", "lean_log", "violation_cex"}) {
+            const auto& path = goal[key];
+            if ((!path.is_null() && !path.is_string()) || (!path.value.empty() && !replay_file(out, path.value)))
+                throw std::runtime_error("invalid Haggis " + std::string(key) + " for " + name);
+        }
+        const auto& log = goal["lean_log"].value;
+        if (task.certify.value && verdict == "proved" &&
+            (!goal["certified"].is_true() || log.empty() || fs::file_size(out / log) == 0))
+            throw std::runtime_error("Haggis proof for " + name + " requires certified=true and a nonempty lean_log");
+        auto& p = *found->second;
+        pending.erase(found);
+        p.status = verdict;
+        p.detail = "haggis: " + goal["detail"].value;
+        if (verdict == "refuted" && !goal["violation_cex"].value.empty())
+            p.detail += " " + (dest / goal["violation_cex"].value).string();
+    }
+    // No verdict becomes visible until the entire response and all replay paths have passed validation.
+    fs::rename(out, dest);
+    for (const auto& p : local.lines) {
+        if (local.decided.count(p.name)) continue;
+        progress.record("haggis", p);
+        if (p.status != "unknown") local.decided.insert(p.name);
+        if (p.status != "unknown" || task.haggis.value == front::ToolUse::only) progress.record("final", p);
+    }
+}
+
+void finish_local_vacuity(LocalResult& result, Deadline deadline, TaskProgress& progress) {
     for (auto& line : result.lines) {
         const auto found = result.vacuity.find(line.name);
         if (found == result.vacuity.end()) continue;
@@ -1868,8 +2052,9 @@ Claim claim_of(const front::Task& task, const Property& p, const fs::path& witne
 // certify on, unbounded modes: run the engine, and after a tenth of the time also search for certificates of the
 // properties that are still open. With thread 1, the search takes the place of the engine. Returns the engine's end.
 Wait search_certificates(const front::Task& task, const fs::path& scratch, Clock::time_point start, Deadline deadline,
-                         EngineRun operation, Certifier& certifier, std::string& events) {
-    Worker engine(task, scratch, deadline, operation, {}, {});
+                         EngineRun operation, Certifier& certifier, std::string& events,
+                         const std::set<std::string>& skip) {
+    Worker engine(task, scratch, deadline, operation, skip, {});
     std::optional<Wait> wait;
     const auto ends = [&] { return wait || (wait = engine.poll(events)); };
     const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(2)); };
@@ -1988,7 +2173,7 @@ void export_hints(front::Task task, const fs::path& path, bool routes, std::size
         throw std::runtime_error("hint export timed out");
 }
 
-void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
+void run(front::Task task, Summary& summary, bool multiple_tasks) {
     const auto start = Clock::now();
     const auto max_seconds = std::chrono::duration_cast<std::chrono::seconds>(Clock::time_point::max() - start);
     const auto seconds = std::min<std::uint64_t>(task.timeout_seconds.value, max_seconds.count());
@@ -2019,10 +2204,12 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         summary.incomplete = true;
         std::cout << (timed_out ? "  unknown  " + timeout + " before assertion discovery\n" : "  no assertions\n");
     };
-    // veval on / only (spec 25).
-    VevalResult local;
-    if (task.veval.value != front::ToolUse::off) {
-        local = run_veval(task, scratch.path, deadline, timeout, progress);
+    LocalResult local;
+    const bool veval_only = task.veval.value == front::ToolUse::only;
+    const bool haggis = !veval_only && task.haggis.value != front::ToolUse::off;
+    if (haggis) discover_haggis(task, scratch.path, deadline, local);
+    if (!local.timed_out && (haggis ? !local.lines.empty() : task.veval.value != front::ToolUse::off)) {
+        run_veval(task, scratch.path, deadline, timeout, progress, local);
         if (local.failed) {
             summary.error = true;
             if (constant_oob_rejected(task, scratch.path / "diagnostics.log")) return;
@@ -2031,14 +2218,26 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             if (log.peek() != std::ifstream::traits_type::eof()) std::cerr << log.rdbuf();
             return;
         }
-        if (task.veval.value == front::ToolUse::only) {
-            finish_local_vacuity(local, deadline, progress);
-            for (const auto& line : local.lines) print_line(line, summary, start);
-            if (local.lines.empty()) none_checked(local.timed_out);
-            return;
-        }
     }
-    local.resident->close(); // the whole-design check needs the memory
+    if (!veval_only) local.resident->close(); // release memory before the next tool
+    if (haggis) run_haggis(task, scratch.path, deadline, local, progress);
+    const auto finish_local = [&](bool all) {
+        finish_local_vacuity(local, deadline, progress);
+        for (const auto& line : local.lines) {
+            if (!all && !local.decided.count(line.name)) continue;
+            print_line(line, summary, start);
+            if (task.certify.value && line.status == "proved") {
+                std::cout << "  certificate  " << line.name << "  VERIFIED SAFE  haggis\n";
+                progress.record("certificate", {line.name, "VERIFIED SAFE", "haggis", "not applicable"});
+            }
+        }
+    };
+    if (veval_only || task.haggis.value == front::ToolUse::only ||
+        (haggis && (local.timed_out || local.lines.size() == local.decided.size()))) {
+        finish_local(true);
+        if (local.lines.empty()) none_checked(local.timed_out);
+        return;
+    }
     std::optional<Certifier> certifier;
     if (task.certify.value) certifier.emplace(task, scratch.path, timeout, task.thread.value);
     const bool search = task.certify.value && task.mode.value != front::Mode::bmc;
@@ -2055,7 +2254,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
         }
         const auto operation = lasso_json_enabled() ? EngineRun::solve_with_lasso : EngineRun::solve;
         if (!search) return run_worker(task, scratch.path, deadline, events, operation, local.decided);
-        return search_certificates(task, scratch.path, start, deadline, operation, *certifier, events);
+        return search_certificates(task, scratch.path, start, deadline, operation, *certifier, events, local.decided);
     }();
     auto reports = read_events(events);
     // Like check_options, but known only once the design is elaborated.
@@ -2083,7 +2282,7 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
             std::cerr << "crisp: EBMC terminated by signal " << WTERMSIG(wait.status) << '\n';
     }
     if (wait.timed_out) {
-        // The whole-design run may stop before it announces the assertions that veval left to it.
+        // The whole-design run may stop before it announces the remaining assertions.
         std::set<std::string> announced = local.decided;
         for (const auto& p : properties) announced.insert(p.name);
         for (const auto& line : local.lines)
@@ -2189,8 +2388,6 @@ void run(const front::Task& task, Summary& summary, bool multiple_tasks) {
     }
     if (certifier) certifier->run(claims, deadline);
     for (const auto& name : certified) certifier->report(name, progress, summary);
-    finish_local_vacuity(local, deadline, progress);
-    for (const auto& line : local.lines)
-        if (local.decided.count(line.name)) print_line(line, summary, start);
+    finish_local(false);
 }
 } // namespace crisp::check

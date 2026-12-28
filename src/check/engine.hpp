@@ -27,7 +27,7 @@ using Deadline = std::chrono::steady_clock::time_point;
 // control reports the verdict of a composed proof's control, with no witness.
 // trigger is vacuity on the SAT backend. certify writes a certificate of a verdict to SCRATCH/cert.
 enum class EngineRun {
-    validate_reset, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, routes, instances, control, certify
+    validate_reset, discover, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, routes, instances, control, certify
 };
 
 // certify on: one check of a proof, and what it needs to be certified.
@@ -80,7 +80,7 @@ struct Resident;
 std::shared_ptr<Resident> open_resident(const front::Task&);
 
 // Returns false when the task's undriven policy rejects the design. A solve
-// run leaves out the assertions named in skip (veval decided them). With a
+// run leaves out the assertions named in skip (a plugin decided them). With a
 // resident session, the task's design comes from the session.
 bool run_engine(const front::Task&, const std::filesystem::path& scratch, Reporter, EngineRun, Deadline,
                 const std::set<std::string>& skip = {},

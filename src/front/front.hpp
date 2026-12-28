@@ -85,8 +85,8 @@ struct Task {
     std::vector<Setting<Parameter>> params;
     Setting<Mode> mode{Mode::automatic, {}};
     Setting<Level> level{Level::automatic, {}};
-    // SMART and veval run only when written (spec 25, 1.9; spec 1 table).
-    Setting<ToolUse> smart{ToolUse::off, {}}, veval{ToolUse::off, {}};
+    // Plugins run only when written (spec 25, 1.9; spec 1 table).
+    Setting<ToolUse> smart{ToolUse::off, {}}, veval{ToolUse::off, {}}, haggis{ToolUse::off, {}};
     Setting<Undriven> undriven{Undriven::seq, {}};
     std::vector<Setting<UndrivenOverride>> undriven_overrides;
     // Strict uses slang-strict, or standalone slang before native EBMC.

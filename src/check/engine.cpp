@@ -1120,8 +1120,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         if (task.reset) throw std::runtime_error("event slots conflict with [design] reset");
         if (!task.undriven_overrides.empty())
             throw std::runtime_error("event slots conflict with per-signal undriven settings");
-        if (task.smart.value != front::ToolUse::off || task.veval.value != front::ToolUse::off)
-            throw std::runtime_error("event slots require smart off and veval off");
+        if (task.smart.value != front::ToolUse::off || task.veval.value != front::ToolUse::off ||
+            task.haggis.value != front::ToolUse::off)
+            throw std::runtime_error("event slots require smart off, veval off and haggis off");
     }
     if (operation == EngineRun::instances) {
         for (const auto& name : module_instances(*system)) {
@@ -1194,7 +1195,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         if (!task.obligations.empty()) reporter.send(index, "location", p.location.as_string());
     }
     reporter.send(0, "announced");
-    if (ids.empty()) return;
+    if (ids.empty() || operation == EngineRun::discover) return;
 
     const auto publish_vacuity = [&](const irep_idt& id, const std::string& value) {
         reporter.send(ids.at(id), "vacuity", value);
