@@ -58,19 +58,24 @@ for t, label in zip(r["targets"], labels):
         assert t["local_cex_vcd"] == ""
 
 out.mkdir(exist_ok=True)
-goal = dict(property=r["targets"][0]["property"], verdict="proved", certified=cert, detail="interface contract")
+goal = dict(property=r["targets"][0]["property"], verdict="proved", certified=cert,
+            detail="interface contract", violation_cex=None)
 result = dict(version=2, goals=[goal])
 if cert:
     (out / "proofs").mkdir()
     goal.update(lean_log="proofs/lean.log", proof_salt="proofs/proof.salt", contract_sv="proofs/contract.sv")
-    for key in ("lean_log", "proof_salt", "contract_sv"):
+    for key in ("proof_salt", "contract_sv"):
         (out / goal[key]).write_text("mock replay\n")
+    (out / goal["lean_log"]).write_text("VERIFIED SAFE\n")
 if case in ("unknown", "local"): goal["verdict"] = "unknown"
 if case == "unlowered": result["goals"] = []
 if case == "refuted":
     goal.update(verdict="refuted", violation_cex="violation.cex")
     (out / "violation.cex").write_text("trace\n")
 if case == "uncertified": goal["certified"] = False
+if case == "rejected": (out / goal["lean_log"]).write_text("REJECTED\n")
+if case == "no-plan": goal["proof_salt"] = None
+if case == "no-witness": goal.update(verdict="refuted", certified=False, violation_cex="")
 if case == "missing": del goal["lean_log"]
 if case == "empty": (out / goal["lean_log"]).write_text("")
 if case == "escape":
@@ -84,9 +89,11 @@ if case == "absent": goal["lean_log"] = "missing.log"
 if case == "unexpected": goal["property"] = "other"
 if case == "duplicate": result["goals"].append(goal)
 if case == "version": result["version"] = "2"
-if case == "failure": sys.exit(9)
 (out / "result.json").write_text(json.dumps(result))
-sys.exit({"refuted": 2, "unknown": 3}.get(goal["verdict"], 0))
+if case == "failure":
+    print("  unvalidated  proved  ")
+    sys.exit(9)
+sys.exit({"refuted": 3, "unknown": 2}.get(goal["verdict"], 0))
 PY
 chmod +x haggis
 
@@ -134,10 +141,13 @@ run 0 certified
 grep -Fq 'reset_top.u_child.p_small  proved' out
 grep -Fq 'certificate  reset_top.u_child.p_small  VERIFIED SAFE  haggis' out
 [[ -s $dest/result.json && -s $dest/proofs/lean.log ]]
-for bad in uncertified missing empty escape absolute symlink absent unexpected duplicate version failure; do
+for bad in uncertified missing empty rejected no-plan no-witness escape absolute symlink absent \
+           unexpected duplicate version failure; do
     run 2 "$bad"
     case $bad in
-        uncertified|missing|empty) grep -Fq 'requires certified=true and a nonempty lean_log' err ;;
+        uncertified|missing|empty|rejected) grep -Fq 'requires certified=true and VERIFIED SAFE in lean_log' err ;;
+        no-plan) grep -Fq 'missing Haggis proof_salt' err ;;
+        no-witness) grep -Fq 'missing Haggis violation_cex' err ;;
         escape) grep -Fq 'invalid Haggis violation_cex' err ;;
         absolute) grep -Fq 'invalid Haggis contract_sv' err ;;
         symlink) grep -Fq 'invalid Haggis proof_salt' err ;;
@@ -190,4 +200,23 @@ haggis on
 EOF
 run 2 compose
 grep -Fq 'mode compose requires haggis off' err
+
+# The plugin would let the undriven input change between cycles.
+cat >test.salt <<EOF
+[files]
+$root/tests/cases/undriven-temporal.sv
+[design]
+top undriven_temporal
+[options]
+properties undriven_temporal.p_stable
+undriven const
+mode kind
+depth 5
+haggis only
+EOF
+run 3 constant
+grep -Fq 'haggis: undriven const is unsupported' out
+sed -i 's/haggis only/haggis on/' test.salt
+run 0 constant
+grep -Fq 'undriven_temporal.p_stable  proved' out
 echo 'Haggis v2 cases passed.'

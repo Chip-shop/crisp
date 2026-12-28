@@ -794,6 +794,7 @@ struct LocalResult {
     std::set<std::string> decided; // conclusive local verdicts
     std::map<std::string, LocalVacuity> vacuity;
     std::map<std::string, HaggisHint> hints;
+    bool constant_undriven = false;
     bool failed = false, timed_out = false;
     std::shared_ptr<ResidentChild> resident = std::make_shared<ResidentChild>();
 };
@@ -965,6 +966,7 @@ void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadli
         throw std::runtime_error(ebmc_failed(scratch / "diagnostics.log", "Haggis assertion discovery"));
     }
     local.timed_out = wait.timed_out;
+    local.constant_undriven = task.undriven.value == front::Undriven::constant && !report.undriven.empty();
     local.lines = std::move(report.properties);
     if (wait.timed_out) {
         for (auto& p : local.lines) p = {p.name, "unknown", "timeout during assertion discovery"};
@@ -1002,7 +1004,8 @@ jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline 
     json_objectt design{{"top", json_stringt{task.top->value}}, {"files", files}, {"includes", includes},
                         {"defines", defines}, {"clock", task.clock ? json_stringt{task.clock->value} : jsont{}},
                         {"reset", reset}, {"relaxed", jsont::json_boolean(task.rtl_mode.value == front::RtlMode::relaxed)}};
-    const auto left = std::chrono::ceil<std::chrono::seconds>(deadline - Clock::now()).count();
+    // Leave the fractional second for Haggis to write partial results before the hard stop.
+    const auto left = std::chrono::floor<std::chrono::seconds>(deadline - Clock::now()).count();
     const auto jobs = task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
     json_objectt options{{"certify", jsont::json_boolean(task.certify.value)},
                          {"timeout_seconds", json_numbert{std::to_string(std::max<std::int64_t>(1, left))}},
@@ -1026,6 +1029,18 @@ bool replay_file(const fs::path& out, const fs::path& path) {
 void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
                 LocalResult& local, TaskProgress& progress) {
     if (local.timed_out || local.lines.size() == local.decided.size()) return;
+    // Protocol v2 models undriven nets as fresh inputs. A changing input can
+    // refute a property that holds when the same net is constant.
+    if (local.constant_undriven) {
+        for (auto& p : local.lines) {
+            if (local.decided.count(p.name)) continue;
+            p.status = "unknown";
+            p.detail = "haggis: undriven const is unsupported";
+            progress.record("haggis", p);
+            if (task.haggis.value == front::ToolUse::only) progress.record("final", p);
+        }
+        return;
+    }
     const auto crisp = current_executable();
     const auto executable = haggis_executable(crisp.parent_path());
     if (!fs::is_regular_file(executable) || ::access(executable.c_str(), X_OK) != 0)
@@ -1052,20 +1067,23 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     file << haggis_request(task, scratch, deadline, crisp, std::move(targets)) << '\n';
     file.close();
     const auto wait = run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
-                                      "--out", out.string()}, deadline);
+                                      "--out", out.string()}, deadline, [] {
+        // Only publish validated verdicts. The plugin also prints its scratch paths.
+        if (!std::freopen("/dev/null", "w", stdout)) throw os_error("redirect Haggis output");
+    });
     if (wait.timed_out) {
         local.timed_out = true;
         for (auto& item : pending) item.second->detail = "haggis: task timeout";
         return;
     }
     const int code = WIFEXITED(wait.status) ? WEXITSTATUS(wait.status) : -1;
+    if (code != 0 && code != 2 && code != 3)
+        throw std::runtime_error("Haggis failed (exit " + std::to_string(code) + ")");
     jsont result;
     null_message_handlert messages;
     if (fs::is_symlink(out) || !replay_file(out, "result.json") ||
         parse_json((out / "result.json").string(), messages, result) ||
         !result["version"].is_number() || result["version"].value != "2" || !result["goals"].is_array()) {
-        if (code != 0 && code != 2 && code != 3)
-            throw std::runtime_error("Haggis failed (exit " + std::to_string(code) + ") without a valid result.json");
         throw std::runtime_error("missing or invalid Haggis v2 result.json");
     }
     for (const auto& goal : to_json_array(result["goals"])) {
@@ -1081,10 +1099,20 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             if ((!path.is_null() && !path.is_string()) || (!path.value.empty() && !replay_file(out, path.value)))
                 throw std::runtime_error("invalid Haggis " + std::string(key) + " for " + name);
         }
-        const auto& log = goal["lean_log"].value;
-        if (task.certify.value && verdict == "proved" &&
-            (!goal["certified"].is_true() || log.empty() || fs::file_size(out / log) == 0))
-            throw std::runtime_error("Haggis proof for " + name + " requires certified=true and a nonempty lean_log");
+        if (verdict != "unknown") {
+            const std::string key = verdict == "proved" ? "proof_salt" : "violation_cex";
+            const auto& path = goal[key].value;
+            if (path.empty() || fs::file_size(out / path) == 0)
+                throw std::runtime_error("missing Haggis " + key + " for " + name);
+        }
+        if (goal["certified"].is_true() || (task.certify.value && verdict == "proved")) {
+            const auto& log = goal["lean_log"].value;
+            std::ifstream in(out / log);
+            std::string answer;
+            if (verdict != "proved" || !goal["certified"].is_true() || log.empty() ||
+                !std::getline(in >> std::ws, answer) || answer != "VERIFIED SAFE" || !(in >> std::ws).eof())
+                throw std::runtime_error("Haggis proof for " + name + " requires certified=true and VERIFIED SAFE in lean_log");
+        }
         auto& p = *found->second;
         pending.erase(found);
         p.status = verdict;

@@ -332,10 +332,15 @@ haggis on
 certify on
 ```
 
+If the design has undriven nets and uses `undriven const`, Crisp skips Haggis
+because v2 assumes fresh values each cycle. Remaining goals go to whole-design
+checking with `haggis on` and stay unknown with `haggis only`.
+
 With `certify on`, Crisp requires Haggis to report a certified proof and
-supply a Lean log for each proved goal. Whole-design certificate search
-covers only the remaining goals. See `crisp-out/<salt-name>[_<task>]/haggis/result.json`
-for verdicts and paths to replay files relative to the same directory.
+supply a Lean log containing only `VERIFIED SAFE` for each proved goal.
+Whole-design certificate search covers only the remaining goals.
+See `crisp-out/<salt-name>[_<task>]/haggis/result.json` for verdicts and paths
+to replay files relative to the same directory.
 
 Crisp looks for Haggis v2 at `CRISP_HAGGIS`, beside `crisp`, on `PATH`, then
 in `dist/bin` under the parent of the binary directory. Run
