@@ -24,15 +24,32 @@ namespace
 struct itemt
 {
   std::set<std::string> names;
-  std::string label, clock;
+  std::string label, clock, source;
+  std::vector<SourceRange> paths;
   bool disable = false, call = false;
 
   // The proxy needs declarations before slang can bind the item. Collect
-  // only unqualified frozen names, including names in select bounds. A
-  // scoped or escaped name cannot be replayed as a plain proxy declaration.
+  // ordinary frozen names, including names in select bounds.
   void collect(const SyntaxNode &node)
   {
     using K = SyntaxKind;
+    if(auto *path = node.as_if<ScopedNameSyntax>())
+    {
+      // A direct child read becomes one escaped proxy identifier. Its
+      // valueText is the relative path used by the frozen symbol table.
+      if(
+        path->separator.rawText() != "." ||
+        path->left->kind != K::IdentifierName ||
+        path->right->kind != K::IdentifierName ||
+        path->getFirstToken().kind != parsing::TokenKind::Identifier ||
+        path->getLastToken().kind != parsing::TokenKind::Identifier)
+        refuse("expected a simple child signal");
+      names.emplace(
+        std::string(path->getFirstToken().rawText()) + "." +
+        std::string(path->getLastToken().rawText()));
+      paths.push_back(path->sourceRange());
+      return;
+    }
     if(node.kind == K::SystemName)
     {
       // Do not bind potentially stateful system calls in a frozen design.
@@ -83,8 +100,9 @@ struct itemt
     if(text.find('`') != std::string::npos)
       refuse("compiler directive or macro in injection");
     SourceManager sources;
-    auto tree = SyntaxTree::fromFileInMemory(
-      "module __item;\n" + text + "\nendmodule\n", sources);
+    const std::string prefix = "module __item;\n";
+    source = prefix + text + "\nendmodule\n";
+    auto tree = SyntaxTree::fromFileInMemory(source, sources);
     auto &units = tree->root().as<CompilationUnitSyntax>().members;
     auto *m =
       units.size() == 1 ? units[0]->as_if<ModuleDeclarationSyntax>() : nullptr;
@@ -126,6 +144,17 @@ struct itemt
     if(spec.disable)
       collect(*spec.disable);
     collect(*spec.expr);
+    source.resize(prefix.size() + text.size());
+    for(auto it = paths.rbegin(); it != paths.rend(); ++it)
+    {
+      auto pos = it->start().offset();
+      auto length = it->end().offset() - pos;
+      auto name = source.substr(pos, length);
+      if(!names.count(name))
+        refuse("expected a simple child signal");
+      source.replace(pos, length, "\\" + name + " ");
+    }
+    source.erase(0, prefix.size());
   }
 };
 
@@ -175,6 +204,15 @@ void loweringt::snapshot(const InstanceSymbol &instance)
   if(auto *clock = current.clock ? current.clock : domain.signal)
   {
     s.clock = clock->name;
+    // Check the hierarchy once per input origin, not once per instance.
+    const auto origin = ctx.design.input_origins.find(clock);
+    if(origin != ctx.design.input_origins.end())
+    {
+      auto [it, fresh] = shared_origins.try_emplace(origin->second);
+      if(fresh)
+        it->second = sva.shared_clock(clock);
+      s.shared_clock = it->second;
+    }
     s.mixed |= instance.body.find(clock->name) != clock;
   }
   for(const auto &member : instance.body.members())
@@ -319,7 +357,7 @@ try
       if(!flat && item.disable)
         refuse("disable iff across instance clocks");
       names.insert(item.names.begin(), item.names.end());
-      text += items[j].text + "\n";
+      text += item.source + "\n";
       result.owners.push_back(i);
     }
     if(text.empty())
@@ -330,6 +368,25 @@ try
     std::string source = "module __inject;\n";
     for(const auto &name : names)
     {
+      if(auto dot = name.find('.'); dot != std::string::npos)
+      {
+        const auto child = id2string(instance) + "." + name.substr(0, dot);
+        const auto signal = name.substr(dot + 1);
+        const auto owner = order.owner(child + "." + signal);
+        if(
+          owner >= order.instances.size() ||
+          order.instances[owner].first != child)
+          refuse("unknown child " + child);
+        const auto &members =
+          scopes.at(order.instances[owner].second).declarations;
+        const auto decl = members.find(signal);
+        const auto suffix = " " + signal + ";\n";
+        if(decl == members.end() || !decl->second.ends_with(suffix))
+          refuse("expected a plain child signal " + name);
+        source += decl->second.substr(0, decl->second.size() - suffix.size()) +
+                  " \\" + name + " ;\n";
+        continue;
+      }
       auto decl = scope.declarations.find(name);
       if(decl == scope.declarations.end() || decl->second.empty())
         refuse("unsupported or unknown signal " + name);
@@ -368,6 +425,13 @@ try
     std::vector<irep_idt> ids;
     check_proxy(*tops.front(), scope);
     design_indext index;
+    // The proxy has no ports. Restore only a clock proved common to the
+    // whole hierarchy when the original design was open.
+    if(!flat && scope.shared_clock)
+    {
+      auto *signal = tops.front()->body.find(clock);
+      index.input_origins.emplace(signal, signal);
+    }
     for(const auto &var : tops.front()->body.membersOfType<VariableSymbol>())
       if(scope.nonconstant_initializers.contains(var.name))
         index.unavailable_defaults.insert(&var);

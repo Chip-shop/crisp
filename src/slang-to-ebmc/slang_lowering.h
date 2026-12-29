@@ -18,6 +18,7 @@ struct slang_scopet
   std::set<std::string, std::less<>> nonconstant_initializers;
   std::string clock;
   std::optional<exprt> default_disable;
+  bool shared_clock = false;
   bool mixed = false, disabled = false, invalid_default = false;
 };
 using slang_scopest = std::map<irep_idt, slang_scopet>;
@@ -91,6 +92,7 @@ class loweringt
   lowering_contextt ctx;
   messaget message;
   slang_scopest *scopes = nullptr;
+  std::map<const Symbol *, bool> shared_origins;
   analysis::AnalysisManager *analysis_manager = nullptr;
 
   module_contextt current;

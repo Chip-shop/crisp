@@ -10,7 +10,6 @@
 #include <util/message.h>
 
 #include <algorithm>
-#include <atomic>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
@@ -104,11 +103,11 @@ void enter_worker(const front::Task& task, const fs::path& scratch, const fs::pa
 
 [[noreturn]] void worker(const front::Task& task, const fs::path& scratch, const fs::path& tmp, Reporter reporter,
                          EngineRun operation, Deadline deadline, const std::set<std::string>& skip,
-                         const ObligationInputs& obligation) {
+                         const ObligationInputs& obligation, Resident* resident) {
     int status = 2;
     try {
         enter_worker(task, scratch, tmp);
-        if (run_engine(task, scratch, reporter, operation, deadline, skip, obligation)) status = 0;
+        if (run_engine(task, scratch, reporter, operation, deadline, skip, obligation, resident)) status = 0;
     } catch (const std::bad_alloc&) {
         std::fputs("EBMC exhausted available memory\n", stderr);
     } catch (const std::exception& error) {
@@ -128,25 +127,27 @@ void enter_worker(const front::Task& task, const fs::path& scratch, const fs::pa
 class Worker {
 public:
     Worker(const front::Task& task, const fs::path& scratch, Deadline deadline, EngineRun operation,
-           const std::set<std::string>& skip, const ObligationInputs& obligation)
-        : tmp_(scratch, "tmp.XXXXXX"), deadline_(deadline) {
+           const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident = nullptr)
+        : tmp_(scratch, "tmp.XXXXXX"), deadline_(deadline), end_(resident ? end_group : end_session) {
         std::cout.flush();
         std::cerr.flush();
-        pid_ = fork_session();
+        std::fflush(nullptr);
+        pid_ = resident ? fork_group() : fork_session();
         if (pid_ == 0) {
             pipe_.close_end(0);
-            worker(task, scratch, tmp_.path, {pipe_.fd[1]}, operation, deadline, skip, obligation);
+            worker(task, scratch, tmp_.path, {pipe_.fd[1]}, operation, deadline, skip, obligation, resident);
         }
         pipe_.close_end(1);
     }
     Worker(const Worker&) = delete;
     Worker& operator=(const Worker&) = delete;
     ~Worker() {
-        if (pid_ > 0) try { end_session(pid_); } catch (const std::exception&) {}
+        if (pid_ > 0) try { end_(pid_); } catch (const std::exception&) {}
     }
 
     Wait wait(std::string& events) {
-        const auto wait = wait_session(std::exchange(pid_, -1), deadline_, [&] { pipe_.drain(events); });
+        const auto wait_for = end_ == end_group ? wait_group : wait_session;
+        const auto wait = wait_for(std::exchange(pid_, -1), deadline_, [&] { pipe_.drain(events); });
         pipe_.drain(events);
         return wait;
     }
@@ -158,7 +159,7 @@ public:
         if (!exited && Clock::now() < deadline_) return std::nullopt;
         Wait wait;
         wait.timed_out = !exited;
-        wait.status = end_session(std::exchange(pid_, -1));
+        wait.status = end_(std::exchange(pid_, -1));
         pipe_.drain(events);
         return wait;
     }
@@ -173,6 +174,7 @@ private:
     Scratch tmp_;
     Pipe pipe_;
     Deadline deadline_;
+    int (*end_)(pid_t);
     pid_t pid_ = -1;
 };
 
@@ -183,7 +185,7 @@ Wait run_worker(const front::Task& task, const fs::path& scratch,
 }
 
 // Spec 52: one resident child for consecutive checks with the same files,
-// top, reset, cuts and monitor contents. The child answers each
+// top and reset. The child answers each
 // request on the event pipe and ends the answer with resident-done, or with
 // resident-fallback when the session cannot answer it exactly; that check
 // then runs on the per-check path, and the next one opens a new session.
@@ -198,10 +200,10 @@ bool resident_allowed(const front::Task& local) {
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 
-[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter, const std::vector<std::string>& cuts) {
+[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter) {
     std::shared_ptr<Resident> session;
     try {
-        session = open_resident(task, cuts, reporter);
+        session = open_resident(task, ResidentMode::live);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "resident session: %s\n", error.what());
     } catch (...) {
@@ -254,15 +256,12 @@ public:
     ~ResidentChild() { close(); }
 
     Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
-                EngineRun operation, const std::vector<std::string>& cuts, const std::string& monitor,
-                const std::atomic_bool* stop) {
+                EngineRun operation) {
         auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
                                       (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
         for (const auto& file : task.files) key += "\n" + file.value.string();
-        if (pid_ > 0 && (key != key_ || cuts != cuts_ || monitor != monitor_)) close();
-        if (pid_ <= 0) start(task, dir, cuts);
-        cuts_ = cuts;
-        monitor_ = monitor;
+        if (pid_ > 0 && key != key_) close();
+        if (pid_ <= 0) start(task, dir);
         key_ = key;
         std::ostringstream line;
         line << static_cast<int>(operation) << ' ' << static_cast<int>(task.mode.value) << ' '
@@ -292,7 +291,7 @@ public:
                 close();
                 return Outcome::fallback;
             }
-            if ((stop && *stop) || Clock::now() >= deadline) {
+            if (Clock::now() >= deadline) {
                 events = buffer_;
                 close();
                 return Outcome::timed_out;
@@ -316,7 +315,7 @@ public:
     }
 
 private:
-    void start(const front::Task& task, const fs::path& dir, const std::vector<std::string>& cuts) {
+    void start(const front::Task& task, const fs::path& dir) {
         tmp_.emplace(dir, "resident.XXXXXX");
         pipe_.emplace();
         int pair[2];
@@ -340,14 +339,13 @@ private:
             } catch (...) {
                 ::_exit(2);
             }
-            serve_resident(task, pair[1], {pipe_->fd[1]}, cuts);
+            serve_resident(task, pair[1], {pipe_->fd[1]});
         }
         ::close(pair[1]);
         pipe_->close_end(1);
     }
 
-    std::string key_, buffer_, monitor_;
-    std::vector<std::string> cuts_;
+    std::string key_, buffer_;
     pid_t pid_ = -1;
     int requests_ = -1;
     std::optional<Pipe> pipe_;
@@ -356,23 +354,14 @@ private:
 
 // Use the resident session where it can answer exactly, otherwise a fresh worker.
 Wait local_check(ResidentChild& resident, const front::Task& local, const fs::path& dir, Deadline deadline,
-                 std::string& events, EngineRun operation, const ObligationInputs& inputs = {},
-                 const std::string& monitor = {}, const std::atomic_bool* stop = nullptr) {
-    // A preprocessor directive can pull in changing files outside the monitor.
-    if (resident_allowed(local) && monitor.find('`') == std::string::npos) {
-        Wait wait;
-        const auto outcome = resident.run(local, dir, deadline, events, operation, inputs.cuts, monitor, stop);
-        wait.timed_out = outcome == ResidentChild::Outcome::timed_out;
-        if (outcome != ResidentChild::Outcome::fallback) return wait;
+                 std::string& events, EngineRun operation) {
+    if (resident_allowed(local)) {
+        const auto outcome = resident.run(local, dir, deadline, events, operation);
+        if (outcome != ResidentChild::Outcome::fallback)
+            return {0, outcome == ResidentChild::Outcome::timed_out};
         events.clear();
     }
-    Worker worker(local, dir, deadline, operation, {}, inputs);
-    if (!stop) return worker.wait(events);
-    while (!*stop) {
-        if (auto result = worker.poll(events)) return *result;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return worker.stop(events);
+    return run_worker(local, dir, deadline, events, operation);
 }
 
 void check_options(const front::Task& task) {
@@ -441,6 +430,7 @@ struct TaskEvents {
     std::string unsupported;             // the obligation could not be checked in this build
     std::vector<std::string> instances;  // EngineRun::instances
     std::vector<std::string> cuts;       // EBMC E47 records, "<name>:<width> state|net"
+    std::string injection_error;
     std::string cut_error;               // EBMC E47 rejected a cut pattern
     std::map<std::size_t, std::string> locations;
     DesignAssumptions assumptions;
@@ -496,6 +486,7 @@ TaskEvents read_events(const std::string& events) {
             result.configuration = detail;
         else if (status == "ebmc")
             result.ebmc = detail;
+        else if (status == "injection-error") result.injection_error = detail;
         else if (status == "unsupported")
             result.unsupported = detail;
         else if (status == "instance")
@@ -986,15 +977,16 @@ fs::path checker_socket(const fs::path& scratch) {
     return path.native().size() < sizeof(sockaddr_un::sun_path) ? path : path.lexically_relative(fs::current_path());
 }
 
-// One query per connection. Only the server thread owns the hot worker.
-// A different monitor is a different design, even at the same file path.
+// One query per connection. Keep the server single-threaded so it can
+// fork a private copy of the elaborated design for each check.
 class CheckerServer {
     const front::Task& task;
     const fs::path scratch, path;
     Deadline limit;
     int listener = -1;
-    std::atomic_bool stop{false};
-    std::thread thread;
+    Pipe control;
+    pid_t pid = -1;
+    unsigned query = 0;
 
     static std::string reply(const std::string& status, const std::string& detail, const jsont& vcd = {}) {
         std::ostringstream out;
@@ -1003,7 +995,7 @@ class CheckerServer {
         return out.str();
     }
 
-    std::string check(const std::string& line, ResidentChild& resident, const fs::path& dir) {
+    std::string check(const std::string& line, Resident* base, int client) {
         jsont q;
         null_message_handlert messages;
         std::istringstream input(line);
@@ -1043,23 +1035,56 @@ class CheckerServer {
         ObligationInputs inputs;
         if (!q["cuts"].is_array()) return reply("unsupported", "expected cuts array");
         for (const auto& cut : to_json_array(q["cuts"])) inputs.cuts.push_back(text(cut));
-        std::string monitor;
-        if (!q["assumes_sv"].is_null()) {
-            const auto file = fs::absolute(text(q["assumes_sv"]));
-            if (!fs::is_regular_file(file)) return reply("unsupported", "missing " + file.string());
-            std::ifstream in(file);
-            if (!in) return reply("unsupported", "cannot read " + file.string());
-            monitor.assign(std::istreambuf_iterator<char>(in), {});
-            local.files.push_back({file, task.haggis.source});
+        if (!q["inject"].is_null()) {
+            if (!q["inject"].is_array()) return reply("unsupported", "expected inject array");
+            for (const auto& entry : to_json_array(q["inject"])) {
+                if (!entry.is_object()) return reply("unsupported", "expected injection object");
+                if (!entry["item"].is_string()) return reply("unsupported", "expected injection item");
+                auto item = entry["item"].value;
+                const auto start = item.find_first_not_of(" \t\r\n");
+                if (start == std::string::npos || item.find('\0') != std::string::npos)
+                    return reply("unsupported", "invalid injection item");
+                // Both frontends require a unique label for an appended property.
+                if (item.compare(start, 6, "assume") == 0 && item.find_first_of(" \t\r\n", start) == start + 6)
+                    item = "__crisp_assume_" + std::to_string(inputs.inject.size()) + ": " + item;
+                inputs.inject.emplace_back(text(entry["module"]), item);
+            }
         }
         const auto& vcd = q["vcd_out"];
         if (!vcd.is_null()) text(vcd);
-        fs::create_directory(dir);
-        std::string events;
-        const auto wait = local_check(resident, local, dir, deadline, events, EngineRun::solve_primary,
-                                      inputs, monitor, &stop);
-        if (wait.timed_out) return reply("unknown", "checker timeout");
-        const auto result = read_events(events);
+        Scratch work(scratch, "query.XXXXXX");
+        const auto& dir = work.path;
+        Wait wait;
+        TaskEvents result;
+        const bool monitor = !q["assumes_sv"].is_null();
+        if (monitor) text(q["assumes_sv"]);
+        auto* session = monitor && inputs.inject.empty() ? nullptr : base;
+        for (;;) {
+            if (Clock::now() >= deadline) return reply("unknown", "checker timeout");
+            if (session) inputs.query = query++;
+            else if (monitor) {
+                const auto file = fs::absolute(q["assumes_sv"].value);
+                if (!fs::is_regular_file(file)) return reply("unsupported", "missing " + file.string());
+                if (!std::ifstream(file)) return reply("unsupported", "cannot read " + file.string());
+                local.files.push_back({file, task.haggis.source});
+                inputs.inject.clear();
+            }
+            std::string events;
+            Worker worker(local, dir, deadline, EngineRun::solve_primary, {}, inputs, session);
+            pollfd cancel[] = {{control.fd[0], POLLIN, 0}, {client, 0, 0}};
+            for (;;) {
+                if (auto done = worker.poll(events)) {
+                    wait = *done;
+                    break;
+                }
+                if (::poll(cancel, 2, 2) > 0) return reply("unknown", "checker timeout");
+            }
+            if (wait.timed_out) return reply("unknown", "checker timeout");
+            result = read_events(events);
+            if (!session || !monitor || result.injection_error.empty()) break;
+            session = nullptr; // retry with the monitor within the original deadline
+        }
+        if (!result.injection_error.empty()) return reply("unsupported", result.injection_error);
         for (const auto& reason : {result.cut_error, result.configuration, result.unsupported})
             if (!reason.empty()) return reply("unsupported", reason);
         if (wait.status != 0) {
@@ -1079,21 +1104,34 @@ class CheckerServer {
     }
 
     bool ready(int fd, short events) const {
-        pollfd p{fd, events, 0};
-        while (!stop && Clock::now() < limit) {
-            const int n = ::poll(&p, 1, 20);
-            if (n > 0) return p.revents & events;
+        pollfd p[] = {{fd, events, 0}, {control.fd[0], POLLIN, 0}};
+        while (Clock::now() < limit) {
+            const int n = ::poll(p, 2, 20);
+            if (n > 0) return !p[1].revents && (p[0].revents & events);
             if (n < 0 && errno != EINTR) break;
         }
         return false;
     }
 
     void serve() {
-        ResidentChild resident;
-        unsigned index = 0;
+        std::shared_ptr<Resident> base;
+        auto local = task;
+        local.mode.value = front::Mode::pdr; // opening is independent of the outer task's mode
+        local.depth.reset();
+        if (resident_allowed(local)) {
+            try {
+                base = open_resident(local, ResidentMode::fork_base);
+            } catch (...) {
+                // The standalone worker will report any elaboration failure.
+            }
+        }
         while (ready(listener, POLLIN)) {
             const int fd = ::accept(listener, nullptr, nullptr);
             if (fd < 0) continue;
+            if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+                ::close(fd);
+                continue;
+            }
             std::string line, response;
             char block[8192];
             while (ready(fd, POLLIN)) {
@@ -1103,7 +1141,7 @@ class CheckerServer {
                 const auto end = line.find('\n');
                 if (end == std::string::npos) continue;
                 try {
-                    response = check(line.substr(0, end), resident, scratch / ("query-" + std::to_string(index++)));
+                    response = check(line.substr(0, end), base.get(), fd);
                 } catch (const std::invalid_argument& e) {
                     response = reply("unsupported", e.what());
                 } catch (const std::exception& e) {
@@ -1131,10 +1169,31 @@ public:
         listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
         if (listener < 0) throw os_error("create checker socket");
         try {
+            for (int fd : control.fd)
+                if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) throw os_error("configure checker control");
             if (::fcntl(listener, F_SETFD, FD_CLOEXEC) < 0 ||
                 ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0 || ::listen(listener, 16) < 0)
                 throw os_error("listen on checker socket");
-            thread = std::thread([this] { serve(); });
+            std::cout.flush();
+            std::cerr.flush();
+            std::fflush(nullptr);
+            pid = fork_group();
+            if (pid == 0) {
+                control.close_end(1);
+                try {
+                    Scratch tmp(scratch, "resident.XXXXXX");
+                    const auto cwd = fs::current_path();
+                    enter_worker(task, tmp.path, tmp.path);
+                    fs::current_path(cwd);
+                    serve();
+                } catch (...) {
+                    ::_exit(2);
+                }
+                ::_exit(0);
+            }
+            control.close_end(0);
+            ::close(listener);
+            listener = -1;
         } catch (...) {
             ::close(listener);
             ::unlink(path.c_str());
@@ -1142,10 +1201,12 @@ public:
         }
     }
 
+    CheckerServer(const CheckerServer&) = delete;
+    CheckerServer& operator=(const CheckerServer&) = delete;
     ~CheckerServer() {
-        stop = true;
-        thread.join();
-        ::close(listener);
+        // EOF cancels an active worker. Bound shutdown even during elaboration.
+        control.close_end(1);
+        wait_group(pid, Clock::now() + std::chrono::milliseconds(100));
         ::unlink(path.c_str());
     }
 };

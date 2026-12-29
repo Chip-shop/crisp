@@ -95,7 +95,12 @@ for t, label in zip(properties, labels):
 if case == "socket":
     assert 18 <= seconds <= 21
     replies = []
-    def query(expected, **options):
+    hot = os.environ["CRISP_RESIDENT"] == "on"
+    base = None
+    number = 0
+    def query(expected, *, dump=False, **options):
+        global base, number
+        before = set(Path("dumps").glob("*.txt"))
         req = dict(goal=properties[0]["name"], cuts=[], assumes_sv=None, mode="kind",
                    depth=2, timeout_seconds=15, vcd_out=None)
         req.update(options)
@@ -108,30 +113,54 @@ if case == "socket":
         assert isinstance(response["detail"], str)
         assert response["vcd"] == (req["vcd_out"] if expected == "refuted" else None)
         if response["vcd"]: assert "$enddefinitions" in Path(response["vcd"]).read_text()
+        if hot and dump:
+            [added] = set(Path("dumps").glob("*.txt")) - before
+            pid, counter = added.stem.split("-")
+            if base is None: base = pid
+            assert pid == base and int(counter) == number, (req, added, base, number)
+        if hot and (not req["assumes_sv"] or req.get("inject")):
+            number += 1
         replies.append(json.dumps(response, sort_keys=True).replace(str(scratch), "<scratch>"))
         return response["detail"]
 
-    query("proved")
-    query("unknown", goal="handshake_top.limit")
     cuts = ["u_consumer.valid", "u_consumer.data"]
-    query("refuted", cuts=cuts, depth=5, vcd_out=str(scratch / "trace.vcd"))
+    query("proved", dump=True)
+    query("refuted", cuts=cuts, depth=5, vcd_out=str(scratch / "trace.vcd"), dump=True)
+    query("refuted", cuts=cuts[:1], dump=True)
+    query("proved", inject=None, dump=True)
+    Path("stall-solver").touch()
+    assert query("unknown", timeout_seconds=1, dump=True) == "checker timeout"
+    Path("stall-solver").unlink()
+    query("proved", dump=True)
+    assert "missing" in query("unsupported", cuts=["u_consumer.missing"])
+    query("proved", dump=True)
+    query("unknown", goal="handshake_top.limit")
     query("refuted", cuts=cuts, depth=8)
-    query("refuted", cuts=cuts, mode="pdr", depth=None)
+    query("refuted", cuts=cuts, mode="pdr", depth=None, dump=True)
     monitor = scratch / "monitor.sv"
     monitor.write_text("""module constrain(input clk);
     assume property (@(posedge clk) !handshake_top.u_consumer.valid);
 endmodule
 bind handshake_top constrain restrict_valid(clk);
 """)
+    inject = [dict(module=top, item="assume property (@(posedge clk) !u_consumer.valid);")]
+    query("proved", cuts=cuts, inject=inject, dump=True)
+    query("proved", cuts=cuts, inject=inject, assumes_sv=str(monitor), dump=True)
+    invalid = [dict(module=top, item="invalid")]
+    query("unsupported", cuts=cuts, inject=invalid)
+    query("proved", cuts=cuts, assumes_sv=str(monitor), inject=invalid)
+    query("refuted", cuts=cuts, dump=True)
     query("proved", cuts=cuts, assumes_sv=str(monitor))
     query("proved", cuts=cuts, assumes_sv=str(monitor), depth=8)
     monitor.write_text(monitor.read_text().replace("!handshake_top.u_consumer.valid", "1'b1"))
     query("refuted", cuts=cuts, depth=5, assumes_sv=str(monitor))
-    assert "missing" in query("unsupported", cuts=["u_consumer.missing"])
+    query("proved", dump=True)
     assert "absent" in query("unsupported", goal="handshake_top.absent")
     monitor.write_text("module broken(;")
     assert query("unsupported", assumes_sv=str(monitor))
-    query("proved")
+    query("proved", dump=True)
+    for bad in (1, [1], [{}], [dict(module="", item="a")], [dict(module=top, item=1)]):
+        query("unsupported", inject=bad)
     Path(os.environ["CRISP_RESIDENT"]).write_text("\n".join(replies))
 if case == "stall":
     time.sleep(20)
@@ -277,14 +306,18 @@ grep -Fq "haggis: composed from obligation target" out
 cmp "$dest/diagnostics.json" <(printf opaque)
 cp handshake.sv base.sv
 sed -i '/consumer u_consumer/a\    reg [5:0] c = 0; always @(posedge clk) if (c != 0) c <= c + 1;\n    limit: assert property (@(posedge clk) c < 30);' handshake.sv
-echo "properties $name" >>test.salt
-mkdir dumps
-CRISP_RESIDENT=on CRISP_DUMP_DIR=$PWD/dumps run 0 socket
-# Three depths/engines on a cut model share a worker.
-compgen -G 'dumps/*-2.txt' >/dev/null
-CRISP_RESIDENT=off run 0 socket
+printf 'level word\nproperties %s\n' "$name" >>test.salt
+mkdir dumps solver
+cat >solver/yices-smt2 <<EOF
+#!/bin/sh
+if test -f "$PWD/stall-solver"; then exec sleep 30; fi
+exec "$(command -v yices-smt2)" "\$@"
+EOF
+chmod +x solver/yices-smt2
+CRISP_RESIDENT=on CRISP_DUMP_DIR=$PWD/dumps run 0 socket "$PWD/solver:$PATH"
+CRISP_RESIDENT=off run 0 socket "$PWD/solver:$PATH"
 diff -u on off
-sed -i '$d' test.salt
+sed -i '/^level word/d; $d' test.salt
 mv base.sv handshake.sv
 # A stalled local solver must yield before the search, which uses
 # its entire allowance and publishes after expiry. Composition still has time.
