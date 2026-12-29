@@ -36,78 +36,68 @@ request, out = Path(path), Path(directory)
 scratch = request.parent
 assert scratch.is_absolute() and request.name == "haggis-request.json" and out == scratch / "haggis-out"
 r = json.loads(request.read_text())
-assert r.keys() == {"version", "design", "options", "tools", "workdir", "targets"}
-assert r["version"] == 2 and Path(r["workdir"]) == scratch / "haggis-work"
-local = case in ("local", "refuted")
+assert r.keys() == {"version", "problem", "search"} and type(r["version"]) is int and r["version"] == 3
+problem, search = r["problem"], r["search"]
+assert problem.keys() == {"design", "properties"}
 fixture, top, labels = {
     "local": ("resident", "resident_top", ["p_three"]),
-    "refuted": ("resident", "resident_top", ["p_three"]),
+    "bug": ("resident", "resident_top", ["p_three"]),
     "blame": ("resident", "resident_top", ["p_three"]),
     "unknown": ("spurious", "even_top", ["p_even"]),
     "unlowered": ("clocks", "two_clocks", ["p_a", "p_b"]),
     "constant": ("constant", "undriven_temporal", ["p_stable"]),
+    "missing": ("two", "two_top", ["p_one", "p_two"]),
     "partial": ("two", "two_top", ["p_one", "p_two"]),
     "multiple": ("two", "two_top", ["p_one", "p_two"]),
 }.get(case, ("handshake", "handshake_top", ["same_word"]))
 handshake = fixture == "handshake"
 source = Path.cwd() / "handshake.sv" if handshake else root / f"tests/cases/veval-{fixture}.sv"
 if case == "constant": source = root / "tests/cases/undriven-temporal.sv"
-assert r["design"] == dict(top=top, files=[str(source)],
+assert problem["design"] == dict(top=top, files=[str(source)],
     includes=[str(root / "tests/cases")] if handshake else [], defines=["CHECK", "WIDTH=4"] if handshake else [],
     clock="clk" if handshake else None, reset=dict(signal="rst", active_low=False) if handshake else None, relaxed=True), r
-seconds = r["options"]["timeout_seconds"]
+seconds = search["timeout_seconds"]
 assert type(seconds) is int and 1 <= seconds <= 30
-assert r["options"] == dict(timeout_seconds=seconds, jobs=4, max_depth=4, max_rounds=16)
-tools = r["tools"]
+tools = search["tools"]
+assert search == dict(timeout_seconds=seconds, jobs=4, max_depth=4, max_rounds=16,
+                      tools=tools, workdir=str(scratch / "haggis-work"))
 assert Path(tools["crisp"]) == root / "build/crisp"
 assert Path(tools["ebmc"]).is_absolute() and os.access(tools["ebmc"], os.X_OK)
 assert tools["verilator"] == shutil.which("verilator")
 assert tools.keys() == {"crisp", "ebmc", "verilator"}
-assert len(r["targets"]) == len(labels), r
-for t, label in zip(r["targets"], labels):
-    assert t.keys() == {"property", "instance", "product", "wrapper", "label", "local_cex_vcd"}
-    if case == "unlowered":
-        assert t["property"] == f"{top}.{label}" and all(not v for k, v in t.items() if k != "property")
-        continue
-    if case == "constant":
-        assert t["property"] == f"{top}.{label}"
+properties = problem["properties"]
+assert len(properties) == len(labels), r
+for t, label in zip(properties, labels):
+    if case in ("unlowered", "constant"):
+        assert t == dict(name=f"{top}.{label}", hint=None), t
         continue
     child = "u_consumer" if handshake else "u_child"
-    assert t["property"] == f"{top}.{child}.{label}" and t["instance"] == f"{top}.{child}", t
-    product = Path(t["product"])
-    assert product.parent == scratch / "veval" and t["label"] == label
-    assert f"module {t['wrapper']}(" in product.read_text() and f"{label}: assert" in product.read_text()
-    if local:
-        vcd = Path(t["local_cex_vcd"])
+    cex = None
+    if case == "local":
+        vcd = Path(t["hint"]["cex"]["vcd"])
         assert vcd.parent.parent == scratch / "veval" and vcd.name == "0.vcd" and "$enddefinitions" in vcd.read_text()
-    else:
-        assert t["local_cex_vcd"] == ""
+        cex = dict(vcd=str(vcd), scope="resident_child_spec")
+    assert t == dict(name=f"{top}.{child}.{label}", hint=dict(instance=f"{top}.{child}", cex=cex)), t
 
 out.mkdir(exist_ok=True)
-def candidate(t):
-    name = t["property"]
+(out / "diagnostics.json").write_bytes(b'{ "extra": [ 1, 2 ] }\n')
+outcomes = []
+for t in properties:
+    name = t["name"]
     target = dict(name="target", goal=name, mode="kind", depth=2, cuts=[], uses=[])
-    return dict(property=name, verdict="plan", detail="interface contract", violation_cex="",
-                plan=dict(goal=name, contract_sv="", obligations=[target]))
-
-goal = candidate(r["targets"][0])
-result = dict(version=2, goals=[goal])
-if case in ("unknown", "local"): goal["verdict"] = "unknown"
-if case == "unlowered": result["goals"] = []
-if case == "multiple":
-    second = candidate(r["targets"][1])
-    second["plan"]["obligations"][0].update(mode="pdr", depth=None)
-    result["goals"].append(second)
-    del goal["plan"]["obligations"][0]["depth"]
-if case in ("refuted", "constant", "escape-witness", "no-witness"):
-    goal.update(verdict="refuted", violation_cex="violation.cex")
-    (out / "violation.cex").write_text("trace\n")
-    if case == "escape-witness": goal["violation_cex"] = "../escape"
-    if case == "no-witness": goal["violation_cex"] = ""
-if goal["verdict"] != "plan":
-    del goal["plan"]
-elif handshake:
-    plan = goal["plan"]
+    plan = dict(kind="plan", goal=name, contract_sv=None, obligations=[target])
+    outcomes.append(dict(property=name, outcome=plan))
+result = dict(version=3, outcomes=outcomes)
+goal = outcomes[0]
+if case in ("unknown", "local", "bug", "constant", "unlowered", "partial", "reason", "wrong-zero"):
+    for entry in (outcomes[1:] if case == "partial" else outcomes):
+        entry["outcome"] = dict(kind="unknown", reason="" if case == "reason" else "no contract")
+elif case == "multiple":
+    target.update(mode="pdr", depth=None)
+    del plan["contract_sv"]
+elif case == "missing":
+    outcomes.pop()
+elif handshake and case != "null":
     plan["contract_sv"] = "plans/0/contract.sv"
     path = out / plan["contract_sv"]
     path.parent.mkdir(parents=True)
@@ -127,7 +117,7 @@ bind handshake_top monitor haggis_c0(clk, rst);
     target.update(uses=["c0"], cuts=["u_consumer.valid", "u_consumer.data"])
     lemma = dict(name="c0", goal=f"{top}.haggis_c0.c0", mode="kind", depth=2, cuts=[], uses=[])
     plan["obligations"].insert(0, lemma)
-    if case == "forged": goal.update(verdict="proved", certified=True)
+    if case in ("proved", "refuted"): plan["kind"] = case
     if case == "mismatch": plan["goal"] = lemma["goal"]
     if case == "empty": plan["obligations"] = []
     if case == "duplicate-name": target["name"] = "c0"
@@ -135,6 +125,12 @@ bind handshake_top monitor haggis_c0(clk, rst);
     if case == "cycle": target["uses"] = ["target"]
     if case == "mode": target["mode"] = "bmc"
     if case == "depth": target["depth"] = 0
+    if case == "no-depth": del target["depth"]
+    if case == "fraction": target["depth"] = 1.5
+    if case == "pdr-depth": target["mode"] = "pdr"
+    if case == "empty-goal": target["goal"] = ""
+    if case == "bad-uses": target["uses"] = "c0"
+    if case == "empty-path": plan["contract_sv"] = ""
     if case == "cuts": target["cuts"] = [1]
     if case == "bad-cut": target["cuts"] = ["u_consumer.missing"]
     if case == "escape": plan["contract_sv"] = "../escape"
@@ -143,21 +139,27 @@ bind handshake_top monitor haggis_c0(clk, rst);
     if case == "symlink":
         path.unlink()
         path.symlink_to(request)
-if case in ("escape", "escape-witness"): (out.parent / "escape").write_text("outside")
-if case == "unexpected": goal["property"] = "other"
-if case == "duplicate": result["goals"].append(goal)
-if case == "version": result["version"] = "2"
+if case == "escape": (out.parent / "escape").write_text("outside")
+if case == "unexpected": outcomes.append(dict(goal, property="other"))
+if case == "no-property": del goal["property"]
+if case == "duplicate": outcomes.append(goal)
+if case == "null": (out / "diagnostics.json").write_bytes(b"opaque")
+if case == "version": result["version"] = "3"
+if case == "float-version": result["version"] = 3.0
+if case == "no-outcomes": del result["outcomes"]
+if case == "empty-outcomes": outcomes.clear()
 (out / "result.json").write_text(json.dumps(result))
-if case == "failure":
+if case.startswith("exit-"):
     print("  unvalidated  proved  ")
-    sys.exit(9)
-sys.exit({"refuted": 3, "unknown": 2}.get(goal["verdict"], 0))
+    sys.exit(int(case.split("-")[1]))
+if case == "wrong-zero": sys.exit(0)
+sys.exit(2 if any(e["outcome"]["kind"] == "unknown" for e in outcomes) else 0)
 PY
 chmod +x haggis
 
 run() {
     local expected=$1 status=0
-    CASE=$2 "$root/build/crisp" test.salt >out 2>err || status=$?
+    PATH="${3:-$PATH}" CASE=$2 "$root/build/crisp" test.salt >out 2>err || status=$?
     if [[ $status != "$expected" ]]; then
         echo "$2 expected $expected, got $status" >&2
         cat out err >&2
@@ -181,9 +183,10 @@ run 3 local
 grep -Fq 'proved in resident_top.u_child (veval)' out
 grep -Fq 'resident_top.u_child.p_three  unknown' out
 grep -Fq '1 task, 2 proved, 0 passed, 0 refuted, 1 unknown' out
-run 1 refuted
-grep -Eq "resident_top.u_child.p_three  refuted .*$dest/violation.cex" out
-[[ -s $dest/violation.cex ]]
+grep -Fq 'haggis: no contract' out
+echo 'properties resident_top.u_child.p_bound' >>test.salt
+CRISP_HAGGIS="$work/missing" run 0 decided
+[[ ! -e $dest ]]
 
 cat >test.salt <<EOF
 [resource]
@@ -206,7 +209,15 @@ EOF
 name=handshake_top.u_consumer.same_word
 proof=$dest/plans/0/proof.salt
 report=$dest/compose-0/compose-report.md
+mkdir no-verilator
+ln -s "$(command -v python3)" "$(command -v ltl2tgba)" no-verilator/
+ln -s /bin/false no-verilator/ebmc
+run 0 null "$PWD/no-verilator"
+grep -Fq "$name  proved" out
+grep -Fq "haggis: composed from obligation target" out
+cmp "$dest/diagnostics.json" <(printf opaque)
 run 0 plain
+cmp "$dest/diagnostics.json" <(printf '%s\n' '{ "extra": [ 1, 2 ] }')
 grep -Fq "$name  proved" out
 grep -Fq 'target uses c0' "$report"
 grep -Fq 'u_consumer.data:4 net' "$report"
@@ -236,27 +247,28 @@ CRISP_VMC_CHECK=/bin/false run 3 rejected
 grep -Fq 'certificate did not verify' out
 grep -Fq 'Verdict: **unknown**' "$report"
 grep -Fq "$name  unknown" out
-for bad in bogus assume bad-cut mismatch empty duplicate-name forward cycle mode depth cuts escape absolute symlink absent; do
+for bad in bogus assume bad-cut; do
     run 3 "$bad"
     grep -Fq "$name  unknown" out
     grep -Fq 'haggis: plan did not compose' out
     if grep -Fq 'VERIFIED SAFE' out; then exit 1; fi
-    case $bad in
-        assume) grep -Fq 'contract changed the design assumptions' out ;;
-        mismatch) grep -Fq 'plan.goal does not match property' out ;;
-        escape|absolute|symlink|absent) grep -Fq 'invalid Haggis contract_sv' out ;;
-    esac
+    if [[ $bad == assume ]]; then grep -Fq 'contract changed the design assumptions' out; fi
 done
-for bad in forged no-witness escape-witness unexpected duplicate version failure; do
+for bad in mismatch empty duplicate-name forward cycle mode depth no-depth fraction pdr-depth cuts bad-uses empty-goal \
+           escape absolute symlink absent empty-path proved refuted unexpected no-property duplicate \
+           version float-version no-outcomes empty-outcomes reason wrong-zero exit-1 exit-2 exit-3; do
     run 2 "$bad"
     case $bad in
-        no-witness) grep -Fq 'missing Haggis violation_cex' err ;;
-        escape-witness) grep -Fq 'invalid Haggis violation_cex' err ;;
-        forged|unexpected|duplicate) grep -Fq 'unexpected goal in Haggis result.json' err ;;
-        version) grep -Fq 'invalid Haggis v2 result.json' err ;;
-        failure) grep -Fq 'Haggis failed (exit 9)' err ;;
+        mismatch) grep -Fq 'plan.goal does not match property' err ;;
+        escape|absolute|symlink|absent|empty-path) grep -Fq 'invalid Haggis contract_sv' err ;;
+        proved|refuted) grep -Fq 'invalid Haggis outcome' err ;;
+        unexpected|no-property|duplicate) grep -Fq 'unexpected Haggis property' err ;;
+        *version|*outcomes) grep -Fq 'invalid Haggis v3 result.json' err ;;
+        reason) grep -Fq 'missing Haggis reason' err ;;
+        exit-2|wrong-zero) grep -Fq 'exit code disagrees' err ;;
+        exit-*) grep -Fq "Haggis failed (exit ${bad#exit-})" err ;;
     esac
-    if grep -Eq 'VERIFIED SAFE|  proved  ' out || [[ -e $dest ]]; then exit 1; fi
+    if grep -Eq 'VERIFIED SAFE|  proved  ' out; then exit 1; fi
 done
 
 salt resident resident_top <<'EOF'
@@ -265,6 +277,16 @@ properties resident_top.u_child.p_three
 certify on
 haggis only
 EOF
+run 3 bug
+grep -Fq 'resident_top.u_child.p_three  unknown' out
+grep -Fq 'haggis: no contract' out
+sed -i 's/haggis only/haggis on/' test.salt
+run 1 bug
+grep -Fq 'resident_top.u_child.p_three  refuted' out
+echo 'undriven const' >>test.salt
+run 1 bug
+grep -Fq 'resident_top.u_child.p_three  refuted' out
+sed -i 's/haggis on/haggis only/' test.salt
 run 1 blame
 grep -Fq 'certificate  resident_top.u_child.p_three  VERIFIED CEX' out
 grep -Fq '1 task, 0 proved, 0 passed, 1 refuted' out
@@ -278,7 +300,7 @@ EOF
 run 0 unknown
 grep -Fq 'even_top.u_child.p_even  proved' out
 
-# Lowering fails on two sampling clocks. Both omitted goals must still reach EBMC.
+# Lowering fails on two sampling clocks. Both unknown goals must still reach EBMC.
 salt clocks two_clocks <<'EOF'
 [options]
 frontend native
@@ -287,7 +309,7 @@ EOF
 run 0 unlowered
 grep -Fq '1 task, 2 proved' out
 
-# An omitted goal needs a whole-design certificate. The plugin proof must be counted exactly once.
+# An unknown goal needs a whole-design certificate. The plugin proof must be counted exactly once.
 salt two two_top <<'EOF'
 [options]
 mode kind
@@ -296,6 +318,8 @@ properties two_top.u_child.*
 certify on
 haggis on
 EOF
+run 2 missing
+grep -Fq 'missing Haggis outcome for two_top.u_child.p_two' err
 run 0 partial
 grep -Fq "certificate  two_top.u_child.p_one  VERIFIED SAFE  $dest/compose-0/cert/" out
 grep -Fq 'certificate  two_top.u_child.p_two  VERIFIED SAFE  crisp-out/test/cert/' out
@@ -315,7 +339,7 @@ EOF
 run 2 compose
 grep -Fq 'mode compose requires haggis off' err
 
-# The plugin would let the undriven input change between cycles.
+# Whole-design fallback respects constant undriven nets.
 cat >test.salt <<EOF
 [resource]
 thread 8
@@ -332,8 +356,8 @@ depth 5
 haggis only
 EOF
 run 3 constant
-grep -Fq 'haggis: refutation incompatible with undriven const' out
+grep -Fq 'haggis: no contract' out
 sed -i 's/haggis only/haggis on/' test.salt
 run 0 constant
 grep -Fq 'undriven_temporal.p_stable  proved' out
-echo 'Haggis v2 cases passed.'
+echo 'Haggis v3 cases passed.'

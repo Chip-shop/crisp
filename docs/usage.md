@@ -315,23 +315,28 @@ Run `make test-veval` for the tests of veval.
 ### Haggis
 
 Set `haggis on` in `[options]` to try interface contracts before whole-design
-checking. Crisp discovers the selected assertions first. With `veval on`, it
-sends Haggis only the undecided assertions, including the deepest available
-lowered product and local counterexample. With `veval off`, Crisp still tries
-to lower each assertion for Haggis and skips local solving.
+checking. Crisp skips Haggis when no assertions remain undecided. Protocol
+v3 separates the design and pending properties (`problem`) from resource
+limits and tool paths (`search`). Crisp tries to lower each property for an
+instance hint even with `veval off`. With `veval on`, a local counterexample
+can supply a VCD and its wrapper scope together.
 
-Haggis v2 can return a proof plan, a refutation with a counterexample, or
-`unknown`. Crisp validates each plan and runs its own Composer in-process
-on the original design with the proposed contract. Each obligation must
-use only earlier obligations. The proof must establish the exact requested
-assertion. With `certify on`, Crisp also requires its own certificate to pass
-Lean's `vmc-check` with `VERIFIED SAFE`.
+Haggis returns one plan or `unknown` with a reason per property. Exit 0
+means all plans and exit 2 means at least one unknown. A malformed response,
+missing or duplicate property, or inconsistent exit code fails the task.
 
-An omitted goal, an invalid or unsuccessful plan, a failed certificate, or
-an `unknown` verdict goes to the whole-design engine with `haggis on`.
-Use `haggis only` to report those goals as unknown and stop. All stages share
-the task timeout. At most one of `smart`, `veval` and `haggis` may be set to
-`only`. Haggis defaults to `off` and supports single-clock RTL. For example,
+Crisp validates each plan and runs Composer in-process on the original
+design with the optional contract. Each obligation may use only earlier
+obligations. The proof must establish the exact requested assertion. With
+`certify on`, Crisp also checks the certificate with Lean's `vmc-check`.
+
+With `haggis on`, the whole-design engine checks any property left open by
+`unknown`, a failed obligation, or a failed certificate. It can prove or
+refute the property under the task's own settings, including `undriven const`.
+Use `haggis only` to report unresolved properties as unknown and stop.
+All stages share the task timeout. At most one of `smart`, `veval` and
+`haggis` may be set to `only`. Haggis defaults to `off` and supports single-clock RTL.
+For example,
 
 ```ini
 [options]
@@ -340,18 +345,14 @@ haggis on
 certify on
 ```
 
-With `undriven const`, Crisp ignores direct Haggis refutations because v2
-allows undriven nets to change each cycle. Crisp checks plans with the task's
-own undriven setting. A failed obligation alone leaves the goal open. A
-verified counterexample of the whole design (`VERIFIED CEX`) refutes it.
-
 Under `crisp-out/<salt-name>[_<task>]/haggis/`, `result.json` records the
-plugin response. Replay plan `i` with `crisp plans/<i>/proof.salt` from that
-directory. See `compose-<i>/compose-report.md` for the obligations and
+plugin response. Crisp preserves `diagnostics.json` unchanged for inspection
+without parsing it. Replay plan `i` with `crisp plans/<i>/proof.salt` from
+that directory. See `compose-<i>/compose-report.md` for the obligations and
 `compose-<i>/cert/` for certificate bundles. The task's progress file records
 the final verdicts, including any whole-design checks.
 
-Crisp looks for Haggis v2 at `CRISP_HAGGIS`, beside `crisp`, on `PATH`, then
+Crisp looks for Haggis v3 at `CRISP_HAGGIS`, beside `crisp`, on `PATH`, then
 in `dist/bin` under the parent of the binary directory. Run
 `tests/cases/haggis.sh` to test the protocol with a mock executable.
 

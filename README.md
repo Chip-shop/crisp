@@ -74,9 +74,10 @@ Beyond the basic engines:
 
 - `mode compose` builds a proof from cut obligations, each proved on its own.
 - `smart on` mines extra assertions with Rust MALT ([Chip-shop/malt](https://github.com/Chip-shop/malt)).
-- [`haggis on`](docs/usage.md#haggis) asks Haggis for interface contracts and proof plans
-  for undecided assertions. Crisp composes each plan in-process and, with `certify on`,
-  checks the proof with Lean's `vmc-check`. Set `CRISP_HAGGIS` to override the executable.
+- [`haggis on`](docs/usage.md#haggis) asks Haggis v3 for proof plans for undecided
+  assertions. Crisp checks plans in-process, verifies certificates with Lean's
+  `vmc-check` when `certify on`, and runs whole-design checks on unresolved
+  assertions. Only Crisp decides verdicts. Set `CRISP_HAGGIS` to override the executable.
 - `veval on` splits the check hierarchically with veval ([Chip-shop/slice](https://github.com/Chip-shop/slice)).
 
 Everything else (task-file details, `rtl-mode`, the slang frontend, optional components and their tests,

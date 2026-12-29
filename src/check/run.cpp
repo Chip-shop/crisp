@@ -946,7 +946,7 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
     }
 }
 
-// ---- Haggis v2 ----
+// ---- Haggis v3 ----
 
 fs::path haggis_executable(const fs::path& bin) {
     if (const char* path = std::getenv("CRISP_HAGGIS"); path && *path) return fs::absolute(path);
@@ -956,7 +956,7 @@ fs::path haggis_executable(const fs::path& bin) {
     return bin.parent_path() / "dist/bin/haggis";
 }
 
-// Only EBMC's selection determines the inventory. Lowering and synthesis can each omit goals.
+// Only EBMC's selection determines the inventory. Lowering supplies optional hints.
 void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadline, LocalResult& local) {
     fs::remove_all(task_output_dir(task) / "haggis");
     std::string events;
@@ -982,7 +982,7 @@ void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadli
 }
 
 jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline deadline,
-                     const fs::path& crisp, json_arrayt targets) {
+                     const fs::path& crisp, json_arrayt properties) {
     const auto bin = crisp.parent_path();
     auto ebmc = bin / "ebmc-slang";
     if (!fs::is_regular_file(ebmc)) ebmc = bin / "ebmc";
@@ -1003,16 +1003,18 @@ jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline 
         reset = json_objectt{{"signal", json_stringt{task.reset->value.signal}},
                              {"active_low", jsont::json_boolean(task.reset->value.polarity == front::Polarity::low)}};
     json_objectt design{{"top", json_stringt{task.top->value}}, {"files", files}, {"includes", includes},
-                        {"defines", defines}, {"clock", task.clock ? json_stringt{task.clock->value} : jsont{}},
+                        {"defines", defines},
+                        {"clock", task.clock && !task.clock->value.empty() ? json_stringt{task.clock->value} : jsont{}},
                         {"reset", reset}, {"relaxed", jsont::json_boolean(task.rtl_mode.value == front::RtlMode::relaxed)}};
     // Leave the fractional second for Haggis to write partial results before the hard stop.
     const auto left = std::chrono::floor<std::chrono::seconds>(deadline - Clock::now()).count();
     const auto jobs = task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
-    json_objectt options{{"timeout_seconds", json_numbert{std::to_string(std::max<std::int64_t>(1, left))}},
-                         {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},
-                         {"max_rounds", json_numbert{"16"}}};
-    return json_objectt{{"version", json_numbert{"2"}}, {"design", design}, {"options", options}, {"tools", tools},
-                        {"workdir", json_stringt{(scratch / "haggis-work").string()}}, {"targets", std::move(targets)}};
+    json_objectt problem{{"design", design}, {"properties", std::move(properties)}};
+    json_objectt search{{"timeout_seconds", json_numbert{std::to_string(std::max<std::int64_t>(1, left))}},
+                        {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},
+                        {"max_rounds", json_numbert{"16"}}, {"tools", tools},
+                        {"workdir", json_stringt{(scratch / "haggis-work").string()}}};
+    return json_objectt{{"version", json_numbert{"3"}}, {"problem", problem}, {"search", search}};
 }
 
 // Replay files must survive moving the output directory. Reject symlinks at every level.
@@ -1030,9 +1032,9 @@ bool replay_file(const fs::path& out, const fs::path& path) {
 
 // Emit one SALT token per protocol value. The normal frontend checks exact
 // properties, names, use order, protected cuts and depth, just as on replay.
-front::Task plan_task(const front::Task& task, const jsont& entry, const fs::path& out,
+front::Task plan_task(const front::Task& task, const jsont& entry,
                       const fs::path& dest, const fs::path& salt) {
-    const auto& plan = entry["plan"];
+    const auto& plan = entry["outcome"];
     if (!plan["goal"].is_string() || plan["goal"].value != entry["property"].value)
         throw std::runtime_error("plan.goal does not match property");
     if (!plan["obligations"].is_array() || to_json_array(plan["obligations"]).empty())
@@ -1044,17 +1046,15 @@ front::Task plan_task(const front::Task& task, const jsont& entry, const fs::pat
         return field.value;
     };
     const auto& contract = plan["contract_sv"];
-    if (!contract.is_string() || (!contract.value.empty() &&
-        (fs::path(contract.value).extension() != ".sv" || !replay_file(out, contract.value))))
+    if (!contract.is_null() && (!contract.is_string() || contract.value.empty() ||
+        !replay_file(dest, contract.value)))
         throw std::runtime_error("invalid Haggis contract_sv");
 
     std::ostringstream proof;
     proof << "[files]\n";
     for (const auto& file : task.files) proof << file.value.string() << '\n';
-    if (!contract.value.empty()) {
+    if (!contract.is_null()) {
         const auto file = dest / token(contract);
-        fs::create_directories(file.parent_path());
-        fs::copy_file(out / contract.value, file, fs::copy_options::skip_existing);
         proof << "./" << file.lexically_relative(salt.parent_path()).string() << '\n';
     }
     proof << "\n[design]\ntop " << task.top->value << '\n';
@@ -1076,10 +1076,12 @@ front::Task plan_task(const front::Task& task, const jsont& entry, const fs::pat
         if ((mode != "kind" && mode != "pdr") || !step["cuts"].is_array() || !step["uses"].is_array())
             throw std::runtime_error("invalid obligation mode, cuts or uses");
         proof << "\n[obligation " << token(step["name"]) << "]\nmode " << mode << '\n';
-        const auto& fields = to_json_object(step);
-        if (fields.find("depth") != fields.end() && !(mode == "pdr" && step["depth"].is_null())) {
-            if (mode != "kind" || !step["depth"].is_number()) throw std::runtime_error("invalid obligation depth");
-            proof << "depth " << step["depth"].value << '\n';
+        const auto& depth = step["depth"];
+        if (mode == "kind") {
+            if (!depth.is_number()) throw std::runtime_error("expected integer obligation depth");
+            proof << "depth " << depth.value << '\n';
+        } else if (!depth.is_null()) {
+            throw std::runtime_error("unexpected pdr depth");
         }
         proof << "property " << token(step["goal"]) << '\n';
         for (const auto& cut : to_json_array(step["cuts"])) proof << "cut " << token(cut) << '\n';
@@ -1109,22 +1111,26 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     const auto out = scratch / "haggis-out";
     const auto dest = task_output_dir(task) / "haggis";
     std::map<std::string, Property*> pending;
-    json_arrayt targets;
+    json_arrayt properties;
     for (auto& p : local.lines) {
         if (local.decided.count(p.name)) continue;
         pending.emplace(p.name, &p);
         p.status = "unknown";
-        p.detail = "haggis: no result";
         const auto& hint = local.hints[p.name];
         const auto& job = hint.landing;
-        targets.push_back(json_objectt{
-            {"property", json_stringt{p.name}}, {"instance", json_stringt{job.instance}},
-            {"product", json_stringt{job.product.string()}}, {"wrapper", json_stringt{job.wrapper}},
-            {"label", json_stringt{job.label}}, {"local_cex_vcd", json_stringt{hint.local_cex_vcd.string()}}});
+        jsont location;
+        if (!job.instance.empty()) {
+            jsont cex;
+            if (!job.wrapper.empty() && fs::is_regular_file(hint.local_cex_vcd))
+                cex = json_objectt{{"vcd", json_stringt{fs::absolute(hint.local_cex_vcd).string()}},
+                                   {"scope", json_stringt{job.wrapper}}};
+            location = json_objectt{{"instance", json_stringt{job.instance}}, {"cex", cex}};
+        }
+        properties.push_back(json_objectt{{"name", json_stringt{p.name}}, {"hint", location}});
     }
     std::ofstream file(request);
     file.exceptions(std::ios::badbit | std::ios::failbit);
-    file << haggis_request(task, scratch, deadline, crisp, std::move(targets)) << '\n';
+    file << haggis_request(task, scratch, deadline, crisp, std::move(properties)) << '\n';
     file.close();
     const auto wait = run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
                                       "--out", out.string()}, deadline, [] {
@@ -1137,55 +1143,56 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
         return;
     }
     const int code = WIFEXITED(wait.status) ? WEXITSTATUS(wait.status) : -1;
-    if (code != 0 && code != 2 && code != 3)
+    if (code != 0 && code != 2)
         throw std::runtime_error("Haggis failed (exit " + std::to_string(code) + ")");
     jsont result;
     null_message_handlert messages;
     if (fs::is_symlink(out) || !replay_file(out, "result.json") ||
         parse_json((out / "result.json").string(), messages, result) ||
-        !result["version"].is_number() || result["version"].value != "2" || !result["goals"].is_array()) {
-        throw std::runtime_error("missing or invalid Haggis v2 result.json");
-    }
+        !result["version"].is_number() || result["version"].value != "3" ||
+        !result["outcomes"].is_array() || to_json_array(result["outcomes"]).empty())
+        throw std::runtime_error("missing or invalid Haggis v3 result.json");
+
+    bool unknown = false;
     std::vector<std::pair<Property*, const jsont*>> returned;
-    for (const auto& goal : to_json_array(result["goals"])) {
-        const auto& name = goal["property"].value;
-        const auto& verdict = goal["verdict"].value;
-        const auto found = pending.find(name);
-        if (!goal["property"].is_string() || found == pending.end() || !goal["verdict"].is_string() ||
-            (verdict != "plan" && verdict != "refuted" && verdict != "unknown") || !goal["detail"].is_string())
-            throw std::runtime_error("invalid or unexpected goal in Haggis result.json: " + name);
-        const auto& path = goal["violation_cex"];
-        if ((!path.is_null() && !path.is_string()) || (!path.value.empty() && !replay_file(out, path.value)))
-            throw std::runtime_error("invalid Haggis violation_cex for " + name);
-        if (verdict == "refuted" && (path.value.empty() || fs::file_size(out / path.value) == 0))
-            throw std::runtime_error("missing Haggis violation_cex for " + name);
-        returned.emplace_back(found->second, &goal);
+    for (const auto& entry : to_json_array(result["outcomes"])) {
+        const auto& name = entry["property"];
+        const auto found = pending.find(name.value);
+        if (!name.is_string() || found == pending.end())
+            throw std::runtime_error("invalid or unexpected Haggis property: " + name.value);
+        const auto& outcome = entry["outcome"];
+        const auto& kind = outcome["kind"];
+        if (!kind.is_string() || (kind.value != "plan" && kind.value != "unknown"))
+            throw std::runtime_error("invalid Haggis outcome for " + name.value);
+        if (kind.value == "unknown") {
+            unknown = true;
+            if (!outcome["reason"].is_string() || outcome["reason"].value.empty())
+                throw std::runtime_error("missing Haggis reason for " + name.value);
+        }
+        returned.emplace_back(found->second, &entry);
         pending.erase(found);
     }
-    // Keep plugin files out of Crisp's report and certificate directories.
-    fs::create_directories(dest);
-    fs::copy_file(out / "result.json", dest / "result.json");
+    if (!pending.empty()) throw std::runtime_error("missing Haggis outcome for " + pending.begin()->first);
+    if (unknown != (code == 2)) throw std::runtime_error("Haggis exit code disagrees with outcomes");
+
+    // Preserve plugin artifacts without following links or importing replays and certificates.
+    for (const auto& file : fs::recursive_directory_iterator(out)) {
+        const auto path = file.path().lexically_relative(out);
+        if (!replay_file(out, path)) continue;
+        fs::create_directories((dest / path).parent_path());
+        fs::copy_file(file, dest / path);
+    }
     for (std::size_t i = 0; i < returned.size(); ++i) {
         auto& p = *returned[i].first;
         const auto& entry = *returned[i].second;
-        const auto& verdict = entry["verdict"].value;
-        p.detail = "haggis: " + entry["detail"].value;
-        if (verdict == "refuted") {
-            // Haggis allows undriven inputs to change from cycle to cycle.
-            if (task.undriven.value == front::Undriven::constant) {
-                p.detail = "haggis: refutation incompatible with undriven const";
-                continue;
-            }
-            const auto& witness = entry["violation_cex"].value;
-            fs::create_directories((dest / witness).parent_path());
-            fs::copy_file(out / witness, dest / witness, fs::copy_options::skip_existing);
-            p.status = "refuted";
-            p.detail += " " + (dest / witness).string();
-        } else if (verdict == "plan") {
+        const auto& outcome = entry["outcome"];
+        if (outcome["kind"].value == "unknown") {
+            p.detail = "haggis: " + outcome["reason"].value;
+        } else {
             const auto index = std::to_string(i);
+            const auto salt = dest / "plans" / index / "proof.salt";
+            const auto candidate = plan_task(task, entry, dest, salt);
             try {
-                const auto salt = dest / "plans" / index / "proof.salt";
-                const auto candidate = plan_task(task, entry, out, dest, salt);
                 p = compose_plan(candidate, scratch, deadline, progress, dest / ("compose-" + index), local.assumptions);
             } catch (const std::exception& error) {
                 p.detail = error.what();
