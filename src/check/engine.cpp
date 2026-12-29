@@ -36,6 +36,7 @@
 #include <util/symbol.h>
 #include <util/ui_message.h>
 #include <verilog/cutpoints.h>
+#include <verilog/settle_disable_iff.h>
 #include <verilog/sva_expr.h>
 #include <verilog/verilog_bits.h>
 #include <verilog/verilog_ebmc_language.h>
@@ -533,6 +534,7 @@ static std::optional<trans_tracet> reconstruct_counterexample(
 
 struct Resident {
     std::unique_ptr<resident_sessiont> session;
+    ResidentMode mode;
 };
 
 namespace {
@@ -1103,14 +1105,58 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
     };
     const auto undriven_overrides = overrides(task);
-    // Spec 52: the session's design, its reset applied when it opened.
-    const auto request = resident ? resident_request(task, cmd) : resident_check_requestt{};
+    // Only veval uses a prepared session and its live solver. The socket
+    // worker must solve the copy it cuts below, never session.check().
+    const bool prepared = resident && resident->mode == ResidentMode::live;
+    auto request = resident ? resident_request(task, cmd) : resident_check_requestt{};
+    if (!prepared) request.properties.clear(); // select after cuts, like a standalone check
+    for (const auto& [module, item] : obligation.inject)
+        request.inject.push_back({module, item});
+    std::optional<verilog_elaborationt> elaboration;
+    std::unique_ptr<typed_frontend_sessiont> snapshot;
+    auto* frontend = find_typed_frontend(slang_frontend_arg(task));
+    if (!resident && !request.inject.empty()) {
+        language.elaboration = &elaboration;
+        if (frontend) language.typed_frontend = [&](const auto& args, auto& handler) {
+            return frontend->elaborate(args, handler, &snapshot);
+        };
+    }
     std::optional<resident_modelt> built;
-    if (resident) built = answer(resident->session->model(request, messages));
+    if (resident) {
+        auto result = resident->session->model(request, messages);
+        if (auto* error = std::get_if<resident_errort>(&result);
+            error && !request.inject.empty() &&
+            (error->kind == resident_errort::kindt::BAD_REQUEST || error->kind == resident_errort::kindt::EBMC_ERROR)) {
+            reporter.send(0, "injection-error", error->message);
+            return;
+        }
+        built = answer(std::move(result));
+    }
     auto system = built ? std::optional{std::move(built->model)}
         : model_input ? ebmc_languagest{cmd, messages}.transition_system()
         : language.transition_system(report_undriven, undriven_overrides);
     if (!system) throw std::runtime_error("EBMC produced no transition system");
+    // Inline-only requests must also honor their assumptions with residents off.
+    if (!resident && !request.inject.empty()) {
+        try {
+            if (!elaboration || elaboration->semantics.multi_clock || elaboration->semantics.four_state)
+                throw verilog_injection_unsupportedt{"inject needs a single-clock Verilog design"};
+            std::vector<verilog_injected_itemt> items;
+            for (const auto& item : request.inject) items.push_back({item.module, item.item});
+            verilog_instance_ordert order(*elaboration);
+            auto added = frontend ? frontend->inject(*elaboration, order, items, snapshot.get(), messages)
+                                  : verilog_inject_properties(*elaboration, order, items, messages);
+            for (auto& symbol : added.properties) {
+                if (system->symbol_table.add(symbol))
+                    throw verilog_injection_unsupportedt{"duplicate property identifier"};
+                if (disable_iff_reads_register(*system, symbol.value))
+                    throw verilog_injection_unsupportedt{"the disable condition reads a register"};
+            }
+        } catch (const verilog_injection_unsupportedt& error) {
+            reporter.send(0, "injection-error", "unsupported injection: " + error.reason);
+            return;
+        }
+    }
     if (system->slot_trace) {
         // The embedded frontend bypasses EBMC's CLI dispatch. Enforce the
         // same restrictions once Slang has selected the event model.
@@ -1140,10 +1186,17 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         return;
     }
     if (!apply_cuts(*system, task, obligation.cuts, reporter, messages)) return;
-    if (task.reset && !resident) language.apply_reset(task, *system);
+    if (task.reset && !prepared) language.apply_reset(task, *system);
     if (operation == EngineRun::validate_reset) return;
     auto properties = built ? std::move(built->properties) : ebmc_propertiest::from_command_line(cmd, *system, messages);
     properties.properties.remove_if([](const auto& p) { return p.is_exists_path(); });
+    // Relaxed Slang can return an unsupported assumption as a property.
+    if (!request.inject.empty())
+        for (const auto& p : properties.properties)
+            if (p.is_assumption() && !p.is_assumed()) {
+                reporter.send(0, "injection-error", id2string(p.name) + ": " + p.status_as_string());
+                return;
+            }
     // What the design itself assumes, before the lemmas are assumptions too.
     if (!task.obligations.empty() || operation == EngineRun::discover)
         for (const auto& p : properties.properties) {
@@ -1175,7 +1228,10 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             out << p.name << ": " << (p.is_disabled() ? std::string("DISABLED") : p.status_as_string()) << "\n  "
                 << format(p.normalized_expr) << '\n';
         system->output(out);
-        std::ofstream(fs::path(dir) / (std::to_string(getpid()) + "-" + std::to_string(runs++) + ".txt")) << out.str();
+        const bool forked = resident && !prepared;
+        const auto pid = forked ? getppid() : getpid();
+        const auto index = forked ? obligation.query : runs++;
+        std::ofstream(fs::path(dir) / (std::to_string(pid) + "-" + std::to_string(index) + ".txt")) << out.str();
     }
     // Certification and the vacuity check lower temporal assumptions through
     // Spot in every mode. check_options already requires it for kind and pdr.
@@ -1321,7 +1377,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                                  observe_lasso);
         return;
     }
-    if (resident && operation == EngineRun::solve_primary) {
+    if (prepared && operation == EngineRun::solve_primary) {
         check_resident(*resident->session, request, *system, properties, messages, report);
         if (messages.failed()) throw std::runtime_error("EBMC reported an error");
     } else if (task.mode.value == Mode::pdr && (ids.size() > 1 || task.certify.value)) {
@@ -1349,7 +1405,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
 }
 } // namespace
 
-std::shared_ptr<Resident> open_resident(const front::Task& task, const std::vector<std::string>& cuts, Reporter reporter) {
+std::shared_ptr<Resident> open_resident(const front::Task& task, ResidentMode mode) {
     register_language(new_verilog_language);
     format_hooks();
     auto cmd = command_line(task);
@@ -1369,15 +1425,13 @@ std::shared_ptr<Resident> open_resident(const front::Task& task, const std::vect
         if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
     };
     options.undriven_overrides = overrides(task);
-    options.prepare = [&](transition_systemt& system) {
-        if (!apply_cuts(system, task, cuts, reporter, messages)) throw std::runtime_error("cannot open cutpoints");
-        if (task.reset) Verilog(cmd, messages).apply_reset(task, system);
-    };
-    if (const auto fe = slang_frontend_arg(task); !fe.empty()) {
-        options.slang_clock_mode = clock_mode(task);
-        return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages, fe))});
-    }
-    return std::make_shared<Resident>(Resident{answer(resident_sessiont::open(options, messages))});
+    options.live = mode == ResidentMode::live;
+    if (options.live && task.reset)
+        options.prepare = [&](transition_systemt& system) { Verilog(cmd, messages).apply_reset(task, system); };
+    const auto fe = slang_frontend_arg(task);
+    if (!fe.empty()) options.slang_clock_mode = clock_mode(task);
+    auto session = answer(resident_sessiont::open(options, messages, fe.empty() ? "ebmc" : fe));
+    return std::make_shared<Resident>(Resident{std::move(session), mode});
 }
 
 bool run_engine(const front::Task& task, const std::filesystem::path& scratch, Reporter reporter,

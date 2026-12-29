@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace crisp::check {
@@ -63,6 +64,8 @@ struct ObligationInputs {
     // `assume' up to the current cycle.
     std::optional<std::vector<std::string>> past{};
     std::string for_each{};          // EngineRun::instances: the instance PATTERN, relative to the top
+    std::vector<std::pair<std::string, std::string>> inject{}; // checker module items
+    unsigned query = 0; // index in the forked checker's base
     Certification certification{};   // EngineRun::certify
 };
 
@@ -73,11 +76,11 @@ inline bool needs_clock_aliases(const front::Task& task) {
            task.multi_clock.value == front::MultiClock::off && !task.four_state.value && !task.clock_gate_contract;
 }
 
-// Spec 52: an EBMC session holding the elaborated design of a local or cut
-// check (its files, top, reset and undriven policy), opened once for the
-// local checks that share them. Throws if the session cannot open.
+// Spec 52 keeps a live solver for veval. The socket forks an unprepared
+// model and applies each request's cuts and reset to its private copy.
 struct Resident;
-std::shared_ptr<Resident> open_resident(const front::Task&, const std::vector<std::string>& cuts, Reporter);
+enum class ResidentMode { live, fork_base };
+std::shared_ptr<Resident> open_resident(const front::Task&, ResidentMode);
 
 // Returns false when the task's undriven policy rejects the design. A solve
 // run leaves out the assertions named in skip (a plugin decided them). With a
