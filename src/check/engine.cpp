@@ -188,7 +188,7 @@ ClockMode clock_mode(const front::Task& task) {
     return ClockMode::auto_mode;
 }
 
-cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
+cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, bool primary = false) {
     std::vector<std::string> args{"crisp"};
     // Spec 50: EBMC reads a BTOR2 or AIGER model by its extension, as its CLI does.
     if (!front::model_task(task)) {
@@ -242,12 +242,13 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr) {
     // Spec 47: an obligation checks one property of the whole design, often with
     // cut nets; EBMC reduces the model to the cone of that property and of every
     // assumption, which includes the injected lemmas (ebmc/k_induction.cpp).
-    // mode pdr checks one property at a time and reduces the model the same way.
+    // PDR and local k-induction checks also solve one property at a time.
     // New IC3 and k-induction take --coi-seed (E49b), which also drops the general
     // constraints not connected to that cone and certifies refutations on the full model.
     // CRISP_COMPOSE_COI=plain|off is a hidden switch for the make-test parity cases only.
     // EBMC takes --coi-seed only on Verilog input.
-    if (!task.obligations.empty() || (task.mode.value == Mode::pdr && !front::model_task(task))) {
+    const bool single = task.mode.value == Mode::pdr || (primary && task.mode.value == Mode::kind);
+    if (!task.obligations.empty() || (single && !front::model_task(task))) {
         const char* switch_value = std::getenv("CRISP_COMPOSE_COI");
         const std::string cone = switch_value ? switch_value : "";
         const bool seed = task.mode.value == Mode::pdr || task.mode.value == Mode::kind;
@@ -1087,7 +1088,7 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
            const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident) {
     std::string shown;
-    auto cmd = command_line(task, &shown);
+    auto cmd = command_line(task, &shown, operation == EngineRun::solve_primary);
     name_checked(cmd, task, obligation);
     if (operation == EngineRun::control) cmd = without_certification(cmd);
     if (operation == EngineRun::trigger) cmd.set("minisat");
