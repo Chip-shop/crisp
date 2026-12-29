@@ -143,6 +143,33 @@ if case == "prefix":
         header, values = wave.read_text().split("$enddefinitions $end")
         [counter] = [line.split()[3] for line in header.splitlines() if " count " in line]
         assert f"b10 {counter}" in values.splitlines(), values
+
+    wave = scratch / "cex.vcd"
+    query("refuted", mode="pdr", depth=None, cuts=["u.cut"], vcd_out=str(wave), dump=True)
+    header, changes = wave.read_text().split("$enddefinitions $end")
+    scope, names, values = [], {}, {}
+    for line in header.splitlines():
+        fields = line.split()
+        if not fields: continue
+        if fields[0] == "$scope":
+            assert len(fields) == 4 and fields[-1] == "$end", line
+            scope.append(fields[2])
+        elif fields[0] == "$upscope":
+            scope.pop()
+        elif fields[0] == "$var":
+            _, _, width, code, name, *suffix = fields
+            assert suffix == (["$end"] if width == "1" else ["[1:0]", "$end"]), line
+            assert code not in names and all("!" <= c <= "~" for c in code), line
+            names[code] = ".".join(scope + [name])
+    assert not scope
+    for line in changes.splitlines():
+        if not line or line.startswith("#"): continue
+        bits, code = line[1:].split() if line.startswith("b") else (line[0], line[1:])
+        values[names[code]] = bits
+    assert len(names) == len(values), names
+    for name in ("u.cut", "u.feedback", r"u.\gen[0].u.sig"):
+        assert values["prefix." + name] == "1", values
+    assert values["prefix.rst"] == "0" and values["prefix.count"] == "10", values
     Path(os.environ["CRISP_RESIDENT"]).write_text("\n".join(replies))
 if case in ("socket", "socket-bit"):
     cuts = ["u_consumer.valid", "u_consumer.data"]
@@ -299,11 +326,22 @@ salt() {
 dest=crisp-out/test/haggis
 # The assertion fails at cycle 2, but the assumption rules out cycle 3.
 cat >prefix.sv <<'EOF'
-module prefix(input clk);
+module tap(input sig, output seen);
+    assign seen = sig;
+endmodule
+module probe(input rst, cut, output fail);
+    // The undriven bit needs a private input during netlist conversion.
+    wire free_bit, feedback;
+    tap \gen[0].u (free_bit, feedback);
+    assign fail = !rst && cut && feedback;
+endmodule
+module prefix(input clk, rst, enable);
+    wire fail;
+    probe u(rst, enable, fail);
     reg [1:0] count = 0;
     always @(posedge clk) count <= count + 1;
     assume property (@(posedge clk) count < 3);
-    limit: assert property (@(posedge clk) count < 2);
+    limit: assert property (@(posedge clk) count < 2 || !fail);
 endmodule
 EOF
 mkdir dumps
