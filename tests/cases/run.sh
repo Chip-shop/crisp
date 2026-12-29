@@ -812,6 +812,81 @@ for veval in off on bit; do
     grep -Eq '^  guarded_top\.child\.unbounded_delay  unknown .*UNSUPPORTED' out || { cat out >&2; echo "missing: unbounded_delay unsupported" >&2; exit 1; }
 done
 
+# A sampled value one tick back on 4-state logic reads X in the first cycle. Under [design] reset, disable iff (<reset>)
+# disables the attempt that starts there and slang lowers the call. Any other first attempt keeps its UNSUPPORTED.
+run 2 sample-reset high
+for name in stable changed rose fell past; do has "  sample_reset.p_$name  proved  "; done
+has '  sample_reset.p_bug  refuted  '
+[[ $(grep -Ec '^  sample_reset\.p_(depth|other|always)  unknown  .*UNSUPPORTED: non-two-state sample' out) == 3 ]]
+run 1 sample-reset low
+has '  sample_reset_n.p_stable  proved  '
+has '  sample_reset_n.p_bug  refuted  '
+# No reset, or one whose active level leaves the disable condition false.
+for task in free wrong; do
+    run 2 sample-reset "$task"
+    [[ $(grep -Ec '^  sample_reset\.p_[a-z]*  unknown  .*UNSUPPORTED: non-two-state sample' out) == 9 ]]
+done
+# Reset bindings are per instance, including a monitor bound below the top.
+run 2 sample-reset tree
+has '  reset_tree.u_mid.u_leaf.p_stable  proved  '
+has '  reset_tree.u_mid.u_leaf.p_bug  refuted  '
+has '  reset_tree.u_mid.mon.p_port  proved  '
+has '  reset_tree.top_mon.p_port  proved  '
+run 2 sample-reset tree_n
+has '  reset_tree_n.u_mid.u_leaf.p_stable  proved  '
+has '  reset_tree_n.u_mid.u_leaf.p_bug  refuted  '
+has '  reset_tree_n.inverted.p_port  proved  '
+for child in wrong internal mixed; do
+    grep -E "^  reset_tree_n\.$child\.p_port  unknown  .*UNSUPPORTED: non-two-state sample" out >/dev/null
+done
+# Freeing either end of the binding would invalidate the first-frame proof.
+for port in u_leaf.d u_leaf.rst rst mon.rst; do
+    cat >tree.salt <<EOF
+[files]
+$root/tests/cases/sample-reset.sv
+[design]
+top reset_tree
+clock clk
+reset rst high
+[options]
+mode compose
+frontend slang
+goal reset_tree.u_mid.u_leaf.p_stable
+[obligation check]
+mode kind
+depth 4
+cut u_mid.$port
+property reset_tree.u_mid.u_leaf.p_stable
+EOF
+    status=0
+    timeout 11 "$root/build/crisp" tree.salt >out 2>err || status=$?
+    if [[ $port == u_leaf.d ]]; then
+        [[ $status == 0 ]]
+        has 'reset_tree.u_mid.u_leaf.p_stable  proved (composed)'
+    else
+        [[ $status == 2 ]]
+        has 'is a protected clock or reset'
+    fi
+done
+# The obligations of a composed proof get the reset after their cut.
+run 0 sample-reset-compose masked
+has '  obligation past  proved  kind depth 4'
+has '  obligation close  proved  kind depth 4'
+has '    cut  sample_reset.w:8 net'
+has '  sample_reset.p_stable  proved (composed)  '
+run 2 sample-reset-compose free
+has 'slang frontend: unsupported non-two-state sample' err
+has '  sample_reset.p_stable  unknown  '
+# So does a local check of veval, in a resident session and in a check of its own.
+for side in resident off; do
+    if [[ $side == off ]]; then CRISP_RESIDENT=off run 0 sample-reset local; else run 0 sample-reset local; fi
+    has '  sample_reset_top.u.p_port  proved  '
+    has 'proved in sample_reset_top.u (veval)'
+done
+run 3 sample-reset local_free
+has '  sample_reset_top.u.p_port  unknown  '
+has 'UNSUPPORTED: non-two-state sample'
+
 # One assertion that BMC cannot decide does not take the verdicts of the others.
 run 2 abort
 has 'abort_top.p_zero  passed'
@@ -1576,6 +1651,10 @@ EOF
     tampered "$unhashed '$work/liar' proof/circuit.aig proof/inv.aig" compose tampered/manifest.json
     CRISP_IC3_BACKEND="external:$work/liar {model} {certificate}" run 3 certify open
     [[ $(grep -c 'VERIFIED' out) == 0 ]]
+    # The certified design has the reset that the sampled values of sample-reset.sv rely on.
+    run 1 sample-reset certified
+    has '  certificate  sample_reset.p_past  VERIFIED SAFE  '
+    has '  certificate  sample_reset.p_bug  VERIFIED UNSAFE  '
     # Crisp reports the answer of vmc-check, here on empty proofs.
     printf '#!/bin/sh\n: > "$4"\nexit 20\n' > no-proof
     chmod +x no-proof

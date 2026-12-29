@@ -1,0 +1,18 @@
+CORE
+reset-masked.sv
+--frontend slang --top main --bound 8
+^\[main\.stable\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.changed\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.rose\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.fell\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.past\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.past1\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.either\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.named\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.stable_bad\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.past_bad\] .*: UNSUPPORTED: non-two-state sample$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+: (PROVED|REFUTED)

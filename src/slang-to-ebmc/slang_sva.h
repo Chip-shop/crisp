@@ -136,6 +136,7 @@ private:
 
   const Symbol *assertion_clock(const TimingControl &timing);
   bool excludes_first_frame(const Expression &) const;
+  std::set<irep_idt> reset_disables(const Expression &condition) const;
   std::vector<CaseAssertionExpr::ItemGroup>
   ordered_case(const CaseAssertionExpr &, SourceLocation) const;
   std::optional<exprt>

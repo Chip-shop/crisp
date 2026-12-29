@@ -1020,10 +1020,22 @@ exprt sva_lowerert::named_call(
   // The declared disable belongs to the instance. Keep it inside the
   // expanded body so it takes precedence over a module default.
   if(auto *d = body.as_if<DisableIffAssertionExpr>())
+  {
+    auto &mask = assertions.samples.reset_mask;
+    const bool outer = !mask.empty();
+    const ScopeGuard restore(
+      [&]
+      {
+        if(!outer)
+          mask.clear();
+      });
+    if(!outer)
+      mask = reset_disables(d->condition);
     instance.declaration().cond() = disabled_property(
       disable_condition(d->condition),
       assertion_expr(d->expr, kind, false),
       at);
+  }
   else
     instance.declaration().cond() = assertion_expr(body, kind, is_sequence);
   exprt initializers{ID_arguments};

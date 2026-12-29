@@ -33,6 +33,18 @@ bool slang_requires_lowering(const cmdlinet &cmd)
          cmd.isset("ignore-diagnostic-tasks");
 }
 
+static std::string announced_reset;
+
+void slang_initial_reset(std::string expression)
+{
+  announced_reset = std::move(expression);
+}
+
+std::string slang_reset(const cmdlinet &cmd)
+{
+  return cmd.isset("reset") ? cmd.get_value("reset") : announced_reset;
+}
+
 static bool slang_selected(const cmdlinet &cmd)
 {
   const auto selector = cmd.get_value("frontend");

@@ -16,6 +16,8 @@ struct slang_scopet
 {
   std::map<std::string, std::string> declarations;
   std::set<std::string, std::less<>> nonconstant_initializers;
+  std::map<std::string, bool> reset_levels;
+  std::map<std::string, std::set<irep_idt>> reset_ports;
   std::string clock;
   std::optional<exprt> default_disable;
   bool shared_clock = false;

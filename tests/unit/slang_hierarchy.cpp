@@ -2773,6 +2773,70 @@ TEST_CASE("Property-local lowering never widens the design", "[ebmc][verilog]")
             .empty());
 }
 
+TEST_CASE("A reset names one input and its first level", "[ebmc][verilog]")
+{
+  // high and low need the reset to disable their first attempt. deep reads
+  // two ticks back, and never has it.
+  struct caset
+  {
+    const char *option, *announced;
+    bool high, low;
+  };
+  const auto c = GENERATE(
+    caset{nullptr, "", false, false},
+    caset{"main.rst", "", true, false},
+    caset{"!main.rst_n", "", false, true},
+    caset{" ~ main.rst_n ", "", false, true},
+    caset{nullptr, "main.rst", true, false},
+    caset{nullptr, "!main.rst_n", false, true},
+    // The option is the reset of the model.
+    caset{"main.rst", "!main.rst_n", true, false},
+    caset{"main.d[0]", "main.rst", false, false},
+    // Neither level, another module, a vector, or no input.
+    caset{"!main.rst", "", false, false},
+    caset{"main.rst_n", "", false, false},
+    caset{"rst", "", false, false},
+    caset{"other.rst", "", false, false},
+    caset{"main.rst == 1", "", false, false},
+    caset{"main.wide", "", false, false},
+    caset{"main.q1", "", false, false});
+  CAPTURE(c.option, c.announced);
+  temporary_filet file{"reset-mask", ".sv"};
+  const auto path = file();
+  std::ofstream(path) << R"(
+module main(input logic clk, rst, rst_n, input logic [1:0] wide, d);
+  logic [1:0] q1, q2;
+  always_ff @(posedge clk) begin q1 <= d; q2 <= q1; end
+  default clocking @(posedge clk); endclocking
+  high: assert property (disable iff (rst || wide[0]) $past(q1) == q2);
+  low: assert property (disable iff (!rst_n) $stable(q1) == (q1 == q2));
+  deep: assert property (disable iff (rst || !rst_n) $past(q1, 2) == $past(q2));
+endmodule
+)";
+  std::vector<const char *> argv = {
+    "ebmc", "--frontend", "slang", path.c_str()};
+  if(c.option)
+    argv.insert(argv.end(), {"--reset", c.option});
+  cmdlinet cmdline;
+  REQUIRE_FALSE(
+    cmdline.parse(int(argv.size()), argv.data(), "(frontend):(reset):"));
+  null_message_handlert messages;
+  slang_initial_reset(c.announced);
+  const auto model = slang_elaborate(cmdline, messages);
+  slang_initial_reset("");
+  REQUIRE(model.has_value());
+  const auto gap = [&](const std::string &name)
+  {
+    const auto &symbol =
+      model->symbol_table.lookup_ref("Verilog::$root.main." + name);
+    return id2string(symbol.type.get("#slang_unsupported"));
+  };
+  const std::string cold = "non-two-state sample";
+  CHECK(gap("high") == (c.high ? "" : cold));
+  CHECK(gap("low") == (c.low ? "" : cold));
+  CHECK(gap("deep") == cold);
+}
+
 TEST_CASE("A zero replication keeps its operand's effects", "[ebmc][verilog]")
 {
   const std::string effect = R"(

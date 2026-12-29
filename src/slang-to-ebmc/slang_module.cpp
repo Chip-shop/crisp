@@ -17,6 +17,7 @@
 
 #include "slang_clock.h"
 #include "slang_lowering.h"
+#include "slang_options.h"
 
 #include <algorithm>
 
@@ -1549,7 +1550,8 @@ void loweringt::declare_modules(
       !port->internalSymbol->getDeclaredType())
       ctx.gap(p->location, "port " + std::string(p->name));
     declare(port->internalSymbol->as<ValueSymbol>(), port, declarations);
-    builder.index_port(instance, *port);
+    builder.index_port(
+      instance, *port, ctx.identifiers.at(port->internalSymbol));
   }
   if(!builder.clocks || !builder.clocks->replaces(instance))
     members(instance.body, &declarations);
@@ -2696,6 +2698,11 @@ symbol_tablet loweringt::run(
   // Ignoring initialization or cutting state can remove the first-frame guard.
   if(!cmd.isset("ignore-initial") && !cmd.isset("cutpoint"))
     lowering.sva.history_drivers = &analysis;
+  // declare_modules indexes parent ports before ordinary and bound children.
+  // Standalone EBMC cuts do not consult Crisp's protected port set.
+  builder.index_top_inputs(top);
+  if(!cmd.isset("cutpoint"))
+    builder.index_reset(top, slang_reset(cmd));
   auto modules = lowering.build_index(builder, top, files);
   return lowering.lower_modules(modules, native_retry);
 }
@@ -2710,7 +2717,6 @@ std::vector<loweringt::modulet> loweringt::build_index(
   index_blocks(builder);
   sva.index_assertion_locals(top, builder);
   builder.index_zero_delay(top, ctx.compilation);
-  builder.index_top_inputs(top);
   builder.index_live_calls(top, ctx);
   for(const auto *unit : ctx.compilation.getCompilationUnits())
     for(const auto &package : unit->membersOfType<PackageSymbol>())

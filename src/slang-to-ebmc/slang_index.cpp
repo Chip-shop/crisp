@@ -1,6 +1,10 @@
 #include "slang_clock.h"
 #include "slang_context.h"
 
+#include <slang/ast/EvalContext.h>
+
+#include <cctype>
+
 namespace slang_to_ebmc
 {
 bool design_indext::gated(const TimingControl &timing) const
@@ -118,11 +122,77 @@ void design_indext::index_top_inputs(const InstanceSymbol &top)
     top_inputs.erase(s);
 }
 
+// --reset takes any expression. Only top.name, !top.name and ~top.name
+// identify one input and its level in the first frame.
+void design_indext::index_reset(const InstanceSymbol &top, std::string text)
+{
+  std::erase_if(text, [](unsigned char c) { return std::isspace(c) != 0; });
+  const bool low = text.starts_with('!') || text.starts_with('~');
+  const auto name = std::string_view{text}.substr(low);
+  const auto dot = top.name.size();
+  if(name.size() <= dot || !name.starts_with(top.name) || name[dot] != '.')
+    return;
+  const auto *found = top.body.findPort(name.substr(dot + 1));
+  const auto *port = found ? found->as_if<PortSymbol>() : nullptr;
+  if(
+    !port || !top_inputs.contains(port->internalSymbol) ||
+    port->internalSymbol->name != port->name ||
+    port->getType().getBitWidth() != 1)
+    return;
+  reset_levels.emplace(port->internalSymbol, !low);
+}
+
+// Inspect even short-circuited operands before evaluating the expression.
+std::optional<bool> design_indext::reset_value(
+  const Expression &expr,
+  const Scope &scope,
+  std::set<irep_idt> &ports) const
+{
+  if(reset_levels.empty())
+    return {};
+  EvalContext eval(ASTContext(scope, LookupLocation::max), EvalFlags::IsScript);
+  eval.pushEmptyFrame();
+  bool valid = true;
+  expr.visit(makeVisitor(
+    [&](auto &, const NamedValueExpression &ref)
+    {
+      const auto &s = ref.symbol;
+      if(const auto *param = s.as_if<ParameterSymbol>())
+        valid &= !param->getValue().hasUnknown();
+      else if(auto it = reset_levels.find(&s); it != reset_levels.end())
+      {
+        const auto &path = reset_ports.at(&s);
+        ports.insert(path.begin(), path.end());
+        if(!eval.findLocal(&s))
+          eval.createLocal(&s, SVInt(1, it->second, s.getType().isSigned()));
+      }
+      else
+        valid = false;
+    },
+    [&](auto &, const HierarchicalValueExpression &) { valid = false; },
+    [&](auto &, const CallExpression &) { valid = false; },
+    [&](auto &, const IntegerLiteral &l)
+    { valid &= !l.getValue().hasUnknown(); },
+    [&](auto &, const UnbasedUnsizedIntegerLiteral &l)
+    { valid &= !l.getLiteralValue().isUnknown(); }));
+  if(!valid || ports.empty())
+    return {};
+  const auto value = expr.eval(eval);
+  if(
+    !value.isInteger() || value.hasUnknown() ||
+    !eval.getAllDiagnostics().empty())
+    return {};
+  return value.isTrue();
+}
+
 void design_indext::index_port(
   const InstanceSymbol &instance,
-  const PortSymbol &port)
+  const PortSymbol &port,
+  irep_idt id)
 {
   const auto *input = port.internalSymbol;
+  if(reset_levels.contains(input))
+    reset_ports[input].insert(id);
   if(top_inputs.count(input))
     steady_inputs.insert(input);
   else if(
@@ -142,6 +212,19 @@ void design_indext::index_port(
           [&](auto &, const CallExpression &) { steady = false; }));
         if(steady)
           steady_inputs.insert(input);
+        if(
+          steady && port.getType().getBitWidth() == 1 &&
+          actual->type->getBitWidth() == 1)
+        {
+          std::set<irep_idt> ports;
+          if(auto level =
+               reset_value(*actual, *instance.getParentScope(), ports))
+          {
+            ports.insert(id);
+            reset_ports.emplace(input, std::move(ports));
+            reset_levels.emplace(input, *level);
+          }
+        }
       }
   // Follow only direct scalar input connections. Derived signals and
   // width changes cannot establish a common sampling edge.
