@@ -188,7 +188,7 @@ ClockMode clock_mode(const front::Task& task) {
     return ClockMode::auto_mode;
 }
 
-cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, bool primary = false) {
+cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, EngineRun operation = EngineRun::discover) {
     std::vector<std::string> args{"crisp"};
     // Spec 50: EBMC reads a BTOR2 or AIGER model by its extension, as its CLI does.
     if (!front::model_task(task)) {
@@ -247,12 +247,18 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, boo
     // constraints not connected to that cone and certifies refutations on the full model.
     // CRISP_COMPOSE_COI=plain|off is a hidden switch for the make-test parity cases only.
     // EBMC takes --coi-seed only on Verilog input.
+    const bool primary = operation == EngineRun::solve_primary || operation == EngineRun::search;
     const bool single = task.mode.value == Mode::pdr || (primary && task.mode.value == Mode::kind);
     if (!task.obligations.empty() || (single && !front::model_task(task))) {
         const char* switch_value = std::getenv("CRISP_COMPOSE_COI");
         const std::string cone = switch_value ? switch_value : "";
         const bool seed = task.mode.value == Mode::pdr || task.mode.value == Mode::kind;
         if (cone != "off") args.push_back(seed && cone != "plain" ? "--coi-seed" : "--coi");
+    }
+    if (operation == EngineRun::search) {
+        args.push_back("--finite-prefix");
+        // IC3 reconstructs the finite trace only on request.
+        if (task.mode.value == Mode::pdr) args.push_back("--trace");
     }
     for (const auto& file : task.files) args.push_back(file.value.string());
     if (shown)
@@ -563,6 +569,7 @@ resident_check_requestt resident_request(const front::Task& task, const cmdlinet
     request.buechi = mode == Mode::kind || mode == Mode::pdr;
     request.coi = cmd.isset("coi");
     request.coi_seed = cmd.isset("coi-seed");
+    request.finite_prefix = cmd.isset("finite-prefix");
     for (const auto& pattern : task.properties) request.properties.push_back(pattern.value);
     return request;
 }
@@ -1088,11 +1095,12 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
            const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident) {
     std::string shown;
-    auto cmd = command_line(task, &shown, operation == EngineRun::solve_primary);
+    const bool search = operation == EngineRun::search;
+    auto cmd = command_line(task, &shown, operation);
     name_checked(cmd, task, obligation);
     if (operation == EngineRun::control) cmd = without_certification(cmd);
     if (operation == EngineRun::trigger) cmd.set("minisat");
-    if (task.obligations.empty() && operation != EngineRun::solve_primary && !obligation.cuts.empty())
+    if (task.obligations.empty() && operation != EngineRun::solve_primary && !search && !obligation.cuts.empty())
         throw std::logic_error("cutpoints outside an obligation or local check");
     for (const auto& cut : obligation.cuts) shown += " --cutpoint " + cut;
     reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
@@ -1338,12 +1346,16 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                 p.witness_trace = reconstruct_counterexample(cmd, model, batch, p, messages);
                 if (!p.witness_trace) return;
             }
-            if (!p.witness_trace || !certified(*p.witness_trace))
+            if (search) {
+                if (!p.witness_trace || p.witness_trace->states.empty())
+                    throw std::runtime_error("EBMC returned no finite counterexample for " + id2string(p.name));
+            } else if (!p.witness_trace || !certified(*p.witness_trace))
                 throw std::runtime_error("EBMC did not certify the counterexample for " + id2string(p.name));
             const namespacet ns(model.symbol_table);
             std::ofstream wave(scratch / (std::to_string(index) + ".vcd"));
             wave.exceptions(std::ios::badbit | std::ios::failbit);
-            write_wave(*p.witness_trace, message, ns, wave);
+            if (search) show_trans_trace_vcd(*p.witness_trace, message, ns, wave);
+            else write_wave(*p.witness_trace, message, ns, wave);
             wave.close();
             if (task.certify.value && !model_input)
                 write_violation(*p.witness_trace, scratch / (std::to_string(index) + ".violation"));
@@ -1412,7 +1424,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         check_assertions(cmd, *system, properties, task, messages, report, observe_lasso);
     }
     complete();
-    if (operation != EngineRun::solve_primary && operation != EngineRun::control)
+    if (!search && operation != EngineRun::solve_primary && operation != EngineRun::control)
         check_antecedents(cmd, *system, properties, proved, task, deadline, messages, publish_vacuity);
 }
 } // namespace

@@ -25,10 +25,11 @@ using Deadline = std::chrono::steady_clock::time_point;
 
 // lower runs veval's lowering (spec 25) instead of the engine. instances
 // lists the elaborated instances an obligation's for PATTERN selects (spec 47).
+// search returns finite traces only to the untrusted checker socket.
 // control reports the verdict of a composed proof's control, with no witness.
 // trigger is vacuity on the SAT backend. certify writes a certificate of a verdict to SCRATCH/cert.
 enum class EngineRun {
-    validate_reset, discover, solve, solve_with_lasso, solve_primary, vacuity, trigger, lower, routes, instances, control, certify
+    validate_reset, discover, solve, solve_with_lasso, solve_primary, search, vacuity, trigger, lower, routes, instances, control, certify
 };
 
 // certify on: one check of a proof, and what it needs to be certified.

@@ -1077,7 +1077,7 @@ class CheckerServer {
                 inputs.inject.clear();
             }
             std::string events;
-            Worker worker(local, dir, deadline, EngineRun::solve_primary, {}, inputs, session);
+            Worker worker(local, dir, deadline, EngineRun::search, {}, inputs, session);
             pollfd cancel[] = {{control.fd[0], POLLIN, 0}, {client, 0, 0}};
             for (;;) {
                 if (auto done = worker.poll(events)) {

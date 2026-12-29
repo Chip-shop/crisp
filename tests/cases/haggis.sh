@@ -40,6 +40,7 @@ assert r.keys() == {"version", "problem", "search"} and type(r["version"]) is in
 problem, search = r["problem"], r["search"]
 assert problem.keys() == {"design", "properties"}
 fixture, top, labels = {
+    "prefix": ("prefix", "prefix", ["limit"]),
     "wrapper": ("wrapper", "top_spec", ["p"]),
     "hint": ("wrapper", "top_spec", ["p"]),
     "local": ("resident", "resident_top", ["p_three"]),
@@ -56,7 +57,7 @@ fixture, top, labels = {
 }.get(case, ("handshake", "handshake_top", ["same_word"]))
 handshake = fixture == "handshake"
 source = Path.cwd() / "handshake.sv" if handshake else root / f"tests/cases/veval-{fixture}.sv"
-if fixture in ("wrapper", "controls"): source = Path.cwd() / f"{fixture}.sv"
+if fixture in ("wrapper", "controls", "prefix"): source = Path.cwd() / f"{fixture}.sv"
 if case == "constant": source = root / "tests/cases/undriven-temporal.sv"
 assert problem["design"] == dict(top=top, files=[str(source)],
     includes=[str(root / "tests/cases")] if handshake else [], defines=["CHECK", "WIDTH=4"] if handshake else [],
@@ -75,6 +76,9 @@ assert tools.keys() == {"crisp", "ebmc", "verilator"}
 properties = problem["properties"]
 assert len(properties) == len(labels), r
 for t, label in zip(properties, labels):
+    if case == "prefix":
+        assert t["name"] == "prefix.limit", t
+        continue
     if fixture == "wrapper":
         cex = t["hint"]["cex"]
         if case == "wrapper":
@@ -94,7 +98,7 @@ for t, label in zip(properties, labels):
         cex = dict(vcd=str(vcd), scope="resident_child_spec")
     assert t == dict(name=f"{top}.{child}.{label}", hint=dict(instance=f"{top}.{child}", cex=cex)), t
 
-if case in ("socket", "socket-bit"):
+if case in ("socket", "socket-bit", "prefix"):
     assert 18 <= seconds <= 21
     replies = []
     hot = os.environ["CRISP_RESIDENT"] == "on"
@@ -118,7 +122,7 @@ if case in ("socket", "socket-bit"):
         if dump:
             [added] = set(Path("dumps").glob("*.txt")) - before
             flags = added.read_text().splitlines()[0].split()
-            assert flags[0] == "options:" and "--coi-seed" in flags, flags
+            assert flags[0] == "options:" and {"--coi-seed", "--finite-prefix"} <= set(flags), flags
             if req["mode"] == "kind":
                 assert "--k-induction" in flags and "--aig" not in flags, flags
             else:
@@ -132,6 +136,15 @@ if case in ("socket", "socket-bit"):
         replies.append(json.dumps(response, sort_keys=True).replace(str(scratch), "<scratch>"))
         return response["detail"]
 
+if case == "prefix":
+    for mode, depth in (("kind", 2), ("pdr", None)):
+        wave = scratch / f"{mode}.vcd"
+        query("refuted", mode=mode, depth=depth, vcd_out=str(wave), dump=True)
+        header, values = wave.read_text().split("$enddefinitions $end")
+        [counter] = [line.split()[3] for line in header.splitlines() if " count " in line]
+        assert f"b10 {counter}" in values.splitlines(), values
+    Path(os.environ["CRISP_RESIDENT"]).write_text("\n".join(replies))
+if case in ("socket", "socket-bit"):
     cuts = ["u_consumer.valid", "u_consumer.data"]
     query("proved", dump=True)
     query("refuted", cuts=cuts, depth=5, vcd_out=str(scratch / "trace.vcd"), dump=True)
@@ -201,7 +214,7 @@ for t in properties:
     outcomes.append(dict(property=name, outcome=plan))
 result = dict(version=3, outcomes=outcomes)
 goal = outcomes[0]
-if case in ("wrapper", "hint", "unknown", "local", "bug", "constant", "unlowered", "partial", "fallback", "reason", "wrong-zero"):
+if case in ("prefix", "wrapper", "hint", "unknown", "local", "bug", "constant", "unlowered", "partial", "fallback", "reason", "wrong-zero"):
     for entry in (outcomes[1:] if case in ("partial", "fallback") else outcomes):
         entry["outcome"] = dict(kind="unknown", reason="" if case == "reason" else "no contract")
 elif case == "multiple":
@@ -284,6 +297,39 @@ salt() {
     cat >>test.salt
 }
 dest=crisp-out/test/haggis
+# The assertion fails at cycle 2, but the assumption rules out cycle 3.
+cat >prefix.sv <<'EOF'
+module prefix(input clk);
+    reg [1:0] count = 0;
+    always @(posedge clk) count <= count + 1;
+    assume property (@(posedge clk) count < 3);
+    limit: assert property (@(posedge clk) count < 2);
+endmodule
+EOF
+mkdir dumps
+for mode in kind pdr; do
+    cat >test.salt <<EOF
+[resource]
+thread 8
+timeout 30
+[files]
+prefix.sv
+[design]
+top prefix
+[options]
+mode $mode
+EOF
+    if [[ $mode == kind ]]; then echo 'depth 2' >>test.salt; fi
+    run 3 prefix
+    grep -q 'prefix[.]limit  unknown.*no-witness-loop' out
+done
+echo 'haggis only' >>test.salt
+for resident in on off; do
+    CRISP_RESIDENT=$resident CRISP_DUMP_DIR=$PWD/dumps run 3 prefix
+    grep -Fq 'haggis: no contract' out
+done
+diff -u on off
+
 salt resident resident_top <<'EOF'
 [options]
 mode kind
@@ -332,7 +378,7 @@ cp handshake.sv base.sv
 sed -i '/consumer u_consumer/a\    reg [5:0] c = 0; always @(posedge clk) if (c != 0) c <= c + 1;\n    limit: assert property (@(posedge clk) c < 30);\n    held: assert property (@(posedge clk) disable iff (rst) !$past(valid) || $past(ready) || data == $past(data));' handshake.sv
 cp test.salt base.salt
 printf 'level word\nproperties %s\n' "$name" >>test.salt
-mkdir dumps solver
+mkdir solver
 cat >solver/yices-smt2 <<EOF
 #!/bin/sh
 if test -f "$PWD/stall-solver"; then exec sleep 30; fi
