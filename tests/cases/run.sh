@@ -741,6 +741,28 @@ has 'main.other  refuted'
 run 0 gap-unchecked goal
 has 'obligation close  proved  kind depth 1'
 has 'main.l.now  proved (composed)'
+# Native EBMC lowers a part-select index of an array element to value and unknown bits, and widens the value in the
+# signed or unsigned type of the index. The counterexample counts from the reset to element 5 of the bank.
+mkdir -p part-runs
+for task in kind bmc pdr fallback; do
+    CRISP_DUMP_DIR=$work/part-runs run 1 part-select-index "$task"
+    verdict=proved
+    if [[ $task == bmc || $task == fallback ]]; then verdict=passed; fi
+    for name in head wrap slot; do has "  part_select_index.p_$name  $verdict  "; done
+    has '  part_select_index.p_bug  refuted  '
+    wave=crisp-out/part-select-index_$task/part_select_index.p_bug.vcd
+    valid_vcd "$wave"
+    awk '
+        /^#/ {step = substr($0, 2)}
+        /^[01]part_select_index\.rst$/ {rst = substr($0, 1, 1)}
+        $2 == "part_select_index.row" {row = $1}
+        $2 == "part_select_index.head" {head = $1}
+        END {exit !(step == 6 && rst == 0 && row == "b101" && head == "b0101")}
+    ' "$wave"
+done
+# The last task asks for slang, which does not lower the capture after an unbounded repetition.
+has '  part_select_index.later  passed  '
+grep -q 'unbounded or invalid repetition .*; using --frontend ebmc for this design$' part-runs/*
 # Spec 21. The original verdict and the antecedent diagnostic are independent.
 for mode in bounded word bit induction pdr bdd auto; do
     run 0 vacuity "$mode"
