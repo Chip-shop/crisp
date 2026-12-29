@@ -798,10 +798,7 @@ std::string ebmc_failed(const fs::path& file, const std::string& run) {
     return "EBMC failed: " + (error.empty() ? latest : error);
 }
 
-struct LocalVacuity {
-    front::Task task;
-    fs::path directory;
-};
+using LocalVacuity = std::function<void(Property&, Deadline)>;
 
 struct HaggisHint {
     VevalLanding landing;
@@ -939,9 +936,17 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
         }
         if (const auto found = decided.find(job.property); found != decided.end()) {
             progress.record("local", found->second, job.instance);
-            if (checked.properties.front().has_antecedent)
-                result.vacuity.emplace(job.property, LocalVacuity{std::move(local), dir});
-            else progress.record("final", found->second);
+            if (checked.properties.front().has_antecedent) {
+                const auto directory = dir / "vacuity";
+                result.vacuity[job.property] = [resident = result.resident, task = std::move(local), directory](
+                                                  Property& line, Deadline end) {
+                    std::string events;
+                    fs::create_directories(directory);
+                    local_check(*resident, task, directory, end, events, EngineRun::vacuity);
+                    const auto checked = read_events(events);
+                    if (checked.properties.size() == 1) line.vacuity = checked.properties.front().vacuity;
+                };
+            } else progress.record("final", found->second);
         } else {
             progress.record("local", {job.property, status, detail}, job.instance);
         }
@@ -1362,8 +1367,8 @@ front::Task plan_task(const front::Task& task, const jsont& entry,
     return std::move(std::get<std::vector<front::Task>>(parsed).front());
 }
 
-Property compose_plan(const front::Task& task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, const DesignAssumptions& original);
+Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
+                      const fs::path& output, LocalResult& local);
 
 void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
                 LocalResult& local, TaskProgress& progress) {
@@ -1485,9 +1490,9 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
         } else {
             const auto index = std::to_string(i);
             const auto salt = dest / "plans" / index / "proof.salt";
-            const auto candidate = plan_task(task, entry, dest, salt);
+            auto candidate = plan_task(task, entry, dest, salt);
             try {
-                p = compose_plan(candidate, scratch, deadline, progress, dest / ("compose-" + index), local.assumptions);
+                p = compose_plan(std::move(candidate), scratch, deadline, progress, dest / ("compose-" + index), local);
             } catch (const std::exception& error) {
                 p.detail = error.what();
             }
@@ -1498,7 +1503,8 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
         if (local.decided.count(p.name) || !local.targets.count(p.name)) continue;
         progress.record("haggis", p);
         if (p.status != "unknown") local.decided.insert(p.name);
-        if (p.status != "unknown" || task.haggis.value == front::ToolUse::only) progress.record("final", p);
+        if (!local.vacuity.count(p.name) && (p.status != "unknown" || task.haggis.value == front::ToolUse::only))
+            progress.record("final", p);
     }
 }
 
@@ -1506,19 +1512,16 @@ void finish_local_vacuity(LocalResult& result, Deadline deadline, TaskProgress& 
     for (auto& line : result.lines) {
         const auto found = result.vacuity.find(line.name);
         if (found == result.vacuity.end()) continue;
-        if (Clock::now() < deadline) {
-            const auto& job = found->second;
-            std::string events;
+        // Share the remaining time across both veval queries and composed plans.
+        const auto now = Clock::now();
+        if (now < deadline) {
             try {
-                const auto directory = job.directory / "vacuity";
-                fs::create_directories(directory);
-                local_check(*result.resident, job.task, directory, deadline, events, EngineRun::vacuity);
+                found->second(line, now + (deadline - now) / result.vacuity.size());
             } catch (const std::exception& error) {
                 std::cerr << "crisp: warning: vacuity query failed for " << line.name << ": " << error.what() << '\n';
             }
-            auto checked = read_events(events);
-            if (checked.properties.size() == 1) line.vacuity = checked.properties.front().vacuity;
         }
+        result.vacuity.erase(found);
         progress.record("final", line);
     }
 }
@@ -1851,13 +1854,20 @@ public:
     }
 
     // The caller owns the final row and counts the goal once, after any fallback.
-    Property run_embedded(const DesignAssumptions& original) {
-        auto goal = compose(&original).first;
+    std::pair<Property, std::optional<std::size_t>> run_embedded(const DesignAssumptions& original) {
+        auto result = compose(&original);
         if (certifier_) {
             Summary candidate;
-            certifier_->report(goal.name, progress_, candidate);
+            certifier_->report(result.first.name, progress_, candidate);
+            certifier_.reset();
         }
-        return goal;
+        return result;
+    }
+
+    void finish_embedded(Property& goal, std::size_t proof, Deadline deadline) {
+        deadline_ = deadline; // Also bounds the uncut vacuity retry and control artifacts.
+        controls(proof, goal, nullptr);
+        write_report(output_ / "compose-report.md", goal, proof);
     }
 
 private:
@@ -1889,8 +1899,8 @@ private:
             certifier_.emplace(task_, scratch_, timeout_, output_);
         if (proof) {
             goal.status = "proved";
-            if (certifier_ && task_.thread.value == 1) certifier_->run({claim(*proof)}, deadline_);
-            controls(*proof, goal, task_.thread.value > 1 && certifier_ ? &*certifier_ : nullptr);
+            if (certifier_ && (original || task_.thread.value == 1)) certifier_->run({claim(*proof)}, deadline_);
+            if (!original) controls(*proof, goal, task_.thread.value > 1 && certifier_ ? &*certifier_ : nullptr);
         } else if (failure) {
             certifier_->run({*failure}, deadline_);
             // A counterexample of the design is one of the goal. A refuted obligation says nothing about the goal.
@@ -2419,7 +2429,8 @@ private:
         if (!proof) {
             out << "Not run: the goal is not proved.\n";
         } else {
-            if (controls_.empty()) out << "- (a) drop-lemma: the goal obligation uses no lemma\n";
+            if (outcomes_[*proof].obligation->uses.empty()) out << "- (a) drop-lemma: the goal obligation uses no lemma\n";
+            else if (controls_.empty()) out << "- (a) drop-lemma: unchecked\n";
             for (const auto& [lemma, run] : controls_)
                 out << "- (a) without `" << lemma << "`: " << run.status << " — " << run.detail << '\n';
             out << "- (b) goal vacuity on the uncut chip (Spec 21): " << vacuity_ << '\n';
@@ -2464,14 +2475,29 @@ private:
     }
 };
 
-Property compose_plan(const front::Task& task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, const DesignAssumptions& original) {
+Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
+                      const fs::path& output, LocalResult& local) {
     if (Clock::now() >= deadline) throw std::runtime_error("task timeout");
-    Scratch work(scratch, "compose.XXXXXX");
+    // Composer and its outcomes borrow the parsed task and its obligations.
+    struct Plan {
+        front::Task task;
+        Scratch work;
+        Composer composer;
+
+        Plan(front::Task candidate, const fs::path& scratch, Deadline end, TaskProgress& progress, const fs::path& output)
+            : task(std::move(candidate)), work(scratch, "compose.XXXXXX"),
+              composer(task, work.path, end, "task timeout", progress, output) {}
+    };
+    auto plan = std::make_shared<Plan>(std::move(task), scratch, deadline, progress, output);
     if (!fs::create_directory(output)) throw std::runtime_error("compose output already exists");
-    if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
-        !check_rtl(task, work.path, deadline)) throw std::runtime_error("strict RTL check failed");
-    return Composer(task, work.path, deadline, "task timeout", progress, output).run_embedded(original);
+    if (plan->task.frontend.value == front::Frontend::native && plan->task.rtl_mode.value == front::RtlMode::strict &&
+        !check_rtl(plan->task, plan->work.path, deadline)) throw std::runtime_error("strict RTL check failed");
+    auto [goal, proof] = plan->composer.run_embedded(local.assumptions);
+    if (goal.status == "proved")
+        local.vacuity[goal.name] = [plan, index = *proof](Property& line, Deadline end) {
+            plan->composer.finish_embedded(line, index, end);
+        };
+    return goal;
 }
 
 fs::path ic3_directory(const fs::path& scratch, std::size_t property) {
