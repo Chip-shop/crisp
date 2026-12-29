@@ -1,0 +1,31 @@
+# Issue 198: native EBMC reads an array element at a part-select index.
+[tasks]
+kind
+bmc
+pdr
+fallback
+
+[files]
+part-select-index.sv
+
+[design]
+top part_select_index
+clock clk
+reset rst high
+
+[options]
+kind: mode kind
+kind: depth 8
+bmc: mode bmc
+bmc: depth 8
+pdr: mode pdr
+kind: frontend native
+bmc: frontend native
+pdr: frontend native
+kind: properties part_select_index.p_*
+bmc: properties part_select_index.p_*
+pdr: properties part_select_index.p_*
+fallback: mode bmc
+fallback: depth 8
+fallback: frontend slang
+fallback: rtl-mode relaxed

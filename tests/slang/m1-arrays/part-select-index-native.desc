@@ -1,0 +1,11 @@
+CORE
+part-select-index.sv
+--frontend ebmc --bound 1
+^\[main\.p_head\] .*: PROVED up to bound 1$
+^\[main\.p_wrap\] .*: PROVED up to bound 1$
+^\[main\.p_slot\] .*: PROVED up to bound 1$
+^\[main\.bad_head\] .*: REFUTED$
+^\[main\.bad_wrap\] .*: REFUTED$
+^\[main\.bad_slot\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
