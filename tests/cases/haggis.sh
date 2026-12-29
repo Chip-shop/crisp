@@ -50,11 +50,13 @@ fixture, top, labels = {
     "constant": ("constant", "undriven_temporal", ["p_stable"]),
     "missing": ("two", "two_top", ["p_one", "p_two"]),
     "partial": ("two", "two_top", ["p_one", "p_two"]),
+    "controls": ("controls", "two_top", ["p_one", "p_two"]),
+    "fallback": ("controls", "two_top", ["p_one", "p_two"]),
     "multiple": ("two", "two_top", ["p_one", "p_two"]),
 }.get(case, ("handshake", "handshake_top", ["same_word"]))
 handshake = fixture == "handshake"
 source = Path.cwd() / "handshake.sv" if handshake else root / f"tests/cases/veval-{fixture}.sv"
-if fixture == "wrapper": source = Path.cwd() / "wrapper.sv"
+if fixture in ("wrapper", "controls"): source = Path.cwd() / f"{fixture}.sv"
 if case == "constant": source = root / "tests/cases/undriven-temporal.sv"
 assert problem["design"] == dict(top=top, files=[str(source)],
     includes=[str(root / "tests/cases")] if handshake else [], defines=["CHECK", "WIDTH=4"] if handshake else [],
@@ -199,8 +201,8 @@ for t in properties:
     outcomes.append(dict(property=name, outcome=plan))
 result = dict(version=3, outcomes=outcomes)
 goal = outcomes[0]
-if case in ("wrapper", "hint", "unknown", "local", "bug", "constant", "unlowered", "partial", "reason", "wrong-zero"):
-    for entry in (outcomes[1:] if case == "partial" else outcomes):
+if case in ("wrapper", "hint", "unknown", "local", "bug", "constant", "unlowered", "partial", "fallback", "reason", "wrong-zero"):
+    for entry in (outcomes[1:] if case in ("partial", "fallback") else outcomes):
         entry["outcome"] = dict(kind="unknown", reason="" if case == "reason" else "no contract")
 elif case == "multiple":
     target.update(mode="pdr", depth=None)
@@ -379,6 +381,7 @@ run 0 plain
 cmp "$dest/diagnostics.json" <(printf '%s\n' '{ "extra": [ 1, 2 ] }')
 grep -Fq "$name  proved" out
 grep -Fq 'target uses c0' "$report"
+grep -Fq 'without `c0`' "$report"
 grep -Fq 'u_consumer.data:4 net' "$report"
 [[ ! -e $dest/compose-0/cert ]]
 run 3 bogus
@@ -488,6 +491,68 @@ run 0 multiple
 grep -Fq '1 task, 2 proved' out
 [[ -s $dest/compose-0/cert/two_top.u_child.p_one/manifest.json ]]
 [[ -s $dest/compose-1/cert/two_top.u_child.p_two/manifest.json ]]
+
+# A temporal assumption runs Spot in both the trigger probe and its uncut retry.
+# Stall those calls for the first plan only, leaving the proof workers alone.
+cat >controls.sv <<'EOF'
+module two_child(input clk, input [1:0] x);
+    p_one: assert property (@(posedge clk) x[0] |=> x[0]);
+    p_two: assert property (@(posedge clk) x[1] |=> x[1]);
+endmodule
+module two_top(input clk, input [1:0] a);
+    high: assume property (@(posedge clk) a[1]);
+    hold: assume property (@(posedge clk) a[0] |=> a[0]);
+    two_child u_child(clk, a);
+endmodule
+EOF
+cat >test.salt <<'EOF'
+[resource]
+thread 8
+timeout 4
+[files]
+controls.sv
+[design]
+top two_top
+[options]
+frontend native
+mode kind
+depth 5
+haggis only
+EOF
+mkdir slow-spot
+cat >slow-spot/ltl2tgba <<'EOF'
+#!/bin/sh
+case "$PWD" in
+    */compose.*/obligation[12]/*)
+        plan=${PWD%/obligation*}
+        test -f "$STALL" || echo "$plan" >"$STALL"
+        if test "$plan" = "$(cat "$STALL")"; then exec sleep 30; fi ;;
+esac
+exec "$SPOT" "$@"
+EOF
+chmod +x slow-spot/ltl2tgba
+run 0 controls
+for i in 0 1; do
+    grep -Fq 'goal vacuity on the uncut chip (Spec 21): triggered' "$dest/compose-$i/compose-report.md"
+done
+for scenario in controls fallback; do
+    if [[ $scenario == fallback ]]; then sed -i 's/haggis only/haggis on/' test.salt; fi
+    STALL=$PWD/$scenario.stalled SPOT=$(command -v ltl2tgba) run 0 "$scenario" "$PWD/slow-spot:$PATH"
+    [[ -s $scenario.stalled ]]
+    grep -Fq '1 task, 2 proved' out
+    grep -Fq 'goal vacuity on the uncut chip (Spec 21): unchecked' "$report"
+    progress=$(sed -n 's/^  progress  //p' out)
+    [[ $(grep -c '^final' "$progress") == 2 ]]
+    grep -Eq '^final.*p_one.*proved.*unchecked$' "$progress"
+    grep -Eq '^final.*p_two.*proved.*triggered$' "$progress"
+    if [[ $scenario == controls ]]; then
+        awk '/^haggis.*p_two.*proved/ {ready=1} /^control/ {exit !ready}' "$progress"
+        grep -Fq 'goal vacuity on the uncut chip (Spec 21): triggered' "$dest/compose-1/compose-report.md"
+    else
+        grep -Eq '^haggis.*p_two.*unknown' "$progress"
+        awk '/^final.*p_two.*proved/ {ready=1} /^control/ {exit !ready}' "$progress"
+    fi
+done
 
 salt two two_top <<'EOF'
 [options]
