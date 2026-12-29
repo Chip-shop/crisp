@@ -73,6 +73,19 @@ END {
             closed("rst_n")
             closed("q")
         }
+    } else if (fixture == "named-pipe") {
+        reset = active_low ? "rst_n" : "rst"
+        if (bit(reset, 0) == active_low + 0) reject("missing initial reset")
+        for (t = 0; t < frame; ++t) {
+            enabled = bit(reset, t) == active_low + 0
+            cap = unsigned_binary(value["d_in", t])
+            data = unsigned_binary(value["d_out", t + 1])
+            valid = enabled && bit("v_in", t)
+            if (bit("v_out", t + 1) != valid || data != (enabled ? 255 - cap : 0))
+                reject("wrong pipeline transition at #" t)
+            if (valid && bit(reset, t + 1) == active_low + 0 && data != cap) violated = 1
+        }
+        if (!violated) reject("missing enabled capture violation")
     } else if (fixture == "buechi") {
         bad_frame = choose_next ? 1 : 2
         if (bit("rst", 0) != 1 || bit("choose_next", 0) != choose_next)

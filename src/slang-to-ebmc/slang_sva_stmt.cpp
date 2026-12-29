@@ -1502,6 +1502,7 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
   {
     if(
       !e.type->isFourState() || ctx.design.top_inputs.count(&e.symbol) ||
+      e.symbol.kind == SymbolKind::LocalAssertionVar ||
       (monitor && e.symbol.kind == SymbolKind::EnumValue && folded_int(e)) ||
       (bound_input && e.symbol.kind == SymbolKind::Parameter &&
        folded_int(e)) ||
@@ -1777,8 +1778,10 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
 
   void handle(const AssertionInstanceExpression &call)
   {
+    // Locals hold values from the checked initializers and match assignments.
+    // Slang visits both with the expanded body, including every capture RHS.
     for(const auto *var : call.localVars)
-      ok &= !var->getType().isFourState();
+      ok &= var->getType().isIntegral();
     visitDefault(call);
   }
 };
@@ -2032,6 +2035,8 @@ void sva_lowerert::check_named_use(
       ctx.timing_gap(at, "conflicting named assertion clock");
     p.clock = signal;
   }
+  if(!call.localVars.empty() && !shared_clock(p.clock))
+    ctx.timing_gap(at, "unverified named assertion clock");
   if(
     flat_scope || p.shared_cover || call.body.as_if<SimpleAssertionExpr>() ||
     two_state_monitor(p))

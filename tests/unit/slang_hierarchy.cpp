@@ -3440,6 +3440,22 @@ TEST_CASE(
     "endmodule\n",
     "slang frontend: system or method call not supported");
 
+  expect_strict_gap(
+    "module main(input logic clk, d);\n"
+    "  property p; logic cap; @(posedge clk) (1, cap = d) |=> p; endproperty\n"
+    "  a: assert property (p);\n"
+    "endmodule\n",
+    "slang frontend: recursive or forward named assertion not supported");
+
+  expect_strict_gap(
+    "module main(input logic clk, d, output logic q);\n"
+    "  always_ff @(posedge clk) q <= d;\n"
+    "  property p; logic cap; @(posedge clk) disable iff (q)\n"
+    "    (1, cap = d) |=> cap == q; endproperty\n"
+    "  a: assert property (p);\n"
+    "endmodule\n",
+    "slang frontend: state-dependent disable iff not supported");
+
   // Named-property clock gate runs before sampled_call.
   expect_strict_gap(
     "module child(input bit clk, input bit clk2, input bit d);\n"

@@ -1,0 +1,9 @@
+CORE
+pipe.sv
+--frontend slang-strict --top low --ic3 --buechi
+^\[low\.a_pipe\] .*: PROVED$
+^\[low\.a_two\] .*: PROVED$
+^EXIT=0$
+^SIGNAL=0$
+--
+using --frontend ebmc

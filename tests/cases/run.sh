@@ -1666,6 +1666,31 @@ has 'frontend slang' out
 run 2 frontend-slang slang_strict
 has 'unconnected-input-port' err
 
+# The same named capture in a whole-design proof, a cut and a local session.
+run 0 named-pipe proof
+has_vacuity main.a_pipe proved triggered
+run 1 named-pipe bug
+has_vacuity main.a_pipe refuted triggered
+awk -v fixture=named-pipe -v require_certificate=1 -f "$root/tests/cases/check-witness.awk" \
+    crisp-out/named-pipe_bug/main.a_pipe.vcd
+run 0 named-low proof
+has_vacuity low.a_pipe proved triggered
+has_vacuity low.a_two proved triggered
+run 1 named-low bug
+has_vacuity low.a_pipe refuted triggered
+has_vacuity low.a_two refuted triggered
+awk -v fixture=named-pipe -v active_low=1 -v require_certificate=1 \
+    -f "$root/tests/cases/check-witness.awk" crisp-out/named-low_bug/low.a_pipe.vcd
+run 3 named-pipe cut
+has 'obligation close  refuted'
+has 'main.a_pipe  unknown'
+valid_vcd crisp-out/named-pipe_cut/obligations/close.vcd
+run 3 named-pipe resident
+has_vacuity main.a_pipe passed triggered
+has_vacuity main.same passed triggered
+has 'local counterexample in main.u'
+valid_vcd crisp-out/named-pipe_resident/veval/main.wrong/main.u.vcd
+
 # Simultaneous A/B edges sample the old value. A later B sees the update.
 run 1 slang-semantics cdc
 has 'multi-clock auto'

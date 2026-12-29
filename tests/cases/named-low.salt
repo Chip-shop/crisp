@@ -1,0 +1,16 @@
+[tasks]
+proof
+bug
+
+[files]
+../slang/m2-locals/pipe.sv
+
+[design]
+top low
+clock clk
+reset rst_n low
+bug: define BUG
+
+[options]
+frontend slang
+mode pdr
