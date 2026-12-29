@@ -30,6 +30,7 @@
 #include <util/arith_tools.h>
 #include <util/config.h>
 #include <util/exception_utils.h>
+#include <util/expr_iterator.h>
 #include <util/format_expr.h>
 #include <util/json.h>
 #include <util/symbol.h>
@@ -1078,8 +1079,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     name_checked(cmd, task, obligation);
     if (operation == EngineRun::control) cmd = without_certification(cmd);
     if (operation == EngineRun::trigger) cmd.set("minisat");
-    if (task.obligations.empty() && !obligation.cuts.empty())
-        throw std::logic_error("cutpoints outside a composed proof");
+    if (task.obligations.empty() && operation != EngineRun::solve_primary && !obligation.cuts.empty())
+        throw std::logic_error("cutpoints outside an obligation or local check");
     for (const auto& cut : obligation.cuts) shown += " --cutpoint " + cut;
     reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
     const bool model_input = front::model_task(task);
@@ -1185,12 +1186,27 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                 return;
             }
 
+    // Both immediate and concurrent checks can become sva_always. Match
+    // the original typed statements before relying on the lowered names.
+    std::set<irep_idt> labeled;
+    if (operation == EngineRun::discover) {
+        for (const auto& entry : system->symbol_table.symbols) {
+            const auto& value = entry.second.value;
+            if (value.id() != ID_verilog_module) continue;
+            for (auto it = value.depth_begin(); it != value.depth_end(); ++it)
+                if (it->id() == ID_verilog_assert_property && !it->get(ID_base_name).empty())
+                    labeled.insert(it->get(ID_identifier));
+        }
+    }
     std::map<irep_idt, std::size_t> ids;
     for (const auto& p : properties.properties) {
         if (p.is_assumption() || p.is_disabled()) continue;
         const auto index = ids.size();
         ids.emplace(p.identifier, index);
         reporter.send(index, "pending", id2string(p.name));
+        if (operation == EngineRun::discover &&
+            (labeled.count(p.identifier) || p.location.get_bool("labeled_concurrent_assert")))
+            reporter.send(index, "haggis-target");
         // A composed proof's review sheet names where each target is written (spec 47 rule 6).
         if (!task.obligations.empty()) reporter.send(index, "location", p.location.as_string());
     }
@@ -1333,7 +1349,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
 }
 } // namespace
 
-std::shared_ptr<Resident> open_resident(const front::Task& task) {
+std::shared_ptr<Resident> open_resident(const front::Task& task, const std::vector<std::string>& cuts, Reporter reporter) {
     register_language(new_verilog_language);
     format_hooks();
     auto cmd = command_line(task);
@@ -1354,6 +1370,7 @@ std::shared_ptr<Resident> open_resident(const front::Task& task) {
     };
     options.undriven_overrides = overrides(task);
     options.prepare = [&](transition_systemt& system) {
+        if (!apply_cuts(system, task, cuts, reporter, messages)) throw std::runtime_error("cannot open cutpoints");
         if (task.reset) Verilog(cmd, messages).apply_reset(task, system);
     };
     if (const auto fe = slang_frontend_arg(task); !fe.empty()) {

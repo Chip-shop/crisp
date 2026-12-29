@@ -73,11 +73,11 @@ inline bool needs_clock_aliases(const front::Task& task) {
            task.multi_clock.value == front::MultiClock::off && !task.four_state.value && !task.clock_gate_contract;
 }
 
-// Spec 52: an EBMC session holding the elaborated design of a veval local
+// Spec 52: an EBMC session holding the elaborated design of a local or cut
 // check (its files, top, reset and undriven policy), opened once for the
 // local checks that share them. Throws if the session cannot open.
 struct Resident;
-std::shared_ptr<Resident> open_resident(const front::Task&);
+std::shared_ptr<Resident> open_resident(const front::Task&, const std::vector<std::string>& cuts, Reporter);
 
 // Returns false when the task's undriven policy rejects the design. A solve
 // run leaves out the assertions named in skip (a plugin decided them). With a

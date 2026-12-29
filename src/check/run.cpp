@@ -10,6 +10,8 @@
 #include <util/message.h>
 
 #include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,6 +36,7 @@
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -179,8 +182,8 @@ Wait run_worker(const front::Task& task, const fs::path& scratch,
     return Worker(task, scratch, deadline, operation, skip, obligation).wait(events);
 }
 
-// Spec 52: veval local checks on a resident EBMC session, one child per
-// hardware key (the files, top and reset of a check). The child answers each
+// Spec 52: one resident child for consecutive checks with the same files,
+// top, reset, cuts and monitor contents. The child answers each
 // request on the event pipe and ends the answer with resident-done, or with
 // resident-fallback when the session cannot answer it exactly; that check
 // then runs on the per-check path, and the next one opens a new session.
@@ -195,10 +198,10 @@ bool resident_allowed(const front::Task& local) {
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 
-[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter, Deadline deadline) {
+[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter, const std::vector<std::string>& cuts) {
     std::shared_ptr<Resident> session;
     try {
-        session = open_resident(task);
+        session = open_resident(task, cuts, reporter);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "resident session: %s\n", error.what());
     } catch (...) {
@@ -208,9 +211,12 @@ bool resident_allowed(const front::Task& local) {
     std::size_t size = 0;
     while (in && ::getline(&line, &size, in) > 0) {
         std::istringstream request(line);
-        int operation = 0;
+        int operation, mode;
+        std::uint64_t depth;
+        Clock::duration::rep until;
         std::string dir, property;
-        request >> operation >> std::quoted(dir) >> std::quoted(property);
+        if (!(request >> operation >> mode >> depth >> until >> std::quoted(dir) >> std::quoted(property))) break;
+        const Deadline deadline{Clock::duration{until}};
         bool answered = false;
         try {
             if (session) {
@@ -221,6 +227,9 @@ bool resident_allowed(const front::Task& local) {
                 enter_solver_tmp(tmp);
                 redirect_diagnostics(dir);
                 auto local = task;
+                local.mode.value = static_cast<front::Mode>(mode);
+                if (depth) local.depth = front::Setting<std::uint64_t>{depth, {}};
+                else local.depth.reset();
                 local.properties = {{property, task.properties.front().source}};
                 answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, {},
                                       session.get());
@@ -245,15 +254,20 @@ public:
     ~ResidentChild() { close(); }
 
     Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
-                EngineRun operation) {
+                EngineRun operation, const std::vector<std::string>& cuts, const std::string& monitor,
+                const std::atomic_bool* stop) {
         auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
                                       (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
         for (const auto& file : task.files) key += "\n" + file.value.string();
-        if (pid_ > 0 && key != key_) close();
-        if (pid_ <= 0) start(task, dir, deadline);
+        if (pid_ > 0 && (key != key_ || cuts != cuts_ || monitor != monitor_)) close();
+        if (pid_ <= 0) start(task, dir, cuts);
+        cuts_ = cuts;
+        monitor_ = monitor;
         key_ = key;
         std::ostringstream line;
-        line << static_cast<int>(operation) << ' ' << std::quoted(dir.string()) << ' '
+        line << static_cast<int>(operation) << ' ' << static_cast<int>(task.mode.value) << ' '
+             << (task.depth ? task.depth->value : 0) << ' ' << deadline.time_since_epoch().count() << ' '
+             << std::quoted(dir.string()) << ' '
              << std::quoted(task.properties.front().value) << '\n';
         const auto text = line.str();
         // The child may still be opening the session. Backpressure must not block the deadline wait.
@@ -278,7 +292,7 @@ public:
                 close();
                 return Outcome::fallback;
             }
-            if (Clock::now() >= deadline) {
+            if ((stop && *stop) || Clock::now() >= deadline) {
                 events = buffer_;
                 close();
                 return Outcome::timed_out;
@@ -302,7 +316,7 @@ public:
     }
 
 private:
-    void start(const front::Task& task, const fs::path& dir, Deadline deadline) {
+    void start(const front::Task& task, const fs::path& dir, const std::vector<std::string>& cuts) {
         tmp_.emplace(dir, "resident.XXXXXX");
         pipe_.emplace();
         int pair[2];
@@ -326,30 +340,39 @@ private:
             } catch (...) {
                 ::_exit(2);
             }
-            serve_resident(task, pair[1], {pipe_->fd[1]}, deadline);
+            serve_resident(task, pair[1], {pipe_->fd[1]}, cuts);
         }
         ::close(pair[1]);
         pipe_->close_end(1);
     }
 
-    std::string key_, buffer_;
+    std::string key_, buffer_, monitor_;
+    std::vector<std::string> cuts_;
     pid_t pid_ = -1;
     int requests_ = -1;
     std::optional<Pipe> pipe_;
     std::optional<Scratch> tmp_;
 };
 
-// A veval local check: on the resident session where it can answer exactly, otherwise in a worker of its own.
+// Use the resident session where it can answer exactly, otherwise a fresh worker.
 Wait local_check(ResidentChild& resident, const front::Task& local, const fs::path& dir, Deadline deadline,
-                 std::string& events, EngineRun operation) {
-    if (resident_allowed(local)) {
+                 std::string& events, EngineRun operation, const ObligationInputs& inputs = {},
+                 const std::string& monitor = {}, const std::atomic_bool* stop = nullptr) {
+    // A preprocessor directive can pull in changing files outside the monitor.
+    if (resident_allowed(local) && monitor.find('`') == std::string::npos) {
         Wait wait;
-        const auto outcome = resident.run(local, dir, deadline, events, operation);
+        const auto outcome = resident.run(local, dir, deadline, events, operation, inputs.cuts, monitor, stop);
         wait.timed_out = outcome == ResidentChild::Outcome::timed_out;
         if (outcome != ResidentChild::Outcome::fallback) return wait;
         events.clear();
     }
-    return run_worker(local, dir, deadline, events, operation);
+    Worker worker(local, dir, deadline, operation, {}, inputs);
+    if (!stop) return worker.wait(events);
+    while (!*stop) {
+        if (auto result = worker.poll(events)) return *result;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return worker.stop(events);
 }
 
 void check_options(const front::Task& task) {
@@ -405,6 +428,7 @@ using DesignAssumptions = std::vector<std::pair<std::string, std::string>>; // n
 
 struct TaskEvents {
     std::vector<Property> properties;
+    std::set<std::string> targets;
     std::vector<VevalLanding> landings; // veval: the local checks
     std::vector<std::string> undriven;
     std::map<std::size_t, std::string> witness_unavailable;
@@ -489,6 +513,8 @@ TaskEvents read_events(const std::string& events) {
         }
         else if (status == "pending" && index == properties.size())
             properties.push_back({detail, status, {}});
+        else if (status == "haggis-target")
+            result.targets.insert(properties.at(index).name);
         else if (status == "vacuity")
             properties.at(index).vacuity = detail;
         else if (status == "antecedent")
@@ -795,6 +821,7 @@ struct LocalResult {
     std::vector<Property> lines;   // one per selected assertion, in source order
     std::set<std::string> decided; // conclusive local verdicts
     std::map<std::string, LocalVacuity> vacuity;
+    std::set<std::string> targets;
     std::map<std::string, HaggisHint> hints;
     DesignAssumptions assumptions;
     bool failed = false, timed_out = false;
@@ -806,11 +833,13 @@ struct LocalResult {
 void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadline,
                const std::string& timeout, TaskProgress& progress, LocalResult& result) {
     std::string events;
+    const bool haggis = task.haggis.value != front::ToolUse::off && task.veval.value != front::ToolUse::only;
+    if (haggis && Clock::now() >= deadline) return;
     const auto lowered = run_worker(task, scratch, deadline, events, EngineRun::lower);
     auto lowering = read_events(events);
     if (result.lines.empty()) result.lines = std::move(lowering.properties);
     if (lowered.timed_out) {
-        result.timed_out = true;
+        result.timed_out = !haggis;
         for (auto& p : result.lines) p = {p.name, "unknown", timeout + " (veval)"};
         return;
     }
@@ -820,7 +849,7 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
         return;
     }
     const auto& jobs = lowering.landings;
-    if (task.haggis.value != front::ToolUse::off && task.veval.value != front::ToolUse::only)
+    if (haggis)
         for (const auto& job : jobs) {
             auto& hint = result.hints[job.property];
             if (job.depth >= hint.landing.depth) hint.landing = job;
@@ -828,7 +857,8 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
     if (task.veval.value == front::ToolUse::off) return;
     // The landings of a property are nested: an instance comes before the ones below it.
     std::map<std::string, std::vector<std::size_t>> chains;
-    for (std::size_t i = 0; i < jobs.size(); ++i) chains[jobs[i].property].push_back(i);
+    for (std::size_t i = 0; i < jobs.size(); ++i)
+        if (!haggis || result.targets.count(jobs[i].property)) chains[jobs[i].property].push_back(i);
     std::map<std::size_t, std::deque<std::size_t>, std::greater<>> work; // by depth
     const auto enqueue_deepest = [&](std::vector<std::size_t>& chain) {
         if (chain.empty()) return;
@@ -840,13 +870,14 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
     std::map<std::string, Property> decided;
     std::map<std::string, std::vector<std::string>> notes;
     std::size_t checks = 0;
+    bool expired = false;
     while (!work.empty()) {
         const auto next = work.begin();
         const auto& job = jobs[next->second.front()];
         next->second.pop_front();
         if (next->second.empty()) work.erase(next);
         if (Clock::now() >= deadline) {
-            result.timed_out = true;
+            expired = true;
             break;
         }
         if (!job.unsupported.empty()) {
@@ -878,7 +909,7 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
         const auto& context = job.missing;
         const bool has_result = status == "proved" || status == "passed" || status == "refuted";
         if (wait.timed_out && !has_result) {
-            result.timed_out = true;
+            expired = true;
             progress.record("local", {job.property, "unknown", timeout + context}, job.instance);
             break;
         }
@@ -925,6 +956,7 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
         }
     }
 
+    result.timed_out = expired && !haggis;
     for (auto& p : result.lines) {
         if (const auto found = decided.find(p.name); found != decided.end()) {
             p = found->second;
@@ -934,19 +966,182 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
         const bool unlowered = p.status == "unlowered";
         std::string detail = unlowered ? p.detail : "";
         for (const auto& note : notes[p.name]) detail += (detail.empty() ? "" : "; ") + note;
-        if (result.timed_out) detail = timeout + (detail.empty() ? "" : "; " + detail);
+        if (expired) detail = timeout + (detail.empty() ? "" : "; " + detail);
         else if (detail.empty()) detail = "no landing";
         p.status = "unknown";
         p.detail = "veval: " + detail;
         // In only mode this is the CLI's final decision. A deadline alone
         // supplies no evidence for landings that never returned a result.
         if (task.veval.value == front::ToolUse::only &&
-            (!result.timed_out || unlowered || !notes[p.name].empty()))
+            (!expired || unlowered || !notes[p.name].empty()))
             progress.record("final", p);
     }
 }
 
 // ---- Haggis v3 ----
+// One query per connection. Only the server thread owns the hot worker.
+// A different monitor is a different design, even at the same file path.
+class CheckerServer {
+    const front::Task& task;
+    const fs::path scratch, path;
+    Deadline limit;
+    int listener = -1;
+    std::atomic_bool stop{false};
+    std::thread thread;
+
+    static std::string reply(const std::string& status, const std::string& detail, const jsont& vcd = {}) {
+        std::ostringstream out;
+        out << R"({"status":)" << json_stringt{status} << R"(,"detail":)" << json_stringt{detail}
+            << R"(,"vcd":)" << vcd << "}\n";
+        return out.str();
+    }
+
+    std::string check(const std::string& line, ResidentChild& resident, const fs::path& dir) {
+        jsont q;
+        null_message_handlert messages;
+        std::istringstream input(line);
+        if (parse_json(input, "checker", messages, q) || !q.is_object())
+            return reply("unsupported", "invalid checker request");
+        const auto& fields = to_json_object(q);
+        for (const auto* key : {"depth", "assumes_sv", "vcd_out"})
+            if (fields.find(key) == fields.end()) return reply("unsupported", std::string("missing ") + key);
+        const auto positive = [](const jsont& field) {
+            unsigned n = 0;
+            const auto end = field.value.data() + field.value.size();
+            const auto parsed = std::from_chars(field.value.data(), end, n);
+            if (!field.is_number() || parsed.ec != std::errc{} || parsed.ptr != end || !n)
+                throw std::invalid_argument("expected a positive integer");
+            return n;
+        };
+        const auto text = [](const jsont& field) {
+            if (!field.is_string() || field.value.empty() || field.value.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+                throw std::invalid_argument("expected a nonempty string");
+            return field.value;
+        };
+        const auto deadline = std::min(limit, Clock::now() + std::chrono::seconds(positive(q["timeout_seconds"])));
+        auto local = task;
+        local.veval.value = local.haggis.value = local.smart.value = front::ToolUse::off;
+        local.certify.value = false;
+        const auto goal = text(q["goal"]);
+        if (goal.find_first_of("*?") != std::string::npos) return reply("unsupported", "expected an exact goal");
+        local.properties = {{goal, task.haggis.source}};
+        const auto mode = text(q["mode"]);
+        if (mode == "kind") {
+            local.mode.value = front::Mode::kind;
+            local.depth = front::Setting<std::uint64_t>{positive(q["depth"]), {}};
+        } else if (mode == "pdr" && q["depth"].is_null()) {
+            local.mode.value = front::Mode::pdr;
+            local.depth.reset();
+        } else return reply("unsupported", "invalid mode or depth");
+        ObligationInputs inputs;
+        if (!q["cuts"].is_array()) return reply("unsupported", "expected cuts array");
+        for (const auto& cut : to_json_array(q["cuts"])) inputs.cuts.push_back(text(cut));
+        std::string monitor;
+        if (!q["assumes_sv"].is_null()) {
+            const auto file = fs::absolute(text(q["assumes_sv"]));
+            if (!fs::is_regular_file(file)) return reply("unsupported", "missing " + file.string());
+            std::ifstream in(file);
+            if (!in) return reply("unsupported", "cannot read " + file.string());
+            monitor.assign(std::istreambuf_iterator<char>(in), {});
+            local.files.push_back({file, task.haggis.source});
+        }
+        const auto& vcd = q["vcd_out"];
+        if (!vcd.is_null()) text(vcd);
+        fs::create_directory(dir);
+        std::string events;
+        const auto wait = local_check(resident, local, dir, deadline, events, EngineRun::solve_primary,
+                                      inputs, monitor, &stop);
+        if (wait.timed_out) return reply("unknown", "checker timeout");
+        const auto result = read_events(events);
+        for (const auto& reason : {result.cut_error, result.configuration, result.unsupported})
+            if (!reason.empty()) return reply("unsupported", reason);
+        if (wait.status != 0) {
+            const auto reason = ebmc_failed(dir / "diagnostics.log", goal);
+            const bool resource = WIFSIGNALED(wait.status) || reason.find("out of memory") != std::string::npos ||
+                                  reason.find("exhausted available memory") != std::string::npos;
+            return reply(resource ? "unknown" : "unsupported", reason);
+        }
+        if (result.properties.size() != 1 || result.properties.front().name != goal)
+            return reply("unsupported", "unknown property " + goal);
+        const auto& p = result.properties.front();
+        if (p.status == "refuted" && !vcd.is_null() && fs::is_regular_file(dir / "0.vcd") &&
+            publish_file(dir / "0.vcd", fs::absolute(vcd.value), deadline))
+            return reply(p.status, p.detail, vcd);
+        if (p.status == "proved" || p.status == "refuted") return reply(p.status, p.detail);
+        return reply(p.status == "error" ? "unsupported" : "unknown", p.detail);
+    }
+
+    bool ready(int fd, short events) const {
+        pollfd p{fd, events, 0};
+        while (!stop && Clock::now() < limit) {
+            const int n = ::poll(&p, 1, 20);
+            if (n > 0) return p.revents & events;
+            if (n < 0 && errno != EINTR) break;
+        }
+        return false;
+    }
+
+    void serve() {
+        ResidentChild resident;
+        unsigned index = 0;
+        while (ready(listener, POLLIN)) {
+            const int fd = ::accept(listener, nullptr, nullptr);
+            if (fd < 0) continue;
+            std::string line, response;
+            char block[8192];
+            while (ready(fd, POLLIN)) {
+                const auto n = ::recv(fd, block, sizeof(block), 0);
+                if (n <= 0) break;
+                line.append(block, n);
+                const auto end = line.find('\n');
+                if (end == std::string::npos) continue;
+                try {
+                    response = check(line.substr(0, end), resident, scratch / ("query-" + std::to_string(index++)));
+                } catch (const std::invalid_argument& e) {
+                    response = reply("unsupported", e.what());
+                } catch (const std::exception& e) {
+                    response = reply("unknown", e.what());
+                }
+                break;
+            }
+            for (std::size_t sent = 0; sent < response.size() && ready(fd, POLLOUT);) {
+                const auto n = ::send(fd, response.data() + sent, response.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+                if (n <= 0) break;
+                sent += n;
+            }
+            ::shutdown(fd, SHUT_RDWR);
+            ::close(fd);
+        }
+    }
+
+public:
+    CheckerServer(const front::Task& task, const fs::path& scratch, Deadline limit)
+        : task(task), scratch(scratch), path(scratch / "haggis-checker.sock"), limit(limit) {
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        if (path.native().size() >= sizeof(addr.sun_path)) throw std::runtime_error("checker socket path too long");
+        std::strcpy(addr.sun_path, path.c_str());
+        listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        if (listener < 0) throw os_error("create checker socket");
+        try {
+            if (::fcntl(listener, F_SETFD, FD_CLOEXEC) < 0 ||
+                ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0 || ::listen(listener, 16) < 0)
+                throw os_error("listen on checker socket");
+            thread = std::thread([this] { serve(); });
+        } catch (...) {
+            ::close(listener);
+            ::unlink(path.c_str());
+            throw;
+        }
+    }
+
+    ~CheckerServer() {
+        stop = true;
+        thread.join();
+        ::close(listener);
+        ::unlink(path.c_str());
+    }
+};
 
 fs::path haggis_executable(const fs::path& bin) {
     if (const char* path = std::getenv("CRISP_HAGGIS"); path && *path) return fs::absolute(path);
@@ -968,6 +1163,7 @@ void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadli
         throw std::runtime_error(ebmc_failed(scratch / "diagnostics.log", "Haggis assertion discovery"));
     }
     local.timed_out = wait.timed_out;
+    local.targets = std::move(report.targets);
     local.assumptions = std::move(report.assumptions);
     local.lines = std::move(report.properties);
     if (wait.timed_out) {
@@ -981,7 +1177,7 @@ void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadli
     }
 }
 
-jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline deadline,
+jsont haggis_request(const front::Task& task, const fs::path& scratch, std::int64_t budget,
                      const fs::path& crisp, json_arrayt properties) {
     const auto bin = crisp.parent_path();
     auto ebmc = bin / "ebmc-slang";
@@ -1006,13 +1202,12 @@ jsont haggis_request(const front::Task& task, const fs::path& scratch, Deadline 
                         {"defines", defines},
                         {"clock", task.clock && !task.clock->value.empty() ? json_stringt{task.clock->value} : jsont{}},
                         {"reset", reset}, {"relaxed", jsont::json_boolean(task.rtl_mode.value == front::RtlMode::relaxed)}};
-    // Leave the fractional second for Haggis to write partial results before the hard stop.
-    const auto left = std::chrono::floor<std::chrono::seconds>(deadline - Clock::now()).count();
     const auto jobs = task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
     json_objectt problem{{"design", design}, {"properties", std::move(properties)}};
-    json_objectt search{{"timeout_seconds", json_numbert{std::to_string(std::max<std::int64_t>(1, left))}},
+    json_objectt search{{"timeout_seconds", json_numbert{std::to_string(budget)}},
                         {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},
                         {"max_rounds", json_numbert{"16"}}, {"tools", tools},
+                        {"checker_socket", json_stringt{(scratch / "haggis-checker.sock").string()}},
                         {"workdir", json_stringt{(scratch / "haggis-work").string()}}};
     return json_objectt{{"version", json_numbert{"3"}}, {"problem", problem}, {"search", search}};
 }
@@ -1103,10 +1298,6 @@ Property compose_plan(const front::Task& task, const fs::path& scratch, Deadline
 void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
                 LocalResult& local, TaskProgress& progress) {
     if (local.timed_out || local.lines.size() == local.decided.size()) return;
-    const auto crisp = current_executable();
-    const auto executable = haggis_executable(crisp.parent_path());
-    if (!fs::is_regular_file(executable) || ::access(executable.c_str(), X_OK) != 0)
-        throw std::runtime_error("Haggis executable not found at " + executable.string() + ". Set CRISP_HAGGIS");
     const auto request = scratch / "haggis-request.json";
     const auto out = scratch / "haggis-out";
     const auto dest = task_output_dir(task) / "haggis";
@@ -1114,6 +1305,11 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     json_arrayt properties;
     for (auto& p : local.lines) {
         if (local.decided.count(p.name)) continue;
+        if (!local.targets.count(p.name)) {
+            p = {p.name, "unknown", "Haggis requires a labeled concurrent assertion"};
+            if (task.haggis.value == front::ToolUse::only) progress.record("final", p);
+            continue;
+        }
         pending.emplace(p.name, &p);
         p.status = "unknown";
         const auto& hint = local.hints[p.name];
@@ -1124,22 +1320,46 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             if (!job.wrapper.empty() && fs::is_regular_file(hint.local_cex_vcd))
                 cex = json_objectt{{"vcd", json_stringt{fs::absolute(hint.local_cex_vcd).string()}},
                                    {"scope", json_stringt{job.wrapper}}};
-            location = json_objectt{{"instance", json_stringt{job.instance}}, {"cex", cex}};
+            // A top-level wrapper names its landing relative to the design top.
+            auto instance = job.instance;
+            const auto prefix = task.top->value + ".";
+            if (p.name.find('.', prefix.size()) == std::string::npos && instance.rfind(prefix, 0) == 0)
+                instance.erase(0, prefix.size());
+            location = json_objectt{{"instance", json_stringt{instance}}, {"cex", cex}};
         }
         properties.push_back(json_objectt{{"name", json_stringt{p.name}}, {"hint", location}});
     }
+    if (pending.empty()) return;
+    const auto crisp = current_executable();
+    const auto executable = haggis_executable(crisp.parent_path());
+    if (!fs::is_regular_file(executable) || ::access(executable.c_str(), X_OK) != 0)
+        throw std::runtime_error("Haggis executable not found at " + executable.string() + ". Set CRISP_HAGGIS");
+    using namespace std::chrono;
+    const auto now = Clock::now();
+    const auto left = duration<double>(deadline - now).count();
+    const auto reserve = left > 12 ? std::clamp(left * 0.3, 6., 45.) : 3.;
+    const auto budget = std::max<std::int64_t>(1, static_cast<std::int64_t>(left - reserve));
+    const auto until = std::min(deadline, now + seconds(budget));
     std::ofstream file(request);
     file.exceptions(std::ios::badbit | std::ios::failbit);
-    file << haggis_request(task, scratch, deadline, crisp, std::move(properties)) << '\n';
+    file << haggis_request(task, scratch, budget, crisp, std::move(properties)) << '\n';
     file.close();
-    const auto wait = run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
-                                      "--out", out.string()}, deadline, [] {
-        // Only publish validated verdicts. The plugin also prints its scratch paths.
-        if (!std::freopen("/dev/null", "w", stdout)) throw os_error("redirect Haggis output");
-    });
+    Wait wait;
+    {
+        CheckerServer server(task, scratch, until);
+        wait = run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
+                               "--out", out.string()}, until, [] {
+            // Only publish validated verdicts. The plugin also prints its scratch paths.
+            if (!std::freopen("/dev/null", "w", stdout)) throw os_error("redirect Haggis output");
+        });
+    }
     if (wait.timed_out) {
-        local.timed_out = true;
-        for (auto& item : pending) item.second->detail = "haggis: task timeout";
+        local.timed_out = Clock::now() >= deadline;
+        for (auto& item : pending) {
+            item.second->detail = "haggis: search timeout";
+            progress.record("haggis", *item.second);
+            if (task.haggis.value == front::ToolUse::only) progress.record("final", *item.second);
+        }
         return;
     }
     const int code = WIFEXITED(wait.status) ? WEXITSTATUS(wait.status) : -1;
@@ -1201,7 +1421,7 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
         }
     }
     for (const auto& p : local.lines) {
-        if (local.decided.count(p.name)) continue;
+        if (local.decided.count(p.name) || !local.targets.count(p.name)) continue;
         progress.record("haggis", p);
         if (p.status != "unknown") local.decided.insert(p.name);
         if (p.status != "unknown" || task.haggis.value == front::ToolUse::only) progress.record("final", p);
@@ -2331,7 +2551,11 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
     check_options(task);
     // Generated Verilog refers to files in scratch. Keep the SALT stem out
     // of those paths, since it may contain characters such as a newline.
-    Scratch scratch(output.parent_path(), ".crisp-ebmc.XXXXXX");
+    auto base = output.parent_path();
+    if (task.haggis.value != front::ToolUse::off &&
+        fs::absolute(base / ".crisp-ebmc.XXXXXX/haggis-checker.sock").string().size() >= sizeof(sockaddr_un::sun_path))
+        base = "/tmp";
+    Scratch scratch(base, ".crisp-ebmc.XXXXXX");
     std::string events;
     own_children();
     if (task.certify.value) fs::remove_all(output / "cert"); // certificates of an earlier run
@@ -2354,8 +2578,14 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
     const bool veval_only = task.veval.value == front::ToolUse::only;
     const bool haggis = !veval_only && task.haggis.value != front::ToolUse::off;
     if (haggis) discover_haggis(task, scratch.path, deadline, local);
-    if (!local.timed_out && (haggis ? !local.lines.empty() : task.veval.value != front::ToolUse::off)) {
-        run_veval(task, scratch.path, deadline, timeout, progress, local);
+    if (!local.timed_out && (haggis ? !local.targets.empty() : task.veval.value != front::ToolUse::off)) {
+        auto until = deadline;
+        if (haggis && task.veval.value == front::ToolUse::on) {
+            until = start + (deadline - start) / 5 * 2;
+            if (seconds >= 10) until = std::max(until, start + std::chrono::seconds(5));
+        }
+        run_veval(task, scratch.path, until, until < deadline ? "veval phase timeout" : timeout, progress, local);
+        if (haggis && Clock::now() >= deadline) local.timed_out = true;
         if (local.failed) {
             summary.error = true;
             if (constant_oob_rejected(task, scratch.path / "diagnostics.log")) return;

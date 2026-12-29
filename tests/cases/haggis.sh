@@ -25,7 +25,7 @@ endmodule
 EOF
 cat > haggis <<'PY'
 #!/usr/bin/env python3
-import json, os, shutil, sys
+import json, os, shutil, socket, sys, time
 from pathlib import Path
 
 case = os.environ["CASE"]
@@ -40,6 +40,8 @@ assert r.keys() == {"version", "problem", "search"} and type(r["version"]) is in
 problem, search = r["problem"], r["search"]
 assert problem.keys() == {"design", "properties"}
 fixture, top, labels = {
+    "wrapper": ("wrapper", "top_spec", ["p"]),
+    "hint": ("wrapper", "top_spec", ["p"]),
     "local": ("resident", "resident_top", ["p_three"]),
     "bug": ("resident", "resident_top", ["p_three"]),
     "blame": ("resident", "resident_top", ["p_three"]),
@@ -52,6 +54,7 @@ fixture, top, labels = {
 }.get(case, ("handshake", "handshake_top", ["same_word"]))
 handshake = fixture == "handshake"
 source = Path.cwd() / "handshake.sv" if handshake else root / f"tests/cases/veval-{fixture}.sv"
+if fixture == "wrapper": source = Path.cwd() / "wrapper.sv"
 if case == "constant": source = root / "tests/cases/undriven-temporal.sv"
 assert problem["design"] == dict(top=top, files=[str(source)],
     includes=[str(root / "tests/cases")] if handshake else [], defines=["CHECK", "WIDTH=4"] if handshake else [],
@@ -59,8 +62,10 @@ assert problem["design"] == dict(top=top, files=[str(source)],
 seconds = search["timeout_seconds"]
 assert type(seconds) is int and 1 <= seconds <= 30
 tools = search["tools"]
+sock = scratch / "haggis-checker.sock"
+assert sock.is_socket() and search["checker_socket"] == str(sock)
 assert search == dict(timeout_seconds=seconds, jobs=4, max_depth=4, max_rounds=16,
-                      tools=tools, workdir=str(scratch / "haggis-work"))
+                      tools=tools, checker_socket=str(sock), workdir=str(scratch / "haggis-work"))
 assert Path(tools["crisp"]) == root / "build/crisp"
 assert Path(tools["ebmc"]).is_absolute() and os.access(tools["ebmc"], os.X_OK)
 assert tools["verilator"] == shutil.which("verilator")
@@ -68,6 +73,14 @@ assert tools.keys() == {"crisp", "ebmc", "verilator"}
 properties = problem["properties"]
 assert len(properties) == len(labels), r
 for t, label in zip(properties, labels):
+    if fixture == "wrapper":
+        cex = t["hint"]["cex"]
+        if case == "wrapper":
+            assert cex["scope"] == "dst_spec" and "$enddefinitions" in Path(cex["vcd"]).read_text(), t
+        else:
+            assert cex is None
+        assert t == dict(name="top_spec.p", hint=dict(instance="u_dut.u_dst", cex=cex)), t
+        continue
     if case in ("unlowered", "constant"):
         assert t == dict(name=f"{top}.{label}", hint=None), t
         continue
@@ -79,6 +92,52 @@ for t, label in zip(properties, labels):
         cex = dict(vcd=str(vcd), scope="resident_child_spec")
     assert t == dict(name=f"{top}.{child}.{label}", hint=dict(instance=f"{top}.{child}", cex=cex)), t
 
+if case == "socket":
+    assert 18 <= seconds <= 21
+    replies = []
+    def query(expected, **options):
+        req = dict(goal=properties[0]["name"], cuts=[], assumes_sv=None, mode="kind",
+                   depth=2, timeout_seconds=15, vcd_out=None)
+        req.update(options)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(10)
+            client.connect(str(sock))
+            client.sendall((json.dumps(req) + "\n").encode())
+            response = json.loads(client.makefile().readline())
+        assert response.keys() == {"status", "detail", "vcd"} and response["status"] == expected, (req, response)
+        assert isinstance(response["detail"], str)
+        assert response["vcd"] == (req["vcd_out"] if expected == "refuted" else None)
+        if response["vcd"]: assert "$enddefinitions" in Path(response["vcd"]).read_text()
+        replies.append(json.dumps(response, sort_keys=True).replace(str(scratch), "<scratch>"))
+        return response["detail"]
+
+    query("proved")
+    query("unknown", goal="handshake_top.limit")
+    cuts = ["u_consumer.valid", "u_consumer.data"]
+    query("refuted", cuts=cuts, depth=5, vcd_out=str(scratch / "trace.vcd"))
+    query("refuted", cuts=cuts, depth=8)
+    query("refuted", cuts=cuts, mode="pdr", depth=None)
+    monitor = scratch / "monitor.sv"
+    monitor.write_text("""module constrain(input clk);
+    assume property (@(posedge clk) !handshake_top.u_consumer.valid);
+endmodule
+bind handshake_top constrain restrict_valid(clk);
+""")
+    query("proved", cuts=cuts, assumes_sv=str(monitor))
+    query("proved", cuts=cuts, assumes_sv=str(monitor), depth=8)
+    monitor.write_text(monitor.read_text().replace("!handshake_top.u_consumer.valid", "1'b1"))
+    query("refuted", cuts=cuts, depth=5, assumes_sv=str(monitor))
+    assert "missing" in query("unsupported", cuts=["u_consumer.missing"])
+    assert "absent" in query("unsupported", goal="handshake_top.absent")
+    monitor.write_text("module broken(;")
+    assert query("unsupported", assumes_sv=str(monitor))
+    query("proved")
+    Path(os.environ["CRISP_RESIDENT"]).write_text("\n".join(replies))
+if case == "stall":
+    time.sleep(20)
+if case == "budget":
+    assert 1 <= seconds <= 2, seconds
+    time.sleep(seconds - 0.3)
 out.mkdir(exist_ok=True)
 (out / "diagnostics.json").write_bytes(b'{ "extra": [ 1, 2 ] }\n')
 outcomes = []
@@ -89,7 +148,7 @@ for t in properties:
     outcomes.append(dict(property=name, outcome=plan))
 result = dict(version=3, outcomes=outcomes)
 goal = outcomes[0]
-if case in ("unknown", "local", "bug", "constant", "unlowered", "partial", "reason", "wrong-zero"):
+if case in ("wrapper", "hint", "unknown", "local", "bug", "constant", "unlowered", "partial", "reason", "wrong-zero"):
     for entry in (outcomes[1:] if case == "partial" else outcomes):
         entry["outcome"] = dict(kind="unknown", reason="" if case == "reason" else "no contract")
 elif case == "multiple":
@@ -216,6 +275,45 @@ run 0 null "$PWD/no-verilator"
 grep -Fq "$name  proved" out
 grep -Fq "haggis: composed from obligation target" out
 cmp "$dest/diagnostics.json" <(printf opaque)
+cp handshake.sv base.sv
+sed -i '/consumer u_consumer/a\    reg [5:0] c = 0; always @(posedge clk) if (c != 0) c <= c + 1;\n    limit: assert property (@(posedge clk) c < 30);' handshake.sv
+echo "properties $name" >>test.salt
+mkdir dumps
+CRISP_RESIDENT=on CRISP_DUMP_DIR=$PWD/dumps run 0 socket
+# Three depths/engines on a cut model share a worker.
+compgen -G 'dumps/*-2.txt' >/dev/null
+CRISP_RESIDENT=off run 0 socket
+diff -u on off
+sed -i '$d' test.salt
+mv base.sv handshake.sv
+# A stalled local solver must yield before the search, which uses almost
+# its entire allowance. The composed plan still has time to finish.
+mkdir slow
+printf '#!/bin/sh\nexec sleep 30\n' >slow/yices-smt2
+chmod +x slow/yices-smt2
+cp test.salt base.salt
+sed -i 's/timeout 30/timeout 9/' test.salt
+printf 'level word\nveval on\n' >>test.salt
+run 0 budget "$PWD/slow:$PATH"
+grep -Fq 'veval phase timeout' "$(sed -n 's/^  progress  //p' out)"
+grep -Fq "$name  proved" out
+sed 's/timeout 30/timeout 4/; s/haggis only/haggis on/' base.salt >test.salt
+run 0 stall
+grep -Fq 'haggis: search timeout' "$(sed -n 's/^  progress  //p' out)"
+grep -Fq "$name  proved" out
+mv base.salt test.salt
+
+# Immediate and anonymous checks stay with the whole-design engine.
+cp handshake.sv base.sv
+sed -i '/consumer u_consumer/a\    always @(posedge clk) begin assert (!push); named: assert (ready); end\n    assert property (@(posedge clk) !push);' handshake.sv
+sed -i 's/haggis only/haggis on/' test.salt
+run 1 plain
+grep -Fq '1 task, 1 proved, 0 passed, 3 refuted' out
+sed -i 's/haggis on/haggis only/' test.salt
+sed -i '/same_word: assert/,/past(data)/d' handshake.sv
+CRISP_HAGGIS="$work/missing" run 3 skipped
+grep -Fq '3 unknown' out
+mv base.sv handshake.sv
 run 0 plain
 cmp "$dest/diagnostics.json" <(printf '%s\n' '{ "extra": [ 1, 2 ] }')
 grep -Fq "$name  proved" out
@@ -360,4 +458,34 @@ grep -Fq 'haggis: no contract' out
 sed -i 's/haggis only/haggis on/' test.salt
 run 0 constant
 grep -Fq 'undriven_temporal.p_stable  proved' out
+cat >wrapper.sv <<'EOF'
+module dst(input clk, x, output reg q);
+    initial q = 0;
+    always @(posedge clk) q <= x;
+endmodule
+module dut(input clk, x);
+    wire q;
+    dst u_dst(clk, x, q);
+endmodule
+module top_spec(input clk, x);
+    dut u_dut(clk, x);
+    p: assert property (@(posedge clk) !u_dut.u_dst.q);
+endmodule
+EOF
+cat >test.salt <<'EOF'
+[resource]
+thread 8
+timeout 30
+[files]
+wrapper.sv
+[design]
+top top_spec
+[options]
+mode kind
+depth 2
+haggis only
+EOF
+run 3 hint
+echo 'veval on' >>test.salt
+run 3 wrapper
 echo 'Haggis v3 cases passed.'

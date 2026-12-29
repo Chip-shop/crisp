@@ -2408,6 +2408,9 @@ verilog_statementt sva_lowerert::assertion(
   }
   catch(const lowering_gapt &e)
   {
+    // No statement survives recovery. Preserve its kind for target discovery.
+    if(concurrent && kind == AssertionKind::Assert && !label.empty())
+      symbol.location.set("labeled_concurrent_assert", true);
     ctx.recovery.unsupported_property(symbol, kind, e);
     ctx.add(std::move(symbol));
     return verilog_statementt{ID_skip};
