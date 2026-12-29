@@ -1027,9 +1027,11 @@ class CheckerServer {
         const auto mode = text(q["mode"]);
         if (mode == "kind") {
             local.mode.value = front::Mode::kind;
+            if (local.level.value == front::Level::bit) local.level = {front::Level::automatic, {}};
             local.depth = front::Setting<std::uint64_t>{positive(q["depth"]), {}};
         } else if (mode == "pdr" && q["depth"].is_null()) {
             local.mode.value = front::Mode::pdr;
+            if (local.level.value == front::Level::word) local.level = {front::Level::automatic, {}};
             local.depth.reset();
         } else return reply("unsupported", "invalid mode or depth");
         ObligationInputs inputs;

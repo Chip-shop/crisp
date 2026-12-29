@@ -92,7 +92,7 @@ for t, label in zip(properties, labels):
         cex = dict(vcd=str(vcd), scope="resident_child_spec")
     assert t == dict(name=f"{top}.{child}.{label}", hint=dict(instance=f"{top}.{child}", cex=cex)), t
 
-if case == "socket":
+if case in ("socket", "socket-bit"):
     assert 18 <= seconds <= 21
     replies = []
     hot = os.environ["CRISP_RESIDENT"] == "on"
@@ -113,8 +113,15 @@ if case == "socket":
         assert isinstance(response["detail"], str)
         assert response["vcd"] == (req["vcd_out"] if expected == "refuted" else None)
         if response["vcd"]: assert "$enddefinitions" in Path(response["vcd"]).read_text()
-        if hot and dump:
+        if dump:
             [added] = set(Path("dumps").glob("*.txt")) - before
+            flags = added.read_text().splitlines()[0].split()
+            assert flags[0] == "options:" and "--coi-seed" in flags, flags
+            if req["mode"] == "kind":
+                assert "--k-induction" in flags and "--aig" not in flags, flags
+            else:
+                assert "--new-ic3" in flags and "--yices" not in flags, flags
+        if hot and dump:
             pid, counter = added.stem.split("-")
             if base is None: base = pid
             assert pid == base and int(counter) == number, (req, added, base, number)
@@ -128,9 +135,10 @@ if case == "socket":
     query("refuted", cuts=cuts, depth=5, vcd_out=str(scratch / "trace.vcd"), dump=True)
     query("refuted", cuts=cuts[:1], dump=True)
     query("proved", inject=None, dump=True)
-    Path("stall-solver").touch()
-    assert query("unknown", timeout_seconds=1, dump=True) == "checker timeout"
-    Path("stall-solver").unlink()
+    if case == "socket":  # Only the word-level task uses Yices.
+        Path("stall-solver").touch()
+        assert query("unknown", timeout_seconds=1, dump=True) == "checker timeout"
+        Path("stall-solver").unlink()
     query("proved", dump=True)
     assert "missing" in query("unsupported", cuts=["u_consumer.missing"])
     query("proved", dump=True)
@@ -320,6 +328,7 @@ grep -Fq "haggis: composed from obligation target" out
 cmp "$dest/diagnostics.json" <(printf opaque)
 cp handshake.sv base.sv
 sed -i '/consumer u_consumer/a\    reg [5:0] c = 0; always @(posedge clk) if (c != 0) c <= c + 1;\n    limit: assert property (@(posedge clk) c < 30);\n    held: assert property (@(posedge clk) disable iff (rst) !$past(valid) || $past(ready) || data == $past(data));' handshake.sv
+cp test.salt base.salt
 printf 'level word\nproperties %s\n' "$name" >>test.salt
 mkdir dumps solver
 cat >solver/yices-smt2 <<EOF
@@ -328,10 +337,15 @@ if test -f "$PWD/stall-solver"; then exec sleep 30; fi
 exec "$(command -v yices-smt2)" "\$@"
 EOF
 chmod +x solver/yices-smt2
-CRISP_RESIDENT=on CRISP_DUMP_DIR=$PWD/dumps run 0 socket "$PWD/solver:$PATH"
-CRISP_RESIDENT=off run 0 socket "$PWD/solver:$PATH"
-diff -u on off
-sed -i '/^level word/d; $d' test.salt
+for scenario in socket socket-bit; do
+    if [[ $scenario == socket-bit ]]; then
+        sed -i 's/^mode kind$/mode pdr/; /^depth /d; s/^level word$/level bit/' test.salt
+    fi
+    CRISP_RESIDENT=on CRISP_DUMP_DIR=$PWD/dumps run 0 "$scenario" "$PWD/solver:$PATH"
+    CRISP_RESIDENT=off CRISP_DUMP_DIR=$PWD/dumps run 0 "$scenario" "$PWD/solver:$PATH"
+    diff -u on off
+done
+mv base.salt test.salt
 mv base.sv handshake.sv
 # A stalled local solver must yield before the search, which uses
 # its entire allowance and publishes after expiry. Composition still has time.
