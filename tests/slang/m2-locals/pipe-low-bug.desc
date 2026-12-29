@@ -1,0 +1,9 @@
+CORE
+pipe.sv
+--frontend slang-strict --top low --ic3 --buechi -DBUG
+^\[low\.a_pipe\] .*: REFUTED$
+^\[low\.a_two\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

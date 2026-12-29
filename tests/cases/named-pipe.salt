@@ -1,0 +1,31 @@
+[tasks]
+proof
+bug
+resident
+cut
+
+[files]
+../slang/m2-locals/pipe.sv
+
+[design]
+top main
+clock clk
+reset rst high
+bug: define BUG
+
+[options]
+frontend slang
+proof: mode pdr
+proof: properties main.a_pipe
+bug: mode pdr
+bug: properties main.a_pipe
+resident: mode bmc
+resident: depth 5
+resident: veval only
+cut: mode compose
+cut: goal main.a_pipe
+
+[obligation close]
+mode pdr
+cut d_out
+property main.a_pipe

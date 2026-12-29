@@ -1,0 +1,10 @@
+CORE
+pipe.sv
+--frontend slang-strict --top main --ic3 --buechi
+^\[main\.a_pipe\] .*: PROVED$
+^\[main\.same\] .*: PROVED$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

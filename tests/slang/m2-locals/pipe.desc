@@ -1,0 +1,10 @@
+CORE
+pipe.sv
+--frontend slang-strict --top main --bound 5
+^\[main\.a_pipe\] .*: PROVED up to bound 5$
+^\[main\.same\] .*: PROVED up to bound 5$
+^\[main\.wrong\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
