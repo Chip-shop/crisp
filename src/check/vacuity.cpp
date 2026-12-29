@@ -7,6 +7,8 @@
 #include <ebmc/solver_child_limit.h>
 #include <ebmc/instrument_buechi.h>
 #include <ebmc/instrument_past.h>
+#include <ebmc/ic3_property_checker.h>
+#include <ebmc/k_induction.h>
 #include <ebmc/property_checker.h>
 #include <temporal-logic/normalize_property.h>
 #include <temporal-logic/rewrite_sva_sequence.h>
@@ -173,7 +175,15 @@ property_checker_resultt check(const cmdlinet& cmd, transition_systemt& model, e
             messaget{messages}.warning() << error.what() << messaget::eom;
         }
     }
-    auto result = property_checker(cmd, model, queries, messages, observer);
+    // Only socket search accepts traces from the seed cone. EBMC's verdict
+    // driver requires full certification for --coi-seed, so call the engines directly.
+    auto result = [&] {
+        if (!cmd.isset("finite-prefix") || !cmd.isset("coi-seed"))
+            return property_checker(cmd, model, queries, messages, observer);
+        if (mode == front::Mode::pdr) return ic3_property_checker(cmd, model, queries, messages);
+        instrument_past(model, queries);
+        return k_induction(cmd, model, queries, messages);
+    }();
     if (result.status != property_checker_resultt::statust::VERIFICATION_RESULT)
         throw std::runtime_error("EBMC did not return verification results");
     return result;
