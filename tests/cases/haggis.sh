@@ -79,7 +79,7 @@ for t, label in zip(properties, labels):
             assert cex["scope"] == "dst_spec" and "$enddefinitions" in Path(cex["vcd"]).read_text(), t
         else:
             assert cex is None
-        assert t == dict(name="top_spec.p", hint=dict(instance="u_dut.u_dst", cex=cex)), t
+        assert t == dict(name="top_spec.p", hint=dict(instance=r"u_dut.\u.dst", cex=cex)), t
         continue
     if case in ("unlowered", "constant"):
         assert t == dict(name=f"{top}.{label}", hint=None), t
@@ -465,11 +465,11 @@ module dst(input clk, x, output reg q);
 endmodule
 module dut(input clk, x);
     wire q;
-    dst u_dst(clk, x, q);
+    dst \u.dst (clk, x, q);
 endmodule
 module top_spec(input clk, x);
     dut u_dut(clk, x);
-    p: assert property (@(posedge clk) !u_dut.u_dst.q);
+    p: assert property (@(posedge clk) !u_dut.\u.dst .q);
 endmodule
 EOF
 cat >test.salt <<'EOF'

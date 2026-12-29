@@ -1329,6 +1329,8 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
                                    {"scope", json_stringt{job.wrapper}}};
             // A top-level wrapper names its landing relative to the design top.
             auto instance = job.instance;
+            // The whitespace terminating an escaped identifier is not part of the protocol name.
+            instance.erase(instance.find_last_not_of(" \t\r\n") + 1);
             const auto prefix = task.top->value + ".";
             if (p.name.find('.', prefix.size()) == std::string::npos && instance.rfind(prefix, 0) == 0)
                 instance.erase(0, prefix.size());
