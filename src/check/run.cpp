@@ -979,6 +979,13 @@ void run_veval(const front::Task& task, const fs::path& scratch, Deadline deadli
 }
 
 // ---- Haggis v3 ----
+// Both processes share the working directory. Shorten only the socket address
+// so scratch and output stay on the same filesystem for atomic publication.
+fs::path checker_socket(const fs::path& scratch) {
+    const auto path = scratch / "haggis-checker.sock";
+    return path.native().size() < sizeof(sockaddr_un::sun_path) ? path : path.lexically_relative(fs::current_path());
+}
+
 // One query per connection. Only the server thread owns the hot worker.
 // A different monitor is a different design, even at the same file path.
 class CheckerServer {
@@ -1116,7 +1123,7 @@ class CheckerServer {
 
 public:
     CheckerServer(const front::Task& task, const fs::path& scratch, Deadline limit)
-        : task(task), scratch(scratch), path(scratch / "haggis-checker.sock"), limit(limit) {
+        : task(task), scratch(scratch), path(checker_socket(scratch)), limit(limit) {
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
         if (path.native().size() >= sizeof(addr.sun_path)) throw std::runtime_error("checker socket path too long");
@@ -1207,7 +1214,7 @@ jsont haggis_request(const front::Task& task, const fs::path& scratch, std::int6
     json_objectt search{{"timeout_seconds", json_numbert{std::to_string(budget)}},
                         {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},
                         {"max_rounds", json_numbert{"16"}}, {"tools", tools},
-                        {"checker_socket", json_stringt{(scratch / "haggis-checker.sock").string()}},
+                        {"checker_socket", json_stringt{checker_socket(scratch).string()}},
                         {"workdir", json_stringt{(scratch / "haggis-work").string()}}};
     return json_objectt{{"version", json_numbert{"3"}}, {"problem", problem}, {"search", search}};
 }
@@ -1339,7 +1346,9 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     const auto left = duration<double>(deadline - now).count();
     const auto reserve = left > 12 ? std::clamp(left * 0.3, 6., 45.) : 3.;
     const auto budget = std::max<std::int64_t>(1, static_cast<std::int64_t>(left - reserve));
-    const auto until = std::min(deadline, now + seconds(budget));
+    // Haggis starts its budget after exec and writes completed answers at expiry.
+    // Allow it to publish them before the watchdog kills the process group.
+    const auto until = std::min(deadline, now + seconds(budget) + milliseconds(500));
     std::ofstream file(request);
     file.exceptions(std::ios::badbit | std::ios::failbit);
     file << haggis_request(task, scratch, budget, crisp, std::move(properties)) << '\n';
@@ -2551,11 +2560,7 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
     check_options(task);
     // Generated Verilog refers to files in scratch. Keep the SALT stem out
     // of those paths, since it may contain characters such as a newline.
-    auto base = output.parent_path();
-    if (task.haggis.value != front::ToolUse::off &&
-        fs::absolute(base / ".crisp-ebmc.XXXXXX/haggis-checker.sock").string().size() >= sizeof(sockaddr_un::sun_path))
-        base = "/tmp";
-    Scratch scratch(base, ".crisp-ebmc.XXXXXX");
+    Scratch scratch(output.parent_path(), ".crisp-ebmc.XXXXXX");
     std::string events;
     own_children();
     if (task.certify.value) fs::remove_all(output / "cert"); // certificates of an earlier run

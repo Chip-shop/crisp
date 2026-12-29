@@ -62,8 +62,8 @@ assert problem["design"] == dict(top=top, files=[str(source)],
 seconds = search["timeout_seconds"]
 assert type(seconds) is int and 1 <= seconds <= 30
 tools = search["tools"]
-sock = scratch / "haggis-checker.sock"
-assert sock.is_socket() and search["checker_socket"] == str(sock)
+sock = Path(search["checker_socket"])
+assert sock.is_socket() and sock.absolute() == scratch / "haggis-checker.sock"
 assert search == dict(timeout_seconds=seconds, jobs=4, max_depth=4, max_rounds=16,
                       tools=tools, checker_socket=str(sock), workdir=str(scratch / "haggis-work"))
 assert Path(tools["crisp"]) == root / "build/crisp"
@@ -137,7 +137,7 @@ if case == "stall":
     time.sleep(20)
 if case == "budget":
     assert 1 <= seconds <= 2, seconds
-    time.sleep(seconds - 0.3)
+    time.sleep(seconds + 0.05)
 out.mkdir(exist_ok=True)
 (out / "diagnostics.json").write_bytes(b'{ "extra": [ 1, 2 ] }\n')
 outcomes = []
@@ -286,8 +286,8 @@ CRISP_RESIDENT=off run 0 socket
 diff -u on off
 sed -i '$d' test.salt
 mv base.sv handshake.sv
-# A stalled local solver must yield before the search, which uses almost
-# its entire allowance. The composed plan still has time to finish.
+# A stalled local solver must yield before the search, which uses
+# its entire allowance and publishes after expiry. Composition still has time.
 mkdir slow
 printf '#!/bin/sh\nexec sleep 30\n' >slow/yices-smt2
 chmod +x slow/yices-smt2
