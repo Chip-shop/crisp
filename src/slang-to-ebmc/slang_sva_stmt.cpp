@@ -285,6 +285,23 @@ bool sva_lowerert::excludes_first_frame(const Expression &test) const
   return clears(body);
 }
 
+// A single true alternative suffices. Keep only its port dependencies.
+std::set<irep_idt>
+sva_lowerert::reset_disables(const Expression &condition) const
+{
+  if(const auto *either = condition.as_if<BinaryExpression>();
+     either && (either->op == BinaryOperator::LogicalOr ||
+                either->op == BinaryOperator::BinaryOr))
+  {
+    auto left = reset_disables(either->left());
+    return left.empty() ? reset_disables(either->right()) : left;
+  }
+  std::set<irep_idt> ports;
+  if(ctx.design.reset_value(condition, *current.names.scope, ports) != true)
+    ports.clear();
+  return ports;
+}
+
 // Restrict sampling to processes containing just guards and checks. A
 // prior blocking assignment would change the preponed value being sampled.
 void sva_lowerert::guard_history(const Statement &body)
@@ -2183,15 +2200,19 @@ void sva_lowerert::check_process_clock(const propertyt &p) const
 exprt sva_lowerert::lowered_property(const propertyt &p) const
 {
   const bool sequence = p.kind == AssertionKind::CoverSequence;
+  const auto *condition =
+    !p.disabled() ? nullptr : p.disable ? &p.disable->condition : p.fallback;
+  if(condition)
+    assertions.samples.reset_mask = reset_disables(*condition);
   auto result =
     p.dual
       ? boolean(exprs.expression(p.simple->expr), ctx.semantics.four_state)
       : assertion_expr(p.body, p.kind, sequence || (p.cover() && p.disabled()));
-  if(!p.disabled())
+  assertions.samples.reset_mask.clear();
+  if(!condition)
     return result;
-  const auto &condition = p.disable ? p.disable->condition : *p.fallback;
   auto reset =
-    disable_condition(condition, p.bound_input, p.module_level && p.clock);
+    disable_condition(*condition, p.bound_input, p.module_level && p.clock);
   if(!p.cover())
     return disabled_property(std::move(reset), std::move(result), p.at);
   // A cover requires a complete, enabled match. Sequence disable is
@@ -2287,6 +2308,7 @@ exprt sva_lowerert::property_condition(
       samples.shared = false;
       samples.monitor = false;
       samples.child = false;
+      samples.reset_mask.clear();
       samples.frames.clear();
       samples.triggered.clear();
     });
@@ -2384,6 +2406,8 @@ verilog_statementt sva_lowerert::assertion(
       }));
 
   auto symbol = new_property(kind, label, at);
+  auto &used = assertions.samples.used_reset_ports;
+  used.clear();
   exprt condition;
   const auto local = ctx.recovery.property_scope();
   try
@@ -2419,6 +2443,15 @@ verilog_statementt sva_lowerert::assertion(
     ctx.recovery.unsupported_property(symbol, kind, e);
     ctx.add(std::move(symbol));
     return verilog_statementt{ID_skip};
+  }
+  for(const auto &port : used)
+  {
+    auto &signal = ctx.symbols.get_writeable_ref(port);
+    signal.location.set("reset_masked_port", true);
+    // Injection returns only property symbols from its private table.
+    if(ctx.design.proxy)
+      symbol.location.add("reset_masked_ports").get_sub().emplace_back(
+        signal.display_name());
   }
   if(checker || ctx.semantics.multi_clock)
   {

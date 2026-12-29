@@ -40,6 +40,13 @@ public:
 /// session. Repeated calls have no effect.
 void slang_register_frontend();
 
+/// For a program that adds the reset logic of --reset to the model itself,
+/// after the front end has run, and so cannot give that option: the
+/// expression that it will pass, e.g., "!top.rst_n". It holds for every later
+/// elaboration, and an empty expression withdraws it. The front end relies
+/// on that reset when it lowers a property.
+void slang_initial_reset(std::string expression);
+
 /// Elaborates a design without keeping it open.
 std::optional<verilog_elaborationt>
 slang_elaborate(const cmdlinet &, message_handlert &);

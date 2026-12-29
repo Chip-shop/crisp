@@ -1,0 +1,10 @@
+CORE
+reset-masked.sv
+--frontend slang --top inherited --reset inherited.rst --bound 8
+^\[inherited\.past\] .*: PROVED up to bound 8$
+^\[inherited\.own\] .*: UNSUPPORTED: non-two-state sample$
+^\[inherited\.procedural\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

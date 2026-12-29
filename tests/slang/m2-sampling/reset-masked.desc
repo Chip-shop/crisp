@@ -1,0 +1,24 @@
+CORE
+reset-masked.sv
+--frontend slang --top main --reset main.rst --bound 8
+^\[main\.stable\] .*: PROVED up to bound 8$
+^\[main\.changed\] .*: PROVED up to bound 8$
+^\[main\.rose\] .*: PROVED up to bound 8$
+^\[main\.fell\] .*: PROVED up to bound 8$
+^\[main\.past\] .*: PROVED up to bound 8$
+^\[main\.past1\] .*: PROVED up to bound 8$
+^\[main\.either\] .*: PROVED up to bound 8$
+^\[main\.named\] .*: PROVED up to bound 8$
+^\[main\.stable_bad\] .*: REFUTED$
+^\[main\.past_bad\] .*: REFUTED$
+^\[main\.enabled\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.other\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.both\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.inactive\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.deep\] .*: UNSUPPORTED: non-two-state sample$
+^\[main\.gated\] .*: UNSUPPORTED: unknown gated sample default$
+^\[main\.earlier\] .*: UNSUPPORTED: non-two-state sample$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc

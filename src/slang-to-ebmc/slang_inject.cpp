@@ -232,6 +232,12 @@ void loweringt::snapshot(const InstanceSymbol &instance)
         !type.isSimpleBitVector() || !ctx.identifiers.count(&member) ||
         ctx.design.gates.clocks.contains(&member))
         continue;
+      if(auto level = ctx.design.reset_levels.find(&member);
+         level != ctx.design.reset_levels.end())
+      {
+        s.reset_levels.emplace(member.name, level->second);
+        s.reset_ports.emplace(member.name, ctx.design.reset_ports.at(&member));
+      }
       auto decl = type.toString() + " " + std::string(member.name);
       if(auto *param = member.as_if<ParameterSymbol>())
         decl = "localparam " + decl + " = " +
@@ -267,6 +273,7 @@ std::vector<verilog_assert_assume_cover_module_itemt> loweringt::inject(
   // Populate the same written delay bounds used by assertion_expr. The
   // proxy has no RTL processes, ports or named assertion declarations.
   index_blocks(builder);
+  builder.proxy = true;
   select_module(proxy);
   current.names.module = module;
   current.names.prefix = id2string(instance) + ".";
@@ -354,7 +361,7 @@ try
         (scope.invalid_default && !item.disable) ||
         (scope.disabled && (!flat || item.call)))
         refuse("unsupported inherited disable iff");
-      if(!flat && item.disable)
+      if(!flat && item.disable && !scope.shared_clock)
         refuse("disable iff across instance clocks");
       names.insert(item.names.begin(), item.names.end());
       text += item.source + "\n";
@@ -433,8 +440,18 @@ try
       index.input_origins.emplace(signal, signal);
     }
     for(const auto &var : tops.front()->body.membersOfType<VariableSymbol>())
+    {
       if(scope.nonconstant_initializers.contains(var.name))
         index.unavailable_defaults.insert(&var);
+      const std::string name(var.name);
+      if(auto level = scope.reset_levels.find(name);
+         level != scope.reset_levels.end())
+      {
+        index.reset_levels.emplace(&var, level->second);
+        index.reset_ports.emplace(&var, scope.reset_ports.at(name));
+        index.steady_inputs.insert(&var);
+      }
+    }
     auto checked =
       loweringt{driver, *compilation, handler, strict, index}.inject(
         *tops.front(), index, instance, module, flat, table, ids);

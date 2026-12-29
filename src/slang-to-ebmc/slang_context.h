@@ -396,6 +396,9 @@ struct sampling_statet
   bool shared = false;
   bool monitor = false;
   bool child = false; // As monitor, in an instance below the top.
+  // The reset disables every attempt that starts in the first frame.
+  std::set<irep_idt> reset_mask;
+  mutable std::set<irep_idt> used_reset_ports;
   // Earliest frame after an attempt's start for each sampled call.
   std::map<const Expression *, uint32_t> frames;
   std::map<const Symbol *, exprt> locals;

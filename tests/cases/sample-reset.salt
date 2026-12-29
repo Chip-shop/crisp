@@ -1,0 +1,40 @@
+# Issue 189: disable iff (<reset>) under [design] reset admits a one-tick sampled value of 4-state logic.
+[tasks]
+high
+low
+free
+wrong
+local
+local_free
+certified
+tree
+tree_n
+
+[files]
+sample-reset.sv
+
+[design]
+top sample_reset
+tree: top reset_tree
+tree_n: top reset_tree_n
+tree: reset rst high
+tree_n: reset rst_n low
+low: top sample_reset_n
+local: top sample_reset_top
+local_free: top sample_reset_top
+clock clk
+high: reset rst high
+low: reset rst_n low
+wrong: reset rst low
+local: reset rst high
+certified: reset rst high
+
+[options]
+mode kind
+depth 4
+frontend slang
+local: veval only
+local_free: veval only
+certified: certify on
+certified: properties sample_reset.p_past
+certified: properties sample_reset.p_bug

@@ -1,0 +1,30 @@
+# The obligations of a composed proof get the same reset as a plain check, after their cut.
+[tasks]
+masked
+free
+
+[options]
+mode compose
+goal sample_reset.p_stable
+frontend slang
+
+[obligation past]
+mode kind
+depth 4
+cut w
+property sample_reset.p_past
+
+[obligation close]
+mode kind
+depth 4
+cut w
+use past
+property sample_reset.p_stable
+
+[files]
+sample-reset.sv
+
+[design]
+top sample_reset
+clock clk
+masked: reset rst high

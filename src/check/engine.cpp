@@ -166,6 +166,12 @@ std::string reset_expression(const front::Reset& reset, const std::string& top) 
     return (reset.polarity == front::Polarity::low ? "!" : "") + top + "." + reset.signal;
 }
 
+// Crisp adds the reset logic itself, after the cuts, so no --reset tells Slang which reset the model gets. Every
+// elaboration, per check or for a resident session, says it here first. Without a top, apply_reset() chooses the module.
+void announce_reset(const front::Task& task) {
+    slang_initial_reset(task.reset && task.top ? reset_expression(task.reset->value, task.top->value) : "");
+}
+
 std::string slang_frontend_arg(const front::Task& task) {
     if (front::model_task(task) || task.frontend.value != front::Frontend::slang) return {};
     return task.rtl_mode.value == front::RtlMode::strict ? "slang-strict" : "slang";
@@ -459,11 +465,15 @@ std::vector<std::string> assume_history(transition_systemt& system, ebmc_propert
 bool apply_cuts(transition_systemt& system, const front::Task& task, const std::vector<std::string>& patterns,
                 Reporter reporter, message_handlert& messages, std::vector<cutpointt>* applied = nullptr) {
     if (patterns.empty()) return true;
-    // The .salt clock and reset of every top-level module, by canonical name.
+    // Protect the top clock and reset and every binding used to mask a cold sample.
     std::vector<std::string> protected_names;
     const auto prefix = id2string(system.main_symbol->name) + ".";
     for (const auto& entry : system.symbol_table.symbols) {
         const auto& symbol = entry.second;
+        if (symbol.location.get_bool("reset_masked_port"))
+            protected_names.push_back(id2string(symbol.display_name()));
+        for (const auto& port : symbol.location.find("reset_masked_ports").get_sub())
+            protected_names.push_back(id2string(port.id()));
         if (symbol.type.id() != ID_verilog_module_instance || id2string(symbol.name) != prefix + id2string(symbol.base_name))
             continue;
         for (const auto* signal : {task.clock ? &task.clock->value : nullptr,
@@ -1098,6 +1108,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     messages.set_verbosity(messaget::M_WARNING);
     Verilog language(cmd, messages);
     if (!slang_frontend_arg(task).empty()) language.typed_frontend = slang_elaborate;
+    announce_reset(task);
     const auto report_undriven = [&](const auto& undriven) {
         for (const auto& net : undriven)
             reporter.send(0, "undriven", "undriven " + net.name + " at " +
@@ -1430,6 +1441,7 @@ std::shared_ptr<Resident> open_resident(const front::Task& task, ResidentMode mo
         options.prepare = [&](transition_systemt& system) { Verilog(cmd, messages).apply_reset(task, system); };
     const auto fe = slang_frontend_arg(task);
     if (!fe.empty()) options.slang_clock_mode = clock_mode(task);
+    announce_reset(task);
     auto session = answer(resident_sessiont::open(options, messages, fe.empty() ? "ebmc" : fe));
     return std::make_shared<Resident>(Resident{std::move(session), mode});
 }

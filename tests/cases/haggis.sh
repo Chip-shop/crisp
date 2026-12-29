@@ -135,6 +135,20 @@ if case == "socket":
     assert "missing" in query("unsupported", cuts=["u_consumer.missing"])
     query("proved", dump=True)
     query("unknown", goal="handshake_top.limit")
+    # The task's reset disables the first attempt, which would read X one tick back.
+    query("proved", goal="handshake_top.held", dump=True)
+    def sampled(module, disable):
+        return [dict(module=module, item=f"assume property (@(posedge clk) {disable} $stable(data));")]
+    mutant = "mutant: assert property (@(posedge clk) disable iff (rst) data == $past(data));"
+    query("refuted", goal="handshake_top.mutant", inject=[dict(module=top, item=mutant)], dump=True)
+    query("proved", inject=sampled(top, "disable iff (rst)"), dump=True)
+    for disable in ("disable iff (!rst)", ""):
+        assert "non-two-state sample" in query("unsupported", inject=sampled(top, disable))
+    # An injected child assumption protects its port only for this request.
+    masked = sampled("consumer", "disable iff (rst)")
+    query("proved", inject=masked, cuts=["u_consumer.data"])
+    assert "protected" in query("unsupported", inject=masked, cuts=["u_consumer.rst"])
+    query("refuted", cuts=["*.rst"])
     query("refuted", cuts=cuts, depth=8)
     query("refuted", cuts=cuts, mode="pdr", depth=None, dump=True)
     monitor = scratch / "monitor.sv"
@@ -305,7 +319,7 @@ grep -Fq "$name  proved" out
 grep -Fq "haggis: composed from obligation target" out
 cmp "$dest/diagnostics.json" <(printf opaque)
 cp handshake.sv base.sv
-sed -i '/consumer u_consumer/a\    reg [5:0] c = 0; always @(posedge clk) if (c != 0) c <= c + 1;\n    limit: assert property (@(posedge clk) c < 30);' handshake.sv
+sed -i '/consumer u_consumer/a\    reg [5:0] c = 0; always @(posedge clk) if (c != 0) c <= c + 1;\n    limit: assert property (@(posedge clk) c < 30);\n    held: assert property (@(posedge clk) disable iff (rst) !$past(valid) || $past(ready) || data == $past(data));' handshake.sv
 printf 'level word\nproperties %s\n' "$name" >>test.salt
 mkdir dumps solver
 cat >solver/yices-smt2 <<EOF

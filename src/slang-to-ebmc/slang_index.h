@@ -9,8 +9,10 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 
 class cmdlinet;
 
@@ -52,6 +54,7 @@ struct design_indext
   // Alias proof only. Explicit events need no common clock domain.
   const clock_passt *event_clocks = nullptr;
   diagnostic_taskst diagnostics;
+  bool proxy = false;
   bool check_qualifiers = false;
   // Report a reachable $warning, $error or $fatal as an omitted check.
   bool omit_reports = false;
@@ -77,6 +80,11 @@ struct design_indext
   // Resets that logic derives, from the clock audit
   std::set<const Symbol *> derived_resets;
   std::set<const Symbol *> top_inputs;
+  // First-frame values and the full set of port bindings each relies on.
+  std::unordered_map<const Symbol *, bool> reset_levels;
+  std::unordered_map<const Symbol *, std::set<irep_idt>> reset_ports;
+  std::optional<bool>
+  reset_value(const Expression &, const Scope &, std::set<irep_idt> &) const;
   // Signals that something inside the design writes.
   std::set<const Symbol *> driven;
   // Inputs that no clock tick changes: undriven top-level inputs, and ports
@@ -121,7 +129,8 @@ struct design_indext
 
   void index_zero_delay(const InstanceSymbol &, const Compilation &);
   void index_top_inputs(const InstanceSymbol &);
-  void index_port(const InstanceSymbol &, const PortSymbol &);
+  void index_reset(const InstanceSymbol &, std::string expression);
+  void index_port(const InstanceSymbol &, const PortSymbol &, irep_idt);
   void index_process(const irep_idt &module, const ProceduralBlockSymbol &);
   bool index_calls(const SubroutineSymbol &);
 };

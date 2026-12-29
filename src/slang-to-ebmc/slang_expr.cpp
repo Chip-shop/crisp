@@ -791,8 +791,20 @@ bool expr_lowerert::reads_cold_frame(const sampled_callt &s) const
     (s.past || (samples.active && s.name == "$stable")) &&
     frame != samples.frames.end() && s.depth <= frame->second)
     return false;
-  // Any value covers the X before the first sample of a child's signal.
-  if(samples.child)
+  // No attempt starts in the first frame, and one tick back from any later
+  // frame is a frame of the model. A disable condition and a sample gate
+  // have a timing of their own.
+  if(
+    !samples.reset_mask.empty() && samples.active && !samples.unsampled &&
+    s.depth == 1 && !s.gated() && !s.explicit_clock)
+  {
+    samples.used_reset_ports.insert(
+      samples.reset_mask.begin(), samples.reset_mask.end());
+    return false;
+  }
+  // Without an initial reset, child monitors retain their nondeterministic
+  // cold value. With a reset, require the same proof as at the top.
+  if(samples.child && ctx.design.reset_levels.empty())
     return true;
   // No declaration default exists for a sampled monitor expression.
   // Keep the old guard for procedural history and direct signal reads.

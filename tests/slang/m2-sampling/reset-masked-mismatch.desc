@@ -1,0 +1,11 @@
+CORE
+reset-masked.sv
+--frontend slang --top low --reset low.rst_n --bound 8
+^\[low\.stable\] .*: UNSUPPORTED: non-two-state sample$
+^\[low\.inverted\] .*: UNSUPPORTED: non-two-state sample$
+^\[low\.stable_bad\] .*: UNSUPPORTED: non-two-state sample$
+^\[low\.inactive\] .*: PROVED up to bound 8$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
