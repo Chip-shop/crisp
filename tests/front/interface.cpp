@@ -152,6 +152,10 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
         require(pair[0].haggis.value == ToolUse::only && pair[1].haggis.value == ToolUse::on, option);
     }
 
+    write(input, tasks + files + "[options]\nmode simulate\ntask1: depth 9\n");
+    pair = ready(input);
+    require(pair[0].mode.value == Mode::simulate && pair[0].depth->value == 9 && pair[1].depth->value == 256,
+            "simulate accepts a cycle count and defaults to 256");
     // veval only checks each landing with mode, level, depth and properties (spec 25).
     write(input, files + "[options]\nveval only\nmode bmc\nlevel word\ndepth 5\nproperties top.*\n");
     require(ready(input).at(0).veval.value == ToolUse::only, "veval only takes mode, level, depth and properties");
@@ -383,6 +387,8 @@ const InvalidCase invalid[] = {
      "[options] clock-gate-contract: does not apply"},
     {"72-model-smart", MODEL "[options]\nsmart on\n", 4, "[options] smart on: does not apply"},
     {"73-model-veval", MODEL "[options]\nveval only\n", 4, "[options] veval only: does not apply"},
+    {"simulate-model", MODEL "[options]\nmode simulate\n", 4, "mode simulate: does not apply"},
+    {"simulate-cert", "[options]\nmode simulate\ncertify on\n", 3, "mode simulate requires certify off"},
     {"74-model-compose", MODEL "[options]\nmode compose\ngoal bad\n", 4, "[options] mode compose: does not apply"},
     {"75-level-bit-mode-kind", "[files]\nrtl/fifo.sv\n[options]\nmode kind\ndepth 3\nlevel bit\n", 6,
      "mode kind conflicts with level bit"},

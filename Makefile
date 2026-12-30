@@ -19,7 +19,7 @@ IC3 := $(addprefix build/ic3/,gates.o cone_solver.o circuit.o ic3.o backend.o)
 IC3_LIBRARIES := $(addprefix build/ic3/,aiger.o Solver.o Options.o System.o)
 IC3_MINISAT := $(HWCBMC)/src/old-ic3/minisat
 IC3_INCLUDES := -isystem $(HWCBMC)/3p -isystem $(IC3_MINISAT) -isystem $(CBMC)/src
-APP_OBJECTS := build/main.o build/check/run.o build/check/process.o $(FRONT_OBJECTS) $(IC3)
+APP_OBJECTS := build/main.o build/check/run.o build/check/simulate.o build/check/process.o $(FRONT_OBJECTS) $(IC3)
 
 .PHONY: crisp clean ebmc slang-ebmc test test-front test-ic3 test-witness test-slang test-slang-unit test-veval test-smart test-malt smart slang dist FORCE
 # The default target: Crisp, EBMC with the Slang front end, and the slang program that rtl-mode strict runs.

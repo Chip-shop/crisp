@@ -2,6 +2,7 @@
 #include "certify.hpp"
 #include "engine.hpp"
 #include "process.hpp"
+#include "simulate.hpp"
 #include "sha256.hpp"
 #include "witness.hpp"
 #include "version.h"
@@ -365,6 +366,7 @@ Wait local_check(ResidentChild& resident, const front::Task& local, const fs::pa
 }
 
 void check_options(const front::Task& task) {
+    if (task.mode.value == front::Mode::simulate) return;
     if (!task.params.empty()) {
         const auto& param = task.params.front();
         throw std::runtime_error(param.source->file.string() + ":" + std::to_string(param.source->line) +
@@ -640,30 +642,6 @@ fs::path component_executable(const char* env, const char* name, const char* sou
     const auto sibling = bin / name;
     if (fs::is_regular_file(sibling)) return sibling;
     return bin.parent_path() / source_path;
-}
-
-// Run a program within the task's memory limit and deadline; `prepare' sets up
-// its process first.
-Wait run_tool(const front::Task& task, std::vector<std::string> args, Deadline deadline,
-              const std::function<void()>& prepare = [] {}) {
-    std::vector<char*> argv;
-    for (auto& arg : args) argv.push_back(arg.data());
-    argv.push_back(nullptr);
-    std::cout.flush();
-    std::cerr.flush();
-    const auto pid = fork_session();
-    if (pid == 0) {
-        try {
-            if (task.ram_mib) set_memory_limit(task.ram_mib->value);
-            prepare();
-            ::execv(argv[0], argv.data());
-            throw os_error(argv[0]);
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "%s\n", e.what());
-        }
-        ::_exit(126);
-    }
-    return wait_session(pid, deadline);
 }
 
 // "<.salt>:<line>:" of the rtl-mode line, or of the task when the key is not written.
@@ -1252,7 +1230,7 @@ void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadli
     }
 }
 
-jsont haggis_request(const front::Task& task, const fs::path& scratch, std::int64_t budget,
+json_objectt haggis_request(const front::Task& task, const fs::path& scratch, std::int64_t budget,
                      const fs::path& crisp, json_arrayt properties) {
     const auto bin = crisp.parent_path();
     auto ebmc = bin / "ebmc-slang";
@@ -1412,6 +1390,16 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     if (!fs::is_regular_file(executable) || ::access(executable.c_str(), X_OK) != 0)
         throw std::runtime_error("Haggis executable not found at " + executable.string() + ". Set CRISP_HAGGIS");
     using namespace std::chrono;
+    Simulation sim;
+    if (!front::model_task(task) && on_path("verilator")) {
+        const auto start = Clock::now();
+        const auto until = std::min(start + seconds(45), start + (deadline - start) / 100 * 35);
+        try {
+            if (start < until) sim = run_sva_simulation(task, scratch / "sim", until, false);
+        } catch (const std::exception& e) {
+            std::cerr << "crisp: optional simulation failed: " << e.what() << '\n';
+        }
+    }
     const auto now = Clock::now();
     const auto left = duration<double>(deadline - now).count();
     const auto reserve = left > 12 ? std::clamp(left * 0.3, 6., 45.) : 3.;
@@ -1419,18 +1407,47 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     // Haggis starts its budget after exec and writes completed answers at expiry.
     // Allow it to publish them before the watchdog kills the process group.
     const auto until = std::min(deadline, now + seconds(budget) + milliseconds(500));
-    std::ofstream file(request);
-    file.exceptions(std::ios::badbit | std::ios::failbit);
-    file << haggis_request(task, scratch, budget, crisp, std::move(properties)) << '\n';
-    file.close();
+    const auto base = haggis_request(task, scratch, budget, crisp, std::move(properties));
+    auto payload = base;
+    const bool extended = sim.complete && !sim.traces.empty();
+    if (extended) {
+        json_arrayt paths;
+        for (const auto& wave : sim.traces) paths.push_back(json_stringt{wave.string()});
+        payload["positive_vcds"] = std::move(paths);
+        payload["positive_vcd_prefix"] = json_stringt{"crisp_sim_tb.dut."};
+        if (sim.inferred_reset)
+            payload["positive_vcd_reset"] = json_objectt{
+                {"signal", json_stringt{sim.inferred_reset->signal}},
+                {"active_low", jsont::json_boolean(sim.inferred_reset->polarity == front::Polarity::low)}};
+    }
+    const auto log = scratch / "haggis-stderr";
+    auto launch = [&](const json_objectt& body, bool capture) {
+        std::ofstream file(request);
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        file << body << '\n';
+        file.close();
+        return run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
+                               "--out", out.string()}, until, [&] {
+            // Only publish validated verdicts. The plugin also prints its scratch paths.
+            if (!std::freopen("/dev/null", "w", stdout)) throw os_error("redirect Haggis output");
+            if (capture && !std::freopen(log.c_str(), "w", stderr)) throw os_error("capture Haggis diagnostics");
+        });
+    };
     Wait wait;
     {
         CheckerServer server(task, scratch, until);
-        wait = run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
-                               "--out", out.string()}, until, [] {
-            // Only publish validated verdicts. The plugin also prints its scratch paths.
-            if (!std::freopen("/dev/null", "w", stdout)) throw os_error("redirect Haggis output");
-        });
+        wait = launch(payload, extended);
+        if (extended && fs::is_regular_file(log)) {
+            std::ifstream errors(log);
+            std::string first;
+            std::getline(errors, first);
+            // Haggis 0.2.0 denies unknown fields before starting the search.
+            if (WIFEXITED(wait.status) && WEXITSTATUS(wait.status) == 1 &&
+                first.rfind("haggis: request: unknown field `positive_vcd", 0) == 0 && Clock::now() < until) {
+                std::cerr << "crisp: Haggis rejected positive VCD fields, retrying the original v3 request\n";
+                wait = launch(base, false);
+            } else if (fs::file_size(log)) std::cerr << std::ifstream(log).rdbuf();
+        }
     }
     if (wait.timed_out) {
         local.timed_out = Clock::now() >= deadline;
@@ -1542,6 +1559,37 @@ void print_line(const Property& p, Summary& summary, Clock::time_point start, st
               << " s";
     if (!p.detail.empty()) std::cout << "  " << p.detail;
     std::cout << "  " << vacuity << '\n';
+}
+
+void run_simulate(const front::Task& task, const fs::path& scratch, Deadline deadline,
+                  TaskProgress& progress, Summary& summary, Clock::time_point start) {
+    auto sim = run_sva_simulation(task, scratch, deadline, true);
+    auto cycles = (sim.cycles == 8 * task.depth->value ? "8x" + std::to_string(task.depth->value)
+                                                      : std::to_string(sim.cycles)) + " legal cycles";
+    if (sim.properties.empty()) {
+        summary.incomplete = true;
+        std::cout << "  no assertions checked, " << cycles << '\n';
+    }
+    for (const auto& result : sim.properties) {
+        if (result.cover) {
+            std::cout << "  " << result.name << (result.triggered ? "  covered" : "  not covered") << '\n';
+            continue;
+        }
+        Property line{result.name, "unknown", result.skipped};
+        if (!result.witness.empty()) {
+            const auto wave = wave_path(task, line.name);
+            line.status = "refuted";
+            line.detail = publish_file(result.witness, wave, deadline) ? wave.string() : "witness unavailable";
+        } else if (result.skipped.empty()) {
+            if (sim.cycles) {
+                line.status = "passed";
+                line.vacuity = result.triggered ? "triggered" : "not triggered within " + cycles;
+            }
+            line.detail = cycles;
+        }
+        progress.record("final", line);
+        print_line(line, summary, start);
+    }
 }
 
 // ---- composed proofs (spec 47) ----
@@ -2654,6 +2702,8 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
     Scratch scratch(output.parent_path(), ".crisp-ebmc.XXXXXX");
     std::string events;
     own_children();
+    if (task.mode.value == front::Mode::simulate)
+        return run_simulate(task, scratch.path, deadline, progress, summary, start);
     if (task.certify.value) fs::remove_all(output / "cert"); // certificates of an earlier run
     if (task.frontend.value == front::Frontend::native && task.rtl_mode.value == front::RtlMode::strict &&
         !front::model_task(task) && !check_rtl(task, scratch.path, deadline)) {

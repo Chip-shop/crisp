@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
+work=$(mktemp -d "${TMPDIR:-$root/build}/crisp-sim.XXXXXXXX")
+trap 'rm -r -- "$work"' EXIT
+cd "$work"
+trap 'cat out err >&2' ERR
+run() {
+    local status=0
+    "$root/build/crisp" test.salt >out 2>err || status=$?
+    [[ $status == "$1" ]]
+}
+
+cat >test.salt <<'EOF'
+[files]
+sample.sv
+[design]
+top sample
+param MAX 7
+[options]
+mode simulate
+depth 64
+properties sample.good*
+EOF
+cat >sample.sv <<'EOF'
+typedef enum logic [1:0] { IDLE, SEND } op_t;
+module sample #(parameter MAX=3)(input clk, rst_n, hold, input [23:0] data, code, input op_t op);
+    default clocking cb @(posedge clk); endclocking
+    assume property (disable iff (!rst_n) data <= MAX);
+    assume property (op == SEND);
+    assume property (code inside {2,4,[7:9]});
+    assume property (disable iff (!rst_n) hold |=> $stable(data));
+    later: assume property (hold |-> ##2 !hold);
+    good_bounds: assert property (op == SEND && data <= 7 && code inside {2,4,[7:9]});
+    good_hold: assert property (disable iff (!rst_n) hold |=> data == $past(data));
+    good_change: assert property (($rose(hold) || $fell(hold)) |-> $changed(hold));
+    good_idle: assert property (data > 7 |-> 0);
+    bad: assert property (0);
+endmodule
+EOF
+run 0
+grep -Fq 'inferred_reset rst_n low' out
+grep -Fq 'skipped assume sample.later' err
+[[ $(grep -c 'passed .*8x64 legal cycles' out) == 4 ]]
+grep -q 'good_hold .* triggered' out
+grep -q 'good_idle .* not triggered' out
+
+sed -i '/^param /d; /^properties /d' test.salt
+cat >sample.sv <<'EOF'
+typedef struct packed { logic [15:0] data; logic flag; } word_t;
+module sample(input clk, input word_t words[2]);
+    for (genvar j=0; j<2; j++) begin: lanes
+        assume property (@(posedge clk) words[j].data == 1234);
+    end
+endmodule
+module observer(input tick, input word_t item);
+    bad: assert property (@(posedge tick) item.data != 1234);
+    later: assert property (@(posedge tick) item.flag |-> ##2 item.flag);
+endmodule
+bind sample observer obs(clk, words[1]);
+EOF
+run 1
+grep -Fq 'CRISP_SIM_FAIL prop=sample.obs.bad run=0 cycle=0' out
+grep -Fq 'sample.obs.bad  refuted' out
+grep -q 'sample.obs.later  unknown .*unchecked' out
+grep -Fq '$enddefinitions' crisp-out/test/sample.obs.bad.vcd
+
+cat >sample.sv <<'EOF'
+module sample(input clk, rst_n, x);
+    always_comb assume (!x);
+    assume property (@(posedge clk) x);
+    safe: assert property (@(posedge clk) !x);
+endmodule
+EOF
+run 3
+grep -Fq 'CRISP_SIM_EXHAUSTED run=0 cycle=0' out
+grep -q 'safe  unknown .*0 legal cycles  unchecked' out
+
+sed -i '/always_comb/d' sample.sv
+sed -i 's/mode simulate/mode kind/; s/depth 64/depth 2\nhaggis only/' test.salt
+cat >haggis <<'PY'
+#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+r = json.loads(Path(sys.argv[3]).read_text())
+assert r["positive_vcd_prefix"] == "crisp_sim_tb.dut."
+assert r["positive_vcd_reset"] == dict(signal="rst_n", active_low=True)
+assert len(r["positive_vcds"]) == 8
+for trace in r["positive_vcds"]:
+    path = Path(trace)
+    assert path.is_absolute()
+    signals, values, edges = {}, {}, 0
+    for line in path.read_text().splitlines():
+        fields = line.split()
+        if fields and fields[0] == "$var":
+            signals[fields[3]] = fields[4]
+        if line and line[0] in "01" and line[1:] in signals:
+            signal = signals[line[1:]]
+            values[signal] = line[0]
+            if signal == "clk" and line[0] == "1" and values["rst_n"] == "1":
+                assert values["x"] == "1"
+                edges += 1
+    assert edges == 256
+out = Path(sys.argv[5])
+out.mkdir(exist_ok=True)
+goal = dict(property="sample.safe", outcome=dict(kind="unknown", reason="no contract"))
+(out / "result.json").write_text(json.dumps(dict(version=3, outcomes=[goal])))
+sys.exit(2)
+PY
+chmod +x haggis
+CRISP_HAGGIS="$PWD/haggis" run 3
+grep -Fq 'haggis: no contract' out
+echo 'SVA simulation cases passed.'

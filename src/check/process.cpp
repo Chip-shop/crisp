@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <csignal>
 #include <limits>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -205,5 +206,29 @@ Wait wait_session(pid_t pid, Clock::time_point deadline, const Progress& progres
     return wait_leader(pid, deadline, progress, end_session);
 }
 #endif
+
+// Run a program within the task's memory limit and deadline; `prepare' sets up
+// its process first.
+Wait run_tool(const front::Task& task, std::vector<std::string> args, Clock::time_point deadline,
+              const std::function<void()>& prepare) {
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    std::cout.flush();
+    std::cerr.flush();
+    const auto pid = fork_session();
+    if (pid == 0) {
+        try {
+            if (task.ram_mib) set_memory_limit(task.ram_mib->value);
+            prepare();
+            ::execv(argv[0], argv.data());
+            throw os_error(argv[0]);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "%s\n", e.what());
+        }
+        ::_exit(126);
+    }
+    return wait_session(pid, deadline);
+}
 
 } // namespace crisp::check

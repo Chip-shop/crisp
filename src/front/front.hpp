@@ -22,7 +22,7 @@ struct Setting {
     std::optional<SourceLocation> source;
 };
 
-enum class Mode { automatic, bdd, bmc, kind, pdr, compose };
+enum class Mode { automatic, bdd, bmc, kind, pdr, compose, simulate };
 enum class Level { automatic, word, bit };
 enum class ToolUse { on, off, only };
 enum class Undriven { seq, constant, error };
