@@ -227,6 +227,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, Eng
     case Mode::automatic:
     case Mode::bdd: args.push_back("--bdd"); break;
     case Mode::pdr: args.push_back("--new-ic3"); break;
+    case Mode::simulate: throw std::logic_error("mode simulate runs Verilator");
     case Mode::compose: throw std::logic_error("mode compose runs each obligation in its own engine run");
     case Mode::kind:
     case Mode::bmc:

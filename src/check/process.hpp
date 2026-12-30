@@ -2,6 +2,8 @@
 // Child processes of a check: each runs in a process group of its own, which is
 // killed as a whole at the deadline, and when its parent dies (Linux).
 
+#include "front/front.hpp"
+
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -46,5 +48,8 @@ struct Wait {
 using Progress = std::function<void()>;
 Wait wait_session(pid_t, std::chrono::steady_clock::time_point deadline, const Progress& = [] {});
 Wait wait_group(pid_t, std::chrono::steady_clock::time_point deadline, const Progress& = [] {});
+
+Wait run_tool(const front::Task&, std::vector<std::string>, std::chrono::steady_clock::time_point,
+              const std::function<void()>& prepare = [] {});
 
 } // namespace crisp::check

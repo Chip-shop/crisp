@@ -36,6 +36,30 @@ error, and 3 indicates an incomplete or unknown result, including a timeout or a
 task with no assertions. Vacuity (whether an assertion's antecedent was
 triggered) is reported separately in the output and does not change the exit status.
 
+### Constrained simulation (`mode simulate`)
+
+With Verilator on `PATH`, use the following options for eight seeded runs of
+256 rising edges each. Change `depth` to set the number of cycles per run.
+
+```ini
+[options]
+mode simulate
+depth 256
+```
+
+Slang elaborates the RTL and bound monitors. Set `clock` and `reset` in
+`[design]` to override clock detection and conventional reset names such as
+`rst_n`. Each run starts with one to four reset cycles, excluded from the
+reported count. The simulator checks Boolean properties, `disable iff`,
+`|->`, `|=>` and one-step sampled functions on a single positive edge.
+It tries up to 256 input assignments per cycle. If none satisfy the supported
+assumptions, the run ends before that edge.
+
+A `passed` result covers only the reported samples. A `refuted` result
+includes a VCD in the task output directory. Review diagnostics for skipped
+assumptions before interpreting a failure. Unsupported assertions and checks
+with no legal samples report `unknown`. Use `properties` to select assertions.
+
 ### Floating Verilog nets
 
 In `[options]`, `undriven seq` (the default) lets floating bits vary each step.
@@ -320,6 +344,12 @@ v3 separates the design and pending properties (`problem`) from resource
 limits and tool paths (`search`). Crisp tries to lower each property for an
 instance hint even with `veval off`. With `veval on`, a local counterexample
 can supply a VCD and its wrapper scope together.
+
+When Verilator is available, Crisp spends up to 35% of the remaining time
+(capped at 45 seconds) on constrained simulation. It supplies nonempty
+traces in `positive_vcds` with the DUT prefix and any inferred reset.
+Failed simulation or skipped assumptions leave the request unchanged.
+If Haggis rejects the extra fields, Crisp retries the original v3 request.
 
 Haggis returns one plan or `unknown` with a reason per property. Exit 0
 means all plans and exit 2 means at least one unknown. A malformed response,

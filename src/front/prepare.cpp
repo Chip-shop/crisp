@@ -179,6 +179,21 @@ void check_options(Task& task) {
     if (task.certify.value && task.veval.value != ToolUse::off)
         conflict(task.certify.source, task.veval.source, "certify on requires veval off");
     const auto mode = task.mode.value;
+    if (mode == Mode::simulate) {
+        const auto reject = [&](const auto& option, const char* reason) {
+            conflict(task.mode.source, option.source, std::string("mode simulate ") + reason);
+        };
+        if (task.certify.value) reject(task.certify, "requires certify off");
+        if (task.frontend.value != Frontend::slang) reject(task.frontend, "requires frontend slang");
+        if (task.level.value != Level::automatic) reject(task.level, "requires level auto");
+        for (const auto* tool : {&task.smart, &task.veval, &task.haggis})
+            if (tool->value != ToolUse::off) reject(*tool, "requires smart, veval and haggis off");
+        if (task.clock_gate_contract) reject(*task.clock_gate_contract, "conflicts with clock-gate-contract");
+        if (!task.undriven_overrides.empty()) reject(task.undriven_overrides.front(), "cannot override undriven signals");
+        if (!task.depth) task.depth = Setting<std::uint64_t>{256, {}};
+        if (task.depth->value > std::numeric_limits<int>::max()) reject(*task.depth, "depth exceeds simulation limit");
+        return;
+    }
     // level word uses EBMC's word-level SMT, which only BMC and k-induction
     // have; mode auto currently runs BDDs.
     if ((mode == Mode::automatic || mode == Mode::bdd || mode == Mode::pdr) && task.level.value == Level::word)
@@ -206,7 +221,7 @@ void check_options(Task& task) {
     }
     const bool has_depth = mode == Mode::bmc || mode == Mode::kind;
     if (task.depth && !has_depth)
-        conflict(task.depth->source, task.mode.source, "depth requires mode bmc or kind");
+        conflict(task.depth->source, task.mode.source, "depth requires mode bmc, kind or simulate");
     if (!task.depth && has_depth) task.depth = Setting<std::uint64_t>{20, {}};
 }
 
@@ -302,6 +317,7 @@ void check_model(const Task& task) {
         {unless_off(task.smart), "[options] smart " + std::string(spelling(task.smart.value))},
         {unless_off(task.veval), "[options] veval " + std::string(spelling(task.veval.value))},
         {unless_off(task.haggis), "[options] haggis " + std::string(spelling(task.haggis.value))},
+        {task.mode.value == Mode::simulate ? task.mode.source : std::nullopt, "[options] mode simulate"},
         {task.mode.value == Mode::compose ? task.mode.source : std::nullopt, "[options] mode compose"}};
     for (const auto& [source, key] : rejected)
         if (source) throw Diagnostic{source->line, key + ": does not apply to BTOR2/AIGER input"};

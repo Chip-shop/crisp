@@ -16,7 +16,7 @@ namespace {
 using detail::Diagnostic;
 namespace fs = std::filesystem;
 using Words = std::vector<std::string>;
-constexpr std::string_view mode_names[]{"auto", "bdd", "bmc", "kind", "pdr", "compose"};
+constexpr std::string_view mode_names[]{"auto", "bdd", "bmc", "kind", "pdr", "compose", "simulate"};
 constexpr std::string_view undriven_names[]{"seq", "const", "error"};
 constexpr std::string_view rtl_mode_names[]{"strict", "relaxed"};
 constexpr std::string_view frontend_names[]{"native", "slang"};
