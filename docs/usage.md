@@ -52,6 +52,7 @@ Slang elaborates the RTL and bound monitors. Set `clock` and `reset` in
 `rst_n`. Each run starts with one to four reset cycles, excluded from the
 reported count. The simulator checks Boolean properties, `disable iff`,
 `|->`, `|=>` and one-step sampled functions on a single positive edge.
+An implication can delay its consequent by a fixed `##N` (up to 256 cycles).
 It tries up to 256 input assignments per cycle. If none satisfy the supported
 assumptions, the run ends before that edge.
 
@@ -347,9 +348,10 @@ can supply a VCD and its wrapper scope together.
 
 When Verilator is available, Crisp spends up to 35% of the remaining time
 (capped at 45 seconds) on constrained simulation. It supplies nonempty
-traces in `positive_vcds` with the DUT prefix and any inferred reset.
+VCD paths in `search.positive_traces.vcds` alongside the DUT `prefix` and
+any inferred `reset`.
 Failed simulation or skipped assumptions leave the request unchanged.
-If Haggis rejects the extra fields, Crisp retries the original v3 request.
+If Haggis rejects `positive_traces` as unknown, Crisp retries the original v3 request.
 
 Haggis returns one plan or `unknown` with a reason per property. Exit 0
 means all plans and exit 2 means at least one unknown. A malformed response,

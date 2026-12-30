@@ -36,12 +36,13 @@ request, out = Path(path), Path(directory)
 scratch = request.parent
 assert scratch.is_absolute() and request.name == "haggis-request.json" and out == scratch / "haggis-out"
 r = json.loads(request.read_text())
-if "positive_vcds" in r:
-    traces = r.pop("positive_vcds")
+if "positive_traces" in r["search"]:
+    positive = r["search"].pop("positive_traces")
+    traces = positive["vcds"]
     assert traces and all(Path(v).is_absolute() and Path(v).stat().st_size for v in traces)
-    assert r.pop("positive_vcd_prefix") == "crisp_sim_tb.dut."
-    if "positive_vcd_reset" in r:
-        assert r.pop("positive_vcd_reset") == dict(signal="rst", active_low=False)
+    assert positive["prefix"] == "crisp_sim_tb.dut."
+    if "reset" in positive:
+        assert positive["reset"] == dict(signal="rst", active_low=False)
 assert r.keys() == {"version", "problem", "search"} and type(r["version"]) is int and r["version"] == 3
 problem, search = r["problem"], r["search"]
 assert problem.keys() == {"design", "properties"}
