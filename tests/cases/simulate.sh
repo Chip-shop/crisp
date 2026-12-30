@@ -79,6 +79,27 @@ run 1
 if cmp -s seed42.vcd "$wave"; then echo "Seed 99 reproduced seed 42" >&2; exit 1; fi
 
 cat >sample.sv <<'EOF'
+module sample(input clk);
+    bad_a: assert property (@(posedge clk) 0);
+    bad_b: assert property (@(posedge clk) 0);
+    good: assert property (@(posedge clk) 1);
+endmodule
+EOF
+run 1
+journal=$(sed -n 's/^  progress  //p' out)
+for prop in sample.bad_a sample.bad_b; do
+    grep -Fq "CRISP_SIM_FAIL prop=$prop run=0 cycle=0" out
+    grep -Fq "$prop  refuted" out
+    grep -Fq $'final\t'"$prop"$'\t\trefuted\t' "$journal"
+done
+grep -Fq 'sample.good  passed' out
+grep -Fq $'final\tsample.good\t\tpassed\t' "$journal"
+a=crisp-out/test/sample.bad_a.vcd
+b=crisp-out/test/sample.bad_b.vcd
+[[ -s $a && -s $b && ! $a -ef $b ]]
+cmp "$a" "$b"
+
+cat >sample.sv <<'EOF'
 module sample(input clk, rst_n, x);
     always_comb assume (!x);
     assume property (@(posedge clk) x);

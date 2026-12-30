@@ -601,13 +601,15 @@ fs::path wave_path(const front::Task& task, const std::string& name) {
 }
 
 // Rename publishes a complete trace and replaces an existing file atomically.
-// For a cross-filesystem move, finish a local copy before the rename.
-bool publish_file(const fs::path& from, const fs::path& to, Clock::time_point deadline) {
+// For shared sources and cross-filesystem moves, finish a local copy before the rename.
+bool publish_file(const fs::path& from, const fs::path& to, Clock::time_point deadline, bool keep_source = false) {
     fs::create_directories(to.parent_path());
     std::error_code error;
-    fs::rename(from, to, error);
-    if (!error) return true;
-    if (error != std::errc::cross_device_link) throw fs::filesystem_error("publish file", from, to, error);
+    if (!keep_source) {
+        fs::rename(from, to, error);
+        if (!error) return true;
+        if (error != std::errc::cross_device_link) throw fs::filesystem_error("publish file", from, to, error);
+    }
     auto staging = (to.parent_path() / ".crisp-publish.XXXXXX").string();
     const int fd = ::mkstemp(staging.data());
     if (fd < 0) throw os_error("create temporary file");
@@ -1570,6 +1572,10 @@ void run_simulate(const front::Task& task, const fs::path& scratch, Deadline dea
         summary.incomplete = true;
         std::cout << "  no assertions checked, " << cycles << '\n';
     }
+    // Assertions first refuted in the same run share its VCD until the last publication.
+    std::map<fs::path, std::size_t> remaining;
+    for (const auto& result : sim.properties)
+        if (!result.cover && !result.witness.empty()) ++remaining[result.witness];
     for (const auto& result : sim.properties) {
         if (result.cover) {
             std::cout << "  " << result.name << (result.triggered ? "  covered" : "  not covered") << '\n';
@@ -1579,7 +1585,8 @@ void run_simulate(const front::Task& task, const fs::path& scratch, Deadline dea
         if (!result.witness.empty()) {
             const auto wave = wave_path(task, line.name);
             line.status = "refuted";
-            line.detail = publish_file(result.witness, wave, deadline) ? wave.string() : "witness unavailable";
+            const bool shared = --remaining.at(result.witness) != 0;
+            line.detail = publish_file(result.witness, wave, deadline, shared) ? wave.string() : "witness unavailable";
         } else if (result.skipped.empty()) {
             if (sim.cycles) {
                 line.status = "passed";
