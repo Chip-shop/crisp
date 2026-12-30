@@ -1413,12 +1413,12 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     if (extended) {
         json_arrayt paths;
         for (const auto& wave : sim.traces) paths.push_back(json_stringt{wave.string()});
-        payload["positive_vcds"] = std::move(paths);
-        payload["positive_vcd_prefix"] = json_stringt{"crisp_sim_tb.dut."};
+        json_objectt traces{{"vcds", std::move(paths)}, {"prefix", json_stringt{"crisp_sim_tb.dut."}}};
         if (sim.inferred_reset)
-            payload["positive_vcd_reset"] = json_objectt{
+            traces["reset"] = json_objectt{
                 {"signal", json_stringt{sim.inferred_reset->signal}},
                 {"active_low", jsont::json_boolean(sim.inferred_reset->polarity == front::Polarity::low)}};
+        to_json_object(payload["search"])["positive_traces"] = std::move(traces);
     }
     const auto log = scratch / "haggis-stderr";
     auto launch = [&](const json_objectt& body, bool capture) {
@@ -1443,8 +1443,8 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             std::getline(errors, first);
             // Haggis 0.2.0 denies unknown fields before starting the search.
             if (WIFEXITED(wait.status) && WEXITSTATUS(wait.status) == 1 &&
-                first.rfind("haggis: request: unknown field `positive_vcd", 0) == 0 && Clock::now() < until) {
-                std::cerr << "crisp: Haggis rejected positive VCD fields, retrying the original v3 request\n";
+                first.rfind("haggis: request: unknown field `positive_traces`", 0) == 0 && Clock::now() < until) {
+                std::cerr << "crisp: Haggis rejected positive_traces, retrying the original v3 request\n";
                 wait = launch(base, false);
             } else if (fs::file_size(log)) std::cerr << std::ifstream(log).rdbuf();
         }

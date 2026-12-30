@@ -313,7 +313,7 @@ struct PropertyBuilder {
                const AssertionExpr* body, const Expression* rhs, const TimingControl* timing) {
         const Expression* disable = nullptr;
         const Expression* lhs = nullptr;
-        bool next = false;
+        unsigned delay = 0;
         if (body) {
             while (true) {
                 if (auto* clock = body->as_if<ClockingAssertionExpr>()) {
@@ -325,11 +325,20 @@ struct PropertyBuilder {
                     disable = &d->condition;
                     body = &d->expr;
                 } else if (auto* b = body->as_if<BinaryAssertionExpr>()) {
-                    next = b->op == BinaryAssertionOperator::NonOverlappedImplication;
-                    if (!next && b->op != BinaryAssertionOperator::OverlappedImplication)
+                    delay = b->op == BinaryAssertionOperator::NonOverlappedImplication;
+                    if (!delay && b->op != BinaryAssertionOperator::OverlappedImplication)
                         throw Unsupported{"unsupported temporal operator"};
                     lhs = &predicate(b->left);
-                    rhs = &predicate(b->right);
+                    const auto* consequent = &b->right;
+                    if (auto* seq = consequent->as_if<SequenceConcatExpr>()) {
+                        if (seq->elements.size() != 1) throw Unsupported{"multi-element consequent"};
+                        const auto& step = seq->elements.front();
+                        if (step.delay.max != step.delay.min || step.delay.min > 256)
+                            throw Unsupported{"expected a fixed delay of at most 256 cycles"};
+                        delay += step.delay.min;
+                        consequent = step.sequence;
+                    }
+                    rhs = &predicate(*consequent);
                     break;
                 } else {
                     rhs = &predicate(*body);
@@ -348,7 +357,10 @@ struct PropertyBuilder {
             throw Unsupported{"different or unsupported clock"};
         auto enabled = disable ? "!(" + render(*disable) + ")" : "1'b1";
         auto trigger = enabled + (lhs ? " && (" + render(*lhs) + ")" : "");
-        auto due = next ? enabled + " && " + save(trigger, 1) : trigger;
+        // A disable cancels every pending obligation, including overlapping triggers.
+        auto due = trigger;
+        for (unsigned i = 0; i < delay; ++i)
+            due = enabled + " && " + save(due, 1);
         auto result = render(*rhs);
         auto failure = "((" + due + ") && !(" + result + "))";
         if (kind == AssertionKind::Assume) {

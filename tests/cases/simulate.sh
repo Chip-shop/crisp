@@ -30,7 +30,10 @@ module sample #(parameter MAX=3)(input clk, rst_n, hold, input [23:0] data, code
     assume property (op == SEND);
     assume property (code inside {2,4,[7:9]});
     assume property (disable iff (!rst_n) hold |=> $stable(data));
-    later: assume property (hold |-> ##2 !hold);
+    logic [1:0] pipe;
+    always_ff @(posedge clk) pipe <= {pipe[0], hold};
+    good_delay: assert property (disable iff (!rst_n) hold |-> ##2 pipe[1]);
+    later: assume property (hold |-> ##[1:2] !hold);
     good_bounds: assert property (op == SEND && data <= 7 && code inside {2,4,[7:9]});
     good_hold: assert property (disable iff (!rst_n) hold |=> data == $past(data));
     good_change: assert property (($rose(hold) || $fell(hold)) |-> $changed(hold));
@@ -41,7 +44,8 @@ EOF
 run 0
 grep -Fq 'inferred_reset rst_n low' out
 grep -Fq 'skipped assume sample.later' err
-[[ $(grep -c 'passed .*8x64 legal cycles' out) == 4 ]]
+[[ $(grep -c 'passed .*8x64 legal cycles' out) == 5 ]]
+grep -q 'good_delay .* triggered' out
 grep -q 'good_hold .* triggered' out
 grep -q 'good_idle .* not triggered' out
 
@@ -54,13 +58,13 @@ module sample(input clk, input word_t words[2]);
     end
 endmodule
 module observer(input tick, input word_t item);
-    bad: assert property (@(posedge tick) item.data != 1234);
-    later: assert property (@(posedge tick) item.flag |-> ##2 item.flag);
+    bad: assert property (@(posedge tick) 1 |-> ##2 item.data != 1234);
+    later: assert property (@(posedge tick) item.flag |-> ##[1:2] item.flag);
 endmodule
 bind sample observer obs(clk, words[1]);
 EOF
 run 1
-grep -Fq 'CRISP_SIM_FAIL prop=sample.obs.bad run=0 cycle=0' out
+grep -Fq 'CRISP_SIM_FAIL prop=sample.obs.bad run=0 cycle=2' out
 grep -Fq 'sample.obs.bad  refuted' out
 grep -q 'sample.obs.later  unknown .*unchecked' out
 grep -Fq '$enddefinitions' crisp-out/test/sample.obs.bad.vcd
@@ -83,10 +87,12 @@ cat >haggis <<'PY'
 import json, sys
 from pathlib import Path
 r = json.loads(Path(sys.argv[3]).read_text())
-assert r["positive_vcd_prefix"] == "crisp_sim_tb.dut."
-assert r["positive_vcd_reset"] == dict(signal="rst_n", active_low=True)
-assert len(r["positive_vcds"]) == 8
-for trace in r["positive_vcds"]:
+traces = r["search"]["positive_traces"]
+assert traces.keys() == {"prefix", "reset", "vcds"}
+assert traces["prefix"] == "crisp_sim_tb.dut."
+assert traces["reset"] == dict(signal="rst_n", active_low=True)
+assert len(traces["vcds"]) == 8
+for trace in traces["vcds"]:
     path = Path(trace)
     assert path.is_absolute()
     signals, values, edges = {}, {}, 0
