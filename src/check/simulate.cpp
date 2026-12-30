@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <thread>
 #include <unistd.h>
 
 namespace crisp::check {
@@ -134,7 +135,8 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
     auto verilator = find_on_path("verilator");
     if (verilator.empty()) throw std::runtime_error("mode simulate requires verilator on PATH");
     fs::create_directories(dir);
-    auto jobs = std::clamp<std::uint64_t>(task.thread.value, 1, 4);
+    const auto threads = task.thread.value ? task.thread.value : std::thread::hardware_concurrency();
+    const auto jobs = std::clamp<std::uint64_t>(threads, 1, 4);
     // Each attempt can consume three zero-delay settles before the next edge.
     std::vector<string> args{fs::absolute(verilator), "--binary", "--timing", "--no-assert", "-Wno-fatal",
                              "--trace", "--converge-limit", "2048", "--top-module", "crisp_sim_tb", "-j", to_string(jobs)};
@@ -174,7 +176,7 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
         if (std::chrono::steady_clock::now() >= deadline) return sim;
         fs::remove(dir / "events");
         auto result = run_tool(task, {(dir / "obj_dir/Vcrisp_sim_tb").string(), "+run=" + to_string(run),
-                              "+verilator+seed+" + to_string(run + 1)}, deadline, [&] { redirect(dir); });
+                              "+verilator+seed+" + to_string(task.seed.value + run)}, deadline, [&] { redirect(dir); });
         if (result.timed_out || result.status) {
             if (check) std::cerr << "crisp: simulation stopped at run " << run << (result.timed_out ? " (timeout)" : " (error)") << '\n';
             return sim;
