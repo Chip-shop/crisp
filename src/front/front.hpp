@@ -100,6 +100,7 @@ struct Task {
     std::optional<Setting<std::uint64_t>> depth;
     // [options] properties PATTERN, merged in file order; empty selects all assertions.
     std::vector<Setting<std::string>> properties;
+    Setting<std::uint64_t> seed{1, {}};
     Setting<std::uint64_t> thread{0, {}}, timeout_seconds{60, {}};
     std::optional<Setting<std::uint64_t>> ram_mib;
     // mode compose (spec 47): the goal property and the file's obligations, in file order.

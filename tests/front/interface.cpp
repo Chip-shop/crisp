@@ -152,10 +152,14 @@ void positive_cases(const fs::path& dir, std::uint64_t cpus) {
         require(pair[0].haggis.value == ToolUse::only && pair[1].haggis.value == ToolUse::on, option);
     }
 
-    write(input, tasks + files + "[options]\nmode simulate\ntask1: depth 9\n");
+    write(input, tasks + files + "[options]\nmode simulate\ntask1: depth 9\ntask1: seed 42\n");
     pair = ready(input);
     require(pair[0].mode.value == Mode::simulate && pair[0].depth->value == 9 && pair[1].depth->value == 256,
             "simulate accepts a cycle count and defaults to 256");
+    require(pair[0].seed.value == 42 && pair[1].seed.value == 1 && !pair[1].seed.source, "simulation seeds");
+    origin(pair[0].seed, salt, 9);
+    write(input, tasks + files + "[options]\nhaggis only\nseed 2147483640\n");
+    require(ready(input).at(0).seed.value == 2147483640, "Haggis inherits the largest valid seed");
     // veval only checks each landing with mode, level, depth and properties (spec 25).
     write(input, files + "[options]\nveval only\nmode bmc\nlevel word\ndepth 5\nproperties top.*\n");
     require(ready(input).at(0).veval.value == ToolUse::only, "veval only takes mode, level, depth and properties");
@@ -387,6 +391,12 @@ const InvalidCase invalid[] = {
      "[options] clock-gate-contract: does not apply"},
     {"72-model-smart", MODEL "[options]\nsmart on\n", 4, "[options] smart on: does not apply"},
     {"73-model-veval", MODEL "[options]\nveval only\n", 4, "[options] veval only: does not apply"},
+    {"seed-zero", "[options]\nmode simulate\nseed 0\n", 3, "positive decimal integer"},
+    {"seed-invalid", "[options]\nmode simulate\nseed 1x\n", 3, "positive decimal integer"},
+    {"seed-large", "[options]\nmode simulate\nseed 2147483641\n", 3, "at most 2147483640"},
+    {"seed-duplicate", "[options]\nmode simulate\nseed 1\nseed 2\n", 4, "duplicate setting"},
+    {"seed-mode", "[options]\nmode bmc\nseed 1\n", 3, "seed requires mode simulate"},
+    {"seed-model", MODEL "[options]\nseed 1\n", 4, "seed: does not apply"},
     {"simulate-model", MODEL "[options]\nmode simulate\n", 4, "mode simulate: does not apply"},
     {"simulate-cert", "[options]\nmode simulate\ncertify on\n", 3, "mode simulate requires certify off"},
     {"74-model-compose", MODEL "[options]\nmode compose\ngoal bad\n", 4, "[options] mode compose: does not apply"},

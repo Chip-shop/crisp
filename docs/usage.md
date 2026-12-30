@@ -45,7 +45,12 @@ With Verilator on `PATH`, use the following options for eight seeded runs of
 [options]
 mode simulate
 depth 256
+seed 1
 ```
+
+Set `seed N` to run with consecutive Verilator seeds from `N` through `N+7`.
+The first seed defaults to 1 and must be between 1 and 2147483640 inclusive.
+This setting also controls simulation traces for `haggis on` and `haggis only`.
 
 Slang elaborates the RTL and bound monitors. Set `clock` and `reset` in
 `[design]` to override clock detection and conventional reset names such as

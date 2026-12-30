@@ -205,6 +205,12 @@ void read_setting(const SettingLine& line, Task& scope) {
         else if (key == "veval") line.set(scope.veval, choice<ToolUse>(line, tool_names));
         else if (key == "haggis") line.set(scope.haggis, choice<ToolUse>(line, tool_names));
         else if (key == "depth") line.set(scope.depth, quantity(line));
+        else if (key == "seed") {
+            const auto seed = quantity(line);
+            // Verilator takes a signed int for each of eight consecutive seeds.
+            if (seed > std::numeric_limits<int>::max() - 7) line.fail("expected a seed at most 2147483640");
+            line.set(scope.seed, seed);
+        }
         else if (key == "undriven") {
             if (line.words.size() == 3) {
                 const auto& mode = line.words[1];
@@ -236,7 +242,7 @@ void read_setting(const SettingLine& line, Task& scope) {
             line.expect(2, "one property name");
             line.set(scope.goal, line.words[1]);
         }
-        else line.fail("unknown key; expected mode, level, smart, malt, veval, haggis, depth, undriven, properties, "
+        else line.fail("unknown key; expected mode, level, smart, malt, veval, haggis, depth, seed, undriven, properties, "
                        "rtl-mode, frontend, multi-clock, four-state, clock-gate-contract, goal, certify");
     } else {
         read_design(line, scope);

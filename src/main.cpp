@@ -60,6 +60,7 @@ void print_task(const Task& task) {
         std::cout << ", clock-gate-contract " << contract.file.string();
         if (contract.start_reset) std::cout << " start-reset";
     }
+    if (task.seed.source) std::cout << ", seed " << task.seed.value;
     if (task.depth) std::cout << ", depth " << task.depth->value;
     for (const auto& setting : task.undriven_overrides)
         std::cout << "\n  undriven " << spelling(setting.value.mode) << ' ' << setting.value.signal;

@@ -92,6 +92,7 @@ void merge(Task& task, const Task& common) {
     inherit(task.certify, common.certify);
     inherit(task.clock_gate_contract, common.clock_gate_contract);
     inherit(task.depth, common.depth);
+    inherit(task.seed, common.seed);
     inherit(task.thread, common.thread);
     inherit(task.timeout_seconds, common.timeout_seconds);
     inherit(task.ram_mib, common.ram_mib);
@@ -194,6 +195,8 @@ void check_options(Task& task) {
         if (task.depth->value > std::numeric_limits<int>::max()) reject(*task.depth, "depth exceeds simulation limit");
         return;
     }
+    if (task.seed.source && task.haggis.value == ToolUse::off)
+        conflict(task.seed.source, task.mode.source, "seed requires mode simulate or haggis on or only");
     // level word uses EBMC's word-level SMT, which only BMC and k-induction
     // have; mode auto currently runs BDDs.
     if ((mode == Mode::automatic || mode == Mode::bdd || mode == Mode::pdr) && task.level.value == Level::word)
@@ -311,6 +314,7 @@ void check_model(const Task& task) {
         {written(task.reset), "[design] reset"}, {written(task.includes), "[design] include"},
         {written(task.defines), "[design] define"}, {written(task.params), "[design] param"},
         {written(task.frontend), "[options] frontend"}, {written(task.rtl_mode), "[options] rtl-mode"},
+        {written(task.seed), "[options] seed"},
         {written(task.undriven), "[options] undriven"},
         {written(task.undriven_overrides), "[options] undriven"},
         {written(task.clock_gate_contract), "[options] clock-gate-contract"},

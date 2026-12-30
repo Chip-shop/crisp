@@ -63,11 +63,20 @@ module observer(input tick, input word_t item);
 endmodule
 bind sample observer obs(clk, words[1]);
 EOF
+echo 'seed 42' >>test.salt
 run 1
 grep -Fq 'CRISP_SIM_FAIL prop=sample.obs.bad run=0 cycle=2' out
 grep -Fq 'sample.obs.bad  refuted' out
 grep -q 'sample.obs.later  unknown .*unchecked' out
-grep -Fq '$enddefinitions' crisp-out/test/sample.obs.bad.vcd
+wave=crisp-out/test/sample.obs.bad.vcd
+grep -Fq '$enddefinitions' "$wave"
+cp "$wave" seed42.vcd
+run 1
+cmp seed42.vcd "$wave"
+sed -i 's/^seed 42$/seed 99/' test.salt
+run 1
+[[ -s $wave ]]
+if cmp -s seed42.vcd "$wave"; then echo "Seed 99 reproduced seed 42" >&2; exit 1; fi
 
 cat >sample.sv <<'EOF'
 module sample(input clk, rst_n, x);
