@@ -13,3 +13,4 @@ parts.sv
 ^SIGNAL=0$
 --
 using --frontend ebmc
+slang \[widening\]

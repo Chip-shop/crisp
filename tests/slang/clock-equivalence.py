@@ -11,10 +11,17 @@ def check(source, mode, args, expected):
         [sys.argv[1], "--frontend", "slang-strict", "--slang-clock-mode", mode,
          *args.split(), Path(__file__).parent / source],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+    assert "slang [widening]" not in run.stdout, (run.args, run.stdout)
     verdicts = dict(re.findall(
         r"^\[main\.(\S+)\] .*: (\w+)(?: up to bound \d+)?$", run.stdout, re.M))
     assert run.returncode == 10 and verdicts == expected, (run.args, run.stdout)
 
+
+slices = dict(same="PROVED", negative="PROVED", wrong="REFUTED")
+for engine in ["--bound 4", "--ic3", "--four-state --bound 4"]:
+    check("m2-reset/slices.sv", "single", engine, slices)
+for engine in ["--bound 5", "--four-state --bound 5"]:
+    check("m2-reset/slices.sv", "multi", engine, slices)
 
 registers = dict.fromkeys("inherited sync_ok async_ok combined mixed_ok canceled".split(),
                           "PROVED")

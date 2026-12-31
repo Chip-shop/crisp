@@ -1206,8 +1206,32 @@ void loweringt::declaration_item(const ValueSymbol &s)
         equal_exprt{std::move(target), std::move(value)});
       current.items.module_items().push_back(std::move(item));
     };
+    // ValuePath bounds are disjoint and sorted from the least significant
+    // bit, independent of the declared direction. Arrays need element order.
+    const auto complete_vector = [&]
+    {
+      if(!s.getType().isSimpleBitVector())
+        return false;
+      uint64_t next = 0;
+      for(const auto &[bounds, _] : elements)
+      {
+        if(bounds->first != next)
+          return false;
+        next = bounds->second + 1;
+      }
+      return next == s.getType().getBitWidth();
+    };
     if(elements.contains(std::nullopt))
       drive(symbol.symbol_expr(), mux(elements.at(std::nullopt)));
+    else if(complete_vector())
+    {
+      exprt::operandst parts;
+      for(auto i = elements.rbegin(); i != elements.rend(); ++i)
+        parts.push_back(mux(i->second));
+      drive(
+        symbol.symbol_expr(),
+        concatenation_exprt{std::move(parts), symbol.type});
+    }
     else
     {
       // All generated processes are indexed now.
