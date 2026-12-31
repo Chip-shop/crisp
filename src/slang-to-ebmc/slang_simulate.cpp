@@ -11,6 +11,7 @@
 #include <slang/syntax/SyntaxRewriter.h>
 #include <slang/syntax/SyntaxTree.h>
 
+#include <cctype>
 #include <fstream>
 #include <map>
 #include <set>
@@ -33,8 +34,6 @@ struct Strip : SyntaxRewriter<Strip> {
     void handle(const PropertyDeclarationSyntax& n) { remove(n); }
     void handle(const SequenceDeclarationSyntax& n) { remove(n); }
     void handle(const DefaultDisableDeclarationSyntax& n) { remove(n); }
-    void handle(const DefaultClockingReferenceSyntax& n) { remove(n); }
-    void handle(const ClockingDeclarationSyntax& n) { remove(n); }
     void handle(const ConcurrentAssertionStatementSyntax& n) { empty(n); }
     void handle(const ImmediateAssertionStatementSyntax& n) { empty(n); }
     void empty(const StatementSyntax& n) {
@@ -61,6 +60,8 @@ struct Design : ASTVisitor<Design> {
     std::map<const Symbol*, string> inputs;
     std::vector<const ProceduralBlockSymbol*> processes;
     std::set<string> edges;
+    std::map<string, string> port_names;
+    bool has_edge = false;
 
     // Follow direct input connections, including constant selections in bind ports.
     string input(const Expression& expr, EvalContext* context = nullptr) const {
@@ -75,6 +76,16 @@ struct Design : ASTVisitor<Design> {
             if (base.empty() || !index.isInteger() || index.integer().hasUnknown()) return {};
             return base + "[" + index.integer().toString(LiteralBase::Decimal, false) + "]";
         }
+        if (auto* s = e.as_if<RangeSelectExpression>(); s && context) {
+            auto base = input(s->value(), context);
+            auto left = s->left().eval(*context), right = s->right().eval(*context);
+            if (base.empty() || !left.isInteger() || !right.isInteger() ||
+                left.integer().hasUnknown() || right.integer().hasUnknown()) return {};
+            auto kind = s->getSelectionKind();
+            return base + "[" + left.integer().toString(LiteralBase::Decimal, false) +
+                   (kind == RangeSelectionKind::Simple ? ":" : kind == RangeSelectionKind::IndexedUp ? "+:" : "-:") +
+                   right.integer().toString(LiteralBase::Decimal, false) + "]";
+        }
         auto* value = e.as_if<ValueExpressionBase>();
         if (value && inputs.contains(&value->symbol)) return inputs.at(&value->symbol);
         return {};
@@ -87,7 +98,8 @@ struct Design : ASTVisitor<Design> {
             auto* ref = e->expr.getSymbolReference();
             if (ref && ref->kind == SymbolKind::ClockingBlock) return edge(ref->as<ClockingBlockSymbol>().getEvent());
         }
-        return e->edge == EdgeKind::PosEdge ? input(e->expr) : "";
+        auto id = input(e->expr);
+        return e->edge == EdgeKind::PosEdge && port_names.contains(id) ? port_names.at(id) : "";
     }
 
     void handle(const GenerateBlockSymbol& block) {
@@ -110,10 +122,12 @@ struct Design : ASTVisitor<Design> {
     void handle(const ProceduralBlockSymbol& p) {
         processes.push_back(&p);
         p.getBody().visit(makeVisitor([&](auto&, const SignalEventControl& e) {
+            if (e.edge != EdgeKind::None) has_edge = true;
             if (auto name = edge(e); !name.empty()) edges.insert(name);
         }));
     }
     void handle(const ClockingBlockSymbol& b) {
+        has_edge = true;
         if (auto name = edge(b.getEvent()); !name.empty()) edges.insert(name);
     }
 };
@@ -129,16 +143,31 @@ const Expression& predicate(const AssertionExpr& a) {
     return s->expr;
 }
 
+// Flip bit 63 of sign-extended values to order signed intervals as uint64_t,
+// including ranges crossing zero. Undo the flip after sampling.
+constexpr uint64_t sign_bit = uint64_t{1} << 63;
+string draw(uint64_t lo, uint64_t hi, bool sign) {
+    auto args = "64'd" + to_string(lo) + ",64'd" + to_string(hi);
+    return sign ? "(pick(" + args + ", 1) ^ 64'h8000000000000000)" : "pick(" + args + ")";
+}
+
+struct Bounds {
+    uint64_t lo = 0, hi = UINT64_MAX;
+    string predicate;
+};
+using Intervals = std::map<std::tuple<string, string, bool>, Bounds>;
+
 // Build each property separately so an unsupported subtree leaves no shadow logic.
 struct PropertyBuilder {
     const Design& design;
     const SimPlan& plan;
+    Intervals& intervals;
     EvalContext context;
     string prefix, registers, updates, constraints, holds;
     std::map<string, string> history;
 
-    PropertyBuilder(const Design& d, const SimPlan& p, const Symbol& scope, unsigned id)
-        : design(d), plan(p), context(scope), prefix("p" + to_string(id) + "_") {}
+    PropertyBuilder(const Design& d, const SimPlan& p, Intervals& ranges, const Symbol& scope, unsigned id)
+        : design(d), plan(p), intervals(ranges), context(scope), prefix("p" + to_string(id) + "_") {}
 
     string save(const string& expr, unsigned width, bool sign = false) {
         if (!width) throw Unsupported{"non-integral history"};
@@ -265,9 +294,25 @@ struct PropertyBuilder {
     }
 
     string target(const Expression& source) {
-        auto port = design.input(source, &context);
-        if (port.empty() || port == plan.clock || port == plan.reset) return {};
+        const auto& e = source.unwrapImplicitConversions();
+        if (auto* call = e.as_if<CallExpression>(); call &&
+            (call->getSubroutineName() == "$signed" || call->getSubroutineName() == "$unsigned"))
+            return target(*call->arguments().front());
+        if (auto* cast = e.as_if<ConversionExpression>(); cast &&
+            cast->operand().type->getBitWidth() == e.type->getBitWidth()) return target(cast->operand());
+        auto port = design.input(e, &context);
+        auto base = port.substr(0, port.find_first_of(".["));
+        if (port.empty() || base == plan.signal(plan.clock) || base == plan.signal(plan.reset)) return {};
         return "drive_" + port;
+    }
+
+    void hold(const Expression& arg, const string& guard) {
+        if (auto* concat = arg.as_if<ConcatenationExpression>()) {
+            for (auto* operand : concat->operands()) hold(*operand, guard);
+        } else if (auto name = target(arg); !name.empty()) {
+            auto prev = save(render(arg), arg.type->getBitWidth(), arg.type->isSigned());
+            holds += "if (" + guard + ") " + SimPlan::drive(name, prev);
+        }
     }
 
     // Repair violated predicates only. Overlapping constraints still have to
@@ -281,15 +326,18 @@ struct PropertyBuilder {
             hint(c->right(), guard + " && !(" + test + ")");
         }
         if (auto* c = e.as_if<CallExpression>(); c && c->getSubroutineName() == "$stable") {
-            auto& arg = *c->arguments().front();
-            auto name = target(arg);
-            if (!name.empty())
-                holds += "if (" + guard + " && " + monitor + "past_valid != 0) " +
-                         SimPlan::drive(name, history.at(render(arg)));
+            hold(*c->arguments().front(), guard + " && " + monitor + "past_valid != 0");
+            return;
         }
-        auto draw = [](uint64_t lo, uint64_t hi) {
-            return "pick(64'd" + to_string(lo) + ",64'd" + to_string(hi) + ")";
-        };
+        auto* u = e.as_if<UnaryExpression>();
+        bool negate = u && (u->op == UnaryOperator::LogicalNot || u->op == UnaryOperator::BitwiseNot);
+        auto& bit = negate ? u->operand() : e;
+        if (bit.type->getBitWidth() == 1) {
+            if (auto name = target(bit); !name.empty()) {
+                constraints += "if (" + guard + ") " + SimPlan::drive(name, negate ? "1'b0" : "1'b1");
+                return;
+            }
+        }
         if (auto* b = e.as_if<BinaryExpression>()) {
             if (b->op == B::LogicalAnd) {
                 hint(b->left(), guard);
@@ -301,33 +349,70 @@ struct PropertyBuilder {
                 return;
             }
             auto name = target(b->left());
-            auto bound = number(b->right());
-            auto width = b->left().unwrapImplicitConversions().type->getBitWidth();
-            if (name.empty() || !bound || !width || width > 64) return;
-            uint64_t lo = 0, hi = UINT64_MAX >> (64 - width);
-            switch (b->op) {
-            case B::LessThanEqual: hi = *bound; break;
-            case B::LessThan: hi = *bound - 1; break;
-            case B::GreaterThanEqual: lo = *bound; break;
-            case B::GreaterThan: lo = *bound + 1; break;
-            case B::Equality: lo = hi = *bound; break;
+            bool reverse = name.empty();
+            auto& lhs = reverse ? b->right() : b->left();
+            auto& rhs = reverse ? b->left() : b->right();
+            if (reverse) name = target(lhs);
+            if (name.empty()) return;
+            auto op = b->op;
+            if (op == B::Equality) {
+                auto* past = rhs.unwrapImplicitConversions().as_if<CallExpression>();
+                if (past && past->getSubroutineName() == "$past") {
+                    auto args = past->arguments();
+                    if ((args.size() == 1 || (args.size() == 2 && number(*args[1]) == 1)) &&
+                        target(*args.front()) == name) hold(*args.front(), guard);
+                    return;
+                }
+            }
+            auto bound = number(rhs);
+            auto width = lhs.unwrapImplicitConversions().type->getBitWidth();
+            if (!bound || !width || width > 64) return;
+            bool sign = lhs.type->isSigned();
+            uint64_t lo = sign ? sign_bit - (uint64_t{1} << (width - 1)) : 0;
+            uint64_t hi = lo + (UINT64_MAX >> (64 - width));
+            auto value = *bound ^ (sign ? sign_bit : 0);
+            if (value < lo || value > hi) return;
+            if (reverse) {
+                if (op == B::LessThan) op = B::GreaterThan;
+                else if (op == B::LessThanEqual) op = B::GreaterThanEqual;
+                else if (op == B::GreaterThan) op = B::LessThan;
+                else if (op == B::GreaterThanEqual) op = B::LessThanEqual;
+            }
+            switch (op) {
+            case B::LessThanEqual: hi = value; break;
+            case B::LessThan:
+                if (value == lo) return;
+                hi = value - 1;
+                break;
+            case B::GreaterThanEqual: lo = value; break;
+            case B::GreaterThan:
+                if (value == hi) return;
+                lo = value + 1;
+                break;
+            case B::Equality: lo = hi = value; break;
             case B::Inequality:
-                if (*bound == 0) ++lo;
-                else if (*bound == hi) --hi;
+                if (value == lo) ++lo;
+                else if (value == hi) --hi;
                 else {
                     constraints += "if (" + guard + " && !" + render(e) + ") " +
-                                   SimPlan::drive(name, "$urandom_range(1) ? " + draw(0, *bound - 1) +
-                                                  " : " + draw(*bound + 1, hi));
+                                   SimPlan::drive(name, "$urandom_range(1) ? " + draw(lo, value - 1, sign) +
+                                                  " : " + draw(value + 1, hi, sign));
                     return;
                 }
                 break;
             default: return;
             }
-            constraints += "if (" + guard + " && !" + render(e) + ") " + SimPlan::drive(name, draw(lo, hi));
+            auto& bounds = intervals[{guard, name, sign}];
+            bounds.lo = std::max(bounds.lo, lo);
+            bounds.hi = std::min(bounds.hi, hi);
+            if (!bounds.predicate.empty()) bounds.predicate += " && ";
+            bounds.predicate += render(e);
         }
         if (auto* i = e.as_if<InsideExpression>()) {
             auto name = target(i->left());
             if (name.empty()) return;
+            bool sign = i->left().type->isSigned();
+            auto bias = sign ? sign_bit : 0;
             string cases;
             unsigned n = 0;
             for (auto* item : i->rangeList()) {
@@ -335,7 +420,7 @@ struct PropertyBuilder {
                 auto lo = number(range ? range->left() : *item);
                 auto hi = range ? number(range->right()) : lo;
                 if (!lo || !hi) return;
-                cases += to_string(n++) + ": " + SimPlan::drive(name, draw(*lo, *hi));
+                cases += to_string(n++) + ": " + SimPlan::drive(name, draw(*lo ^ bias, *hi ^ bias, sign));
             }
             constraints += "if (" + guard + " && !" + render(e) + ") case ($urandom_range(" +
                            to_string(n - 1) + "))\n" + cases + "endcase\n";
@@ -390,7 +475,8 @@ struct PropertyBuilder {
                     timing = &b->as<ClockingBlockSymbol>().getEvent();
             if (!disable) disable = scope.getCompilation().getDefaultDisable(scope);
         }
-        if (timing && timing->kind != TimingControlKind::ImplicitEvent && design.edge(*timing) != plan.clock)
+        if (timing && timing->kind != TimingControlKind::ImplicitEvent &&
+            (plan.clock.empty() || design.edge(*timing) != plan.clock))
             throw Unsupported{"different or unsupported clock"};
         auto enabled = disable ? "!(" + render(*disable) + ")" : "1'b1";
         auto trigger = enabled + (lhs ? " && (" + render(*lhs) + ")" : "");
@@ -427,6 +513,7 @@ struct PropertyBuilder {
 };
 
 void collect(const Design& design, SimPlan& plan) {
+    Intervals intervals;
     unsigned id = 0;
     for (auto* process : design.processes) {
         const auto& scope = *process->getParentScope();
@@ -468,11 +555,13 @@ void collect(const Design& design, SimPlan& plan) {
                                         kind == AssertionKind::Assert ? "assert." : "cover.") + to_string(id);
             auto name = scope.asSymbol().getHierarchicalPath() + "." + label;
             try {
-                if (i && kind != AssertionKind::Assume) throw Unsupported{"immediate assertion"};
+                if (i && kind != AssertionKind::Assume &&
+                    (!plan.clock.empty() || process->procedureKind != ProceduralBlockKind::AlwaysComb))
+                    throw Unsupported{"immediate assertion"};
                 if (nested) throw Unsupported{"procedural control flow"};
                 if (process->procedureKind == ProceduralBlockKind::Initial || (i && i->isDeferred))
                     throw Unsupported{"initial or deferred assertion"};
-                PropertyBuilder(design, plan, scope.asSymbol(), id).build(
+                PropertyBuilder(design, plan, intervals, scope.asSymbol(), id).build(
                     plan, scope, name, kind, a ? &a->propertySpec : nullptr, i ? &i->cond : nullptr, timing);
             } catch (const Unsupported& error) {
                 (kind == AssertionKind::Assume ? plan.skipped_assumes :
@@ -481,6 +570,13 @@ void collect(const Design& design, SimPlan& plan) {
             }
         };
         walk(walk, process->getBody(), "", nullptr);
+    }
+    // Intersect bounds with the same guard, even across separate assumptions.
+    for (auto& [key, bounds] : intervals) {
+        auto& [guard, name, sign] = key;
+        if (bounds.lo <= bounds.hi)
+            plan.constraints += "if (" + guard + " && !(" + bounds.predicate + ")) " +
+                                SimPlan::drive(name, draw(bounds.lo, bounds.hi, sign));
     }
 }
 } // namespace
@@ -516,42 +612,60 @@ SimPlan plan_simulation(const front::Task& task, const std::filesystem::path& rt
     SimPlan plan;
     plan.top = top.name;
     Design design;
-    std::set<string> bits, clocks, resets;
-    static const std::set<string> conventional{"rst","reset","rst_n","reset_n","rstn","resetn","areset",
-        "aresetn","areset_n","srst","srst_n","srstn","arst","arst_n","arstn","sreset","sreset_n"};
+    std::set<string> bits, clocks;
+    std::map<string, bool> resets;
     for (auto* port : top.body.getPortList()) {
         auto* p = port->as_if<PortSymbol>();
         if (!p || p->direction != ArgumentDirection::In) continue;
         string name(p->name);
-        plan.ports.push_back(name);
-        design.inputs.emplace(p->internalSymbol, name);
+        auto id = to_string(plan.ports.size());
+        plan.ports.emplace(name, id);
+        design.inputs.emplace(p->internalSymbol, id);
         if (p->getType().getBitWidth() == 1) {
+            design.port_names.emplace(id, name);
             bits.insert(name);
-            if (conventional.contains(name)) resets.insert(name);
-            if (name == "clk" || name == "clock" || name == "aclk") clocks.insert(name);
+            auto lower = name;
+            for (char& c : lower) c = std::tolower(static_cast<unsigned char>(c));
+            static const std::set<string> conventional{"clk", "clock", "aclk", "clk_i", "clock_i",
+                                                       "aclk_i", "ap_clk", "clk_por"};
+            if (conventional.contains(lower)) clocks.insert(name);
+            for (std::string_view base : {"rst", "reset", "areset", "sreset", "arst", "srst"}) {
+                if (!lower.starts_with(base)) continue;
+                auto suffix = lower.substr(base.size());
+                if (suffix.empty() || suffix == "_i" || suffix == "_por") resets[name] = false;
+                if (suffix == "n" || suffix == "_n" || suffix == "_ni" || suffix == "_n_i" || suffix == "n_i")
+                    resets[name] = true;
+            }
         }
-        leaves(plan, p->getType(), name);
+        leaves(plan, p->getType(), id);
     }
     top.body.visit(design);
-    if (task.clock) plan.clock = task.clock->value;
-    else if (design.edges.size() == 1) plan.clock = *design.edges.begin();
-    else if (clocks.size() == 1) plan.clock = *clocks.begin();
-    if (!bits.contains(plan.clock)) throw std::runtime_error("specify a single input clock for simulation");
     if (task.reset) {
         plan.reset = task.reset->value.signal;
         plan.active_low = task.reset->value.polarity == front::Polarity::low;
-        if (!bits.contains(plan.reset) || plan.reset == plan.clock) throw std::runtime_error("invalid simulation reset");
-    } else if (resets.size() == 1) {
+        if (!bits.contains(plan.reset)) throw std::runtime_error("invalid simulation reset");
+    } else if (resets.size() == 1 && (!task.clock || task.clock->value != resets.begin()->first)) {
         plan.inferred_reset = true;
-        plan.reset = *resets.begin();
-        plan.active_low = plan.reset.ends_with("n");
+        plan.reset = resets.begin()->first;
+        plan.active_low = resets.begin()->second;
     }
+    design.edges.erase(plan.reset);
+    clocks.erase(plan.reset);
+    if (task.clock) {
+        plan.clock = task.clock->value;
+        if (!bits.contains(plan.clock)) throw std::runtime_error("specify a single input clock for simulation");
+    } else if (design.edges.size() == 1) plan.clock = *design.edges.begin();
+    else if (clocks.size() == 1) plan.clock = *clocks.begin();
+    else if (design.has_edge || !clocks.empty())
+        throw std::runtime_error("specify a single input clock for simulation");
+    if (!plan.reset.empty() && plan.reset == plan.clock) throw std::runtime_error("invalid simulation reset");
     collect(design, plan);
     std::ofstream file(rtl);
     file.exceptions(std::ios::badbit | std::ios::failbit);
     for (auto& tree : driver.syntaxTrees) {
         auto clean = Strip{}.transform(tree);
-        file << SyntaxPrinter().setExpandMacros(true).setExpandIncludes(true).print(*clean).str() << '\n';
+        file << SyntaxPrinter().setIncludeComments(false).setExpandMacros(true).setExpandIncludes(true)
+                               .print(*clean).str() << '\n';
     }
     return plan;
 }
