@@ -112,6 +112,11 @@ struct Task {
 // except '.', '**' any characters, '?' one character except '.'.
 bool pattern_matches(std::string_view pattern, std::string_view name);
 
+// True when value is valid UTF-8, contains no control whitespace or NUL, and
+// parses as a single SALT token equal to value (keeping the single space that
+// terminates a SystemVerilog escaped identifier before '.', '[' or '::').
+bool single_token(std::string_view value);
+
 struct FrontError {
     std::filesystem::path file;
     std::optional<std::size_t> line;
