@@ -223,6 +223,28 @@ bind handshake_top constrain restrict_valid(clk);
     query("refuted", cuts=cuts, dump=True)
     query("proved", cuts=cuts, assumes_sv=str(monitor))
     query("proved", cuts=cuts, assumes_sv=str(monitor), depth=8)
+    # Monitor state comes with its assumption, and decides as the bound monitor does.
+    state = ("reg stalled = 0; reg [3:0] last;\n"
+             "always @(posedge clk) begin stalled <= {0}valid && !ready; last <= {0}data; end\n")
+    keep = "keep: assume property (@(posedge clk) rst || !stalled || ({0}valid && {0}data == last));"
+    history = scratch / "history.sv"
+    for body, expected in ((state + keep, "proved"), (state + keep.replace(" && {0}data == last", ""), "refuted")):
+        history.write_text("module history(input clk, rst, ready);\n" + body.format("handshake_top.u_consumer.") +
+                           "\nendmodule\nbind handshake_top history keep_word(clk, rst, ready);\n")
+        stateful = [dict(module=top, item=body.format("u_consumer."))]
+        for mode, depth in (("kind", 2), ("pdr", None)):
+            query(expected, cuts=cuts, inject=stateful, mode=mode, depth=depth, dump=True)
+            query(expected, cuts=cuts, inject=stateful, assumes_sv=str(history), mode=mode, depth=depth, dump=True)
+            query(expected, cuts=cuts, assumes_sv=str(history), mode=mode, depth=depth)
+    # It may drive only what it declares: the design stays as it was opened.
+    declared = "assign only what it declares"
+    for write, reason in (("always @(posedge clk) valid <= 0;", declared), ("assign u_consumer.data = 0;", declared),
+                          ("wire w = valid; assign w = 0;", "constraint is not a definition")):
+        driven = [dict(module=top, item=write + " low: assume property (@(posedge clk) !u_consumer.valid);")]
+        detail = query("unsupported", cuts=cuts, inject=driven)
+        assert reason in detail, detail
+        query("refuted", cuts=cuts, inject=driven, assumes_sv=str(history))
+    query("refuted", cuts=cuts, dump=True)
     monitor.write_text(monitor.read_text().replace("!handshake_top.u_consumer.valid", "1'b1"))
     query("refuted", cuts=cuts, depth=5, assumes_sv=str(monitor))
     query("proved", dump=True)

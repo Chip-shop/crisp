@@ -4,6 +4,9 @@
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxFacts.h>
 #include <slang/syntax/SyntaxTree.h>
+#include <ebmc/transition_system.h>
+#include <util/cmdline.h>
+#include <verilog/verilog_ebmc_language.h>
 #include <verilog/verilog_rtl.h>
 #include <verilog/verilog_transition_relation.h>
 
@@ -19,6 +22,23 @@ namespace
   throw verilog_injection_unsupportedt{std::move(reason)};
 }
 
+// The relative path of plain identifiers joined by dots, or empty.
+std::string child_path(const NameSyntax &name)
+{
+  const auto token = name.getFirstToken();
+  if(name.kind == SyntaxKind::IdentifierName)
+    return token.kind == parsing::TokenKind::Identifier
+             ? std::string(token.rawText())
+             : "";
+  const auto *path = name.as_if<ScopedNameSyntax>();
+  if(!path || path->separator.rawText() != ".")
+    return "";
+  const auto left = child_path(*path->left), right = child_path(*path->right);
+  return left.empty() || right.empty() || right.find('.') != std::string::npos
+           ? ""
+           : left + "." + right;
+}
+
 // Parse each item separately before combining it with any other text.
 // Only ordinary integral names may cross the frozen instance boundary.
 struct itemt
@@ -27,6 +47,11 @@ struct itemt
   std::string label, clock, source;
   std::vector<SourceRange> paths;
   bool disable = false, call = false;
+  // Monitor state before the property: its text, the names it declares and
+  // the names it reads. It may assign only what it declares.
+  std::string state;
+  std::set<std::string, std::less<>> locals;
+  std::set<std::string> reads;
 
   // The proxy needs declarations before slang can bind the item. Collect
   // ordinary frozen names, including names in select bounds.
@@ -35,18 +60,12 @@ struct itemt
     using K = SyntaxKind;
     if(auto *path = node.as_if<ScopedNameSyntax>())
     {
-      // A direct child read becomes one escaped proxy identifier. Its
+      // A read below the instance becomes one escaped proxy identifier. Its
       // valueText is the relative path used by the frozen symbol table.
-      if(
-        path->separator.rawText() != "." ||
-        path->left->kind != K::IdentifierName ||
-        path->right->kind != K::IdentifierName ||
-        path->getFirstToken().kind != parsing::TokenKind::Identifier ||
-        path->getLastToken().kind != parsing::TokenKind::Identifier)
+      const auto name = child_path(*path);
+      if(name.empty())
         refuse("expected a simple child signal");
-      names.emplace(
-        std::string(path->getFirstToken().rawText()) + "." +
-        std::string(path->getLastToken().rawText()));
+      names.emplace(name);
       paths.push_back(path->sourceRange());
       return;
     }
@@ -94,6 +113,100 @@ struct itemt
         collect(*child);
   }
 
+  // The signal of a single unqualified posedge event
+  static const ExpressionSyntax *posedge(const TimingControlSyntax *clocking)
+  {
+    auto *timing =
+      clocking ? clocking->as_if<EventControlWithExpressionSyntax>() : nullptr;
+    const auto *event = timing ? timing->expr.get() : nullptr;
+    while(event && event->kind == SyntaxKind::ParenthesizedEventExpression)
+      event = event->as<ParenthesizedEventExpressionSyntax>().expr.get();
+    auto *edge = event ? event->as_if<SignalEventExpressionSyntax>() : nullptr;
+    if(
+      !edge || edge->edge.rawText() != "posedge" || edge->iffClause ||
+      edge->expr->kind != SyntaxKind::IdentifierName)
+      refuse("expected a single posedge signal");
+    return edge->expr;
+  }
+
+  // Statements and declarations of monitor state read like a property. An
+  // assignment needs a declared target, also in a dead arm.
+  void assign(const SyntaxNode &node)
+  {
+    using K = SyntaxKind;
+    if(auto *stmt = node.as_if<StatementSyntax>())
+    {
+      if(stmt->label ||
+         (node.kind != K::ExpressionStatement &&
+          node.kind != K::ConditionalStatement &&
+          node.kind != K::SequentialBlockStatement))
+        refuse("unsupported injected statement " + std::string(toString(node.kind)));
+      if(auto *block = node.as_if<BlockStatementSyntax>())
+      {
+        if(block->blockName)
+          refuse("named block in injected state");
+        for(auto *item : block->items)
+          if(!item->as_if<StatementSyntax>())
+            refuse("local declaration in injected block");
+      }
+    }
+    if(
+      node.kind == K::AssignmentExpression ||
+      node.kind == K::NonblockingAssignmentExpression)
+    {
+      const auto &write = node.as<BinaryExpressionSyntax>();
+      if(
+        write.left->kind != K::IdentifierName ||
+        !locals.contains(write.left->getFirstToken().valueText()))
+        refuse("injected state may assign only what it declares");
+      collect(*write.right);
+    }
+    else if(node.as_if<ExpressionSyntax>())
+      collect(node);
+    else if(
+      node.as_if<TimingControlSyntax>() || node.kind == K::AttributeInstance)
+      refuse("unsupported injected state " + std::string(toString(node.kind)));
+    else
+      for(uint32_t i = 0; i < node.getChildCount(); ++i)
+        if(const auto *child = node.childNode(i))
+          assign(*child);
+  }
+
+  // Only variables, wires, their continuous assignments and processes on
+  // the property clock. No other item can be confined to fresh names.
+  void declare(const MemberSyntax &member)
+  {
+    using K = SyntaxKind;
+    const auto fresh = [&](const auto &declarators)
+    {
+      for(const auto *d : declarators)
+        if(d->name.rawText() != d->name.valueText())
+          refuse("expected a simple signal name");
+        else
+          locals.emplace(d->name.valueText());
+    };
+    const auto *net = member.as_if<NetDeclarationSyntax>();
+    if(auto *data = member.as_if<DataDeclarationSyntax>())
+      fresh(data->declarators);
+    else if(net && net->netType.rawText() == "wire" && !net->strength)
+      fresh(net->declarators);
+    else if(member.kind == K::AlwaysBlock || member.kind == K::AlwaysFFBlock)
+    {
+      const auto *timed = member.as<ProceduralBlockSyntax>()
+                            .statement->as_if<TimingControlStatementSyntax>();
+      const auto *edge = posedge(timed ? timed->timingControl.get() : nullptr);
+      if(edge->getFirstToken().valueText() != clock)
+        refuse("conflicting injection clock");
+      if(!member.attributes.empty() || !timed->attributes.empty())
+        refuse("unsupported injected state AttributeInstance");
+      collect(*edge);
+      return assign(*timed->statement);
+    }
+    else if(member.kind != K::ContinuousAssign)
+      refuse("unsupported injected item " + std::string(toString(member.kind)));
+    assign(member);
+  }
+
   explicit itemt(const std::string &text)
   {
     // Preprocessing cannot be replayed without the original source context.
@@ -106,8 +219,8 @@ struct itemt
     auto &units = tree->root().as<CompilationUnitSyntax>().members;
     auto *m =
       units.size() == 1 ? units[0]->as_if<ModuleDeclarationSyntax>() : nullptr;
-    auto *member = m && m->members.size() == 1
-                     ? m->members[0]->as_if<ConcurrentAssertionMemberSyntax>()
+    auto *member = m && !m->members.empty()
+                     ? m->members.back()->as_if<ConcurrentAssertionMemberSyntax>()
                      : nullptr;
     if(!member || !tree->diagnostics().empty() || !member->attributes.empty())
       refuse("expected a single labeled concurrent property");
@@ -128,35 +241,196 @@ struct itemt
     disable = spec.disable != nullptr;
     // Require an explicit, unqualified posedge before comparing it to
     // each instance's recorded clock. The proxy has no default clock.
-    auto *timing = spec.clocking
-                     ? spec.clocking->as_if<EventControlWithExpressionSyntax>()
-                     : nullptr;
-    const auto *event = timing ? timing->expr.get() : nullptr;
-    while(event && event->kind == SyntaxKind::ParenthesizedEventExpression)
-      event = event->as<ParenthesizedEventExpressionSyntax>().expr.get();
-    auto *edge = event ? event->as_if<SignalEventExpressionSyntax>() : nullptr;
-    if(
-      !edge || edge->edge.rawText() != "posedge" || edge->iffClause ||
-      edge->expr->kind != SyntaxKind::IdentifierName)
-      refuse("expected a single posedge signal");
-    clock = edge->expr->getFirstToken().valueText();
-    collect(*edge->expr);
+    const auto *edge = posedge(spec.clocking);
+    clock = edge->getFirstToken().valueText();
+    for(size_t i = 0; i + 1 < m->members.size(); ++i)
+      declare(*m->members[i]);
+    // A port of the monitor has no history before the first clock.
+    if(call)
+      refuse("system call in injected state");
+    std::swap(names, reads);
+    collect(*edge);
     if(spec.disable)
       collect(*spec.disable);
     collect(*spec.expr);
     source.resize(prefix.size() + text.size());
+    // The state ends where the property starts, also after the rewrite.
+    auto cut = member->sourceRange().start().offset();
     for(auto it = paths.rbegin(); it != paths.rend(); ++it)
     {
       auto pos = it->start().offset();
       auto length = it->end().offset() - pos;
       auto name = source.substr(pos, length);
-      if(!names.count(name))
+      if(!names.count(name) && !reads.count(name))
         refuse("expected a simple child signal");
       source.replace(pos, length, "\\" + name + " ");
+      if(pos < cut)
+        cut += 2;
     }
-    source.erase(0, prefix.size());
+    if(m->members.size() > 1)
+      state = source.substr(prefix.size(), cut - prefix.size());
+    source.erase(0, cut);
   }
 };
+
+// Request-local text, bound without the sources of the open design
+struct boundt
+{
+  driver::Driver driver;
+  std::unique_ptr<Compilation> compilation;
+  std::unique_ptr<analysis::AnalysisManager> analysis;
+  const InstanceSymbol *top = nullptr;
+
+  boundt(const std::string &source, bool strict, message_handlert &handler)
+  {
+    driver.addStandardArgs();
+    driver.sourceLoader.addBuffer(
+      driver.sourceManager.assignText("injected.sv", source));
+    const char *args[] = {
+      "ebmc",
+      "--single-unit",
+      "--color-diagnostics=false",
+      "--std=1800-2023",
+      "-Werror"};
+    if(
+      !driver.parseCommandLine(strict ? 5 : 4, args) ||
+      !driver.processOptions())
+      refuse("cannot parse injected property");
+    // One thread, as in the main driver: no pool under a caller's RLIMIT_AS.
+    driver.options.numThreads = 1;
+    if(!driver.parseAllSources())
+      refuse("cannot parse injected property");
+    compilation = driver.createCompilation();
+    driver.reportCompilation(*compilation, true);
+    if(!driver.diagEngine.getNumErrors() && !compilation->hasFatalErrors())
+      analysis = driver.runAnalysis(*compilation);
+    const auto diagnostics = driver.textDiagClient->getString();
+    if(driver.diagEngine.getNumErrors() || compilation->hasFatalErrors())
+      refuse("injected property diagnostic " + diagnostics);
+    if(!diagnostics.empty())
+      messaget(handler).warning() << diagnostics << messaget::eom;
+    const auto tops = compilation->getRoot().topInstances;
+    if(tops.size() != 1)
+      refuse("cannot bind injected properties");
+    top = tops.front();
+  }
+};
+
+// Lower monitor state as a module of its own: its ports are its only access
+// to the frozen design. Move its signals into the instance, and return the
+// declarations of the new ones.
+std::map<std::string, std::string> lower_monitor(
+  const std::string &source,
+  bool strict,
+  const std::string &instance,
+  const std::set<std::string> &frozen,
+  symbol_tablet &table,
+  verilog_injectiont::monitort &monitor,
+  message_handlert &handler)
+{
+  boundt bound{source, strict, handler};
+  const auto audit = audit_clock_domains(*bound.compilation);
+  if(!audit.single_clock() || audit.unresolved)
+    refuse("conflicting injection clock");
+  slang_scopest scopes;
+  const cmdlinet cmd;
+  std::optional<verilog_elaborationt> typed;
+  verilog_ebmc_languaget language{cmd, handler};
+  language.elaboration = &typed;
+  language.typed_frontend = [&](const cmdlinet &, message_handlert &)
+  {
+    verilog_elaborationt result;
+    result.top_module = std::string(bound.top->name);
+    result.top_standard = result.transition_standard =
+      verilog_standardt::SV2023;
+    result.module_standard.emplace(result.top_module, result.top_standard);
+    result.symbol_table = loweringt::run(
+      bound.driver,
+      *bound.compilation,
+      handler,
+      strict,
+      false,
+      *bound.top,
+      {},
+      cmd,
+      *bound.analysis,
+      result,
+      &scopes,
+      audit,
+      [] { return false; });
+    return std::optional{std::move(result)};
+  };
+  auto model = language.transition_system();
+  if(!model || !typed || scopes.size() != 1)
+    refuse("cannot lower injected monitor");
+  auto &system = *model;
+  const auto &scope = scopes.begin()->second;
+  if(!scope.nonconstant_initializers.empty())
+    refuse("nonconstant initializer in injected state");
+
+  const auto from =
+    id2string(verilog_instance_ordert{*typed}.instances.front().first) + ".";
+  const auto renamed = [&](const irep_idt &id)
+  {
+    const auto &name = id2string(id);
+    return name.starts_with(from)
+             ? irep_idt{instance + "." + name.substr(from.size())}
+             : id;
+  };
+  const auto rename = [&](exprt &expr)
+  {
+    expr.visit_pre(
+      [&](exprt &e)
+      {
+        if(e.id() == ID_symbol || e.id() == ID_next_symbol)
+          e.set(ID_identifier, renamed(e.get(ID_identifier)));
+      });
+  };
+  const auto move = [&](symbolt symbol)
+  {
+    symbol.name = renamed(symbol.name);
+    symbol.pretty_name = strip_verilog_root_prefix(symbol.name);
+    rename(symbol.value);
+    return symbol;
+  };
+  for(const auto &[id, symbol] : system.symbol_table.symbols)
+  {
+    const auto &name = id2string(id);
+    if(!name.starts_with(from))
+      continue;
+    // A port must name a frozen signal, and nothing else may.
+    const bool port = frozen.contains(name.substr(from.size()));
+    if(table.has_symbol(renamed(id)) != port)
+      refuse("injected signal already declared: " + name.substr(from.size()));
+    if(port)
+      continue;
+    monitor.symbols.push_back(move(symbol));
+    if(const auto *declared = typed->symbol_table.lookup(id))
+      table.insert(move(*declared));
+  }
+  const auto add =
+    [&](const exprt &part, exprt::operandst &conjuncts)
+  {
+    std::vector<exprt> stack{part};
+    while(!stack.empty())
+    {
+      auto expr = std::move(stack.back());
+      stack.pop_back();
+      if(expr.id() == ID_and)
+        stack.insert(
+          stack.end(), expr.operands().rbegin(), expr.operands().rend());
+      else if(expr != true)
+      {
+        rename(expr);
+        conjuncts.push_back(std::move(expr));
+      }
+    }
+  };
+  add(system.trans_expr.invar(), monitor.invar);
+  add(system.trans_expr.init(), monitor.init);
+  add(system.trans_expr.trans(), monitor.trans);
+  return scope.declarations;
+}
 
 // The proxy has no module default. Restore it from the frozen
 // module, which is sound only for a flat, call-free state predicate. Check
@@ -339,8 +613,8 @@ try
       refuse("missing frozen instance scope");
     const auto &scope = snapshot->second;
     std::string_view clock = scope.clock;
-    std::set<std::string> names;
-    std::string text;
+    std::set<std::string> names, reads, locals;
+    std::string text, state;
     for(size_t j = 0; j < items.size(); ++j)
     {
       if(table.lookup_ref(module).base_name != items[j].module)
@@ -363,19 +637,25 @@ try
         refuse("unsupported inherited disable iff");
       if(!flat && item.disable && !scope.shared_clock)
         refuse("disable iff across instance clocks");
+      // State steps with the model only on the one clock of the design.
+      if(!item.state.empty() && !scope.shared_clock)
+        refuse("conflicting injection clock");
+      for(const auto &local : item.locals)
+        if(scope.declarations.count(local) || !locals.insert(local).second)
+          refuse("injected signal already declared: " + local);
       names.insert(item.names.begin(), item.names.end());
+      reads.insert(item.reads.begin(), item.reads.end());
+      state += item.state;
       text += item.source + "\n";
       result.owners.push_back(i);
     }
     if(text.empty())
       continue;
 
-    // Bind just the new items in a request-local compilation. Lower the
-    // references to the actual frozen symbols, including parameter values.
-    std::string source = "module __inject;\n";
-    for(const auto &name : names)
+    // The declaration of a frozen signal, as a variable of that name
+    const auto frozen = [&](const std::string &name) -> std::string
     {
-      if(auto dot = name.find('.'); dot != std::string::npos)
+      if(auto dot = name.rfind('.'); dot != std::string::npos)
       {
         const auto child = id2string(instance) + "." + name.substr(0, dot);
         const auto signal = name.substr(dot + 1);
@@ -390,56 +670,59 @@ try
         const auto suffix = " " + signal + ";\n";
         if(decl == members.end() || !decl->second.ends_with(suffix))
           refuse("expected a plain child signal " + name);
-        source += decl->second.substr(0, decl->second.size() - suffix.size()) +
-                  " \\" + name + " ;\n";
-        continue;
+        return decl->second.substr(0, decl->second.size() - suffix.size()) +
+               " \\" + name + " ;\n";
       }
       auto decl = scope.declarations.find(name);
       if(decl == scope.declarations.end() || decl->second.empty())
         refuse("unsupported or unknown signal " + name);
-      source += decl->second;
+      return decl->second;
+    };
+    std::map<std::string, std::string> local;
+    if(!state.empty())
+    {
+      std::string ports, constants;
+      for(const auto &name : locals)
+        reads.erase(name);
+      for(const auto &name : reads)
+        if(auto decl = frozen(name); decl.starts_with("localparam "))
+          constants += decl;
+        else
+          ports += (ports.empty() ? "input var " : ", input var ") +
+                   decl.substr(0, std::min(decl.find(" = "), decl.size() - 2));
+      local = lower_monitor(
+        "module __monitor(" + ports + ");\n" + constants + state +
+          "endmodule\n",
+        strict,
+        id2string(instance),
+        reads,
+        table,
+        result.monitor,
+        handler);
     }
-    driver::Driver driver;
-    driver.addStandardArgs();
-    driver.sourceLoader.addBuffer(driver.sourceManager.assignText(
-      "injected.sv", source + text + "endmodule\n"));
-    const char *args[] = {
-      "ebmc",
-      "--single-unit",
-      "--color-diagnostics=false",
-      "--std=1800-2023",
-      "-Werror"};
-    if(
-      !driver.parseCommandLine(strict ? 5 : 4, args) ||
-      !driver.processOptions())
-      refuse("cannot parse injected property");
-    // One thread, as in the main driver: no pool under a caller's RLIMIT_AS.
-    driver.options.numThreads = 1;
-    if(!driver.parseAllSources())
-      refuse("cannot parse injected property");
-    auto compilation = driver.createCompilation();
-    driver.reportCompilation(*compilation, true);
-    if(!driver.diagEngine.getNumErrors() && !compilation->hasFatalErrors())
-      driver.runAnalysis(*compilation);
-    const auto diagnostics = driver.textDiagClient->getString();
-    if(driver.diagEngine.getNumErrors() || compilation->hasFatalErrors())
-      refuse("injected property diagnostic " + diagnostics);
-    if(!diagnostics.empty())
-      messaget(handler).warning() << diagnostics << messaget::eom;
-    const auto tops = compilation->getRoot().topInstances;
-    if(tops.size() != 1)
-      refuse("cannot bind injected properties");
+
+    // Bind just the new items in a request-local compilation. Lower the
+    // references to the actual frozen symbols, including parameter values.
+    std::string source = "module __inject;\n";
+    for(const auto &name : names)
+    {
+      const auto decl = local.find(name);
+      if(locals.contains(name) && (decl == local.end() || decl->second.empty()))
+        refuse("unsupported or unknown signal " + name);
+      source += locals.contains(name) ? decl->second : frozen(name);
+    }
+    const boundt bound{source + text + "endmodule\n", strict, handler};
     std::vector<irep_idt> ids;
-    check_proxy(*tops.front(), scope);
+    check_proxy(*bound.top, scope);
     design_indext index;
     // The proxy has no ports. Restore only a clock proved common to the
     // whole hierarchy when the original design was open.
     if(!flat && scope.shared_clock)
     {
-      auto *signal = tops.front()->body.find(clock);
+      auto *signal = bound.top->body.find(clock);
       index.input_origins.emplace(signal, signal);
     }
-    for(const auto &var : tops.front()->body.membersOfType<VariableSymbol>())
+    for(const auto &var : bound.top->body.membersOfType<VariableSymbol>())
     {
       if(scope.nonconstant_initializers.contains(var.name))
         index.unavailable_defaults.insert(&var);
@@ -453,8 +736,8 @@ try
       }
     }
     auto checked =
-      loweringt{driver, *compilation, handler, strict, index}.inject(
-        *tops.front(), index, instance, module, flat, table, ids);
+      loweringt{bound.driver, *bound.compilation, handler, strict, index}
+        .inject(*bound.top, index, instance, module, flat, table, ids);
     if(scope.default_disable)
       for(auto &item : checked)
         if(item.condition().id() != ID_sva_disable_iff)

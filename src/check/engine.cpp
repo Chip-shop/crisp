@@ -1167,6 +1167,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             verilog_instance_ordert order(*elaboration);
             auto added = frontend ? frontend->inject(*elaboration, order, items, snapshot.get(), messages)
                                   : verilog_inject_properties(*elaboration, order, items, messages);
+            verilog_inject_monitor(added.monitor, *system);
             for (auto& symbol : added.properties) {
                 if (system->symbol_table.add(symbol))
                     throw verilog_injection_unsupportedt{"duplicate property identifier"};

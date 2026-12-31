@@ -2586,6 +2586,112 @@ endmodule
   CHECK(clean.properties[0].failing_frame == 1);
 }
 
+TEST_CASE("Resident injection adds monitor state", "[ebmc][resident]")
+{
+  register_language(new_verilog_language);
+  format_hooks();
+  using status = resident_propertyt::statust;
+  temporary_filet fixture{"monitor", ".sv"};
+  std::ofstream(fixture()) << R"(
+module leaf(input wire clk, input bit d, output bit q);
+  bit hold;
+  always_ff @(posedge clk) begin hold <= d; q <= hold; end
+endmodule
+module mid(input wire clk, input bit d, output bit q);
+  leaf u(clk, d, q);
+endmodule
+module main(input wire clk, input bit d);
+  localparam bit [1:0] LIMIT = 2;
+  bit q;
+  bit [1:0] n = 0;
+  mid m(clk, d, q);
+  always_ff @(posedge clk) if(d) n <= n + 1;
+  low: assert property (@(posedge clk) n != 3);
+endmodule
+)";
+  null_message_handlert messages;
+  resident_open_optionst options;
+  options.live = GENERATE(false, true);
+  options.files = {fixture()};
+  const auto mode = GENERATE("slang", "slang-strict");
+  auto opened = resident_sessiont::open(options, messages, mode);
+  auto &s = std::get<std::unique_ptr<resident_sessiont>>(opened);
+  resident_check_requestt request;
+  request.bound = 6;
+  const auto check = [&](std::string item)
+  {
+    request.inject = {{"main", std::move(item)}};
+    return s->check(request, messages);
+  };
+  // A saturating counter of the frozen input bounds the frozen counter.
+  const std::string count =
+    "bit [1:0] seen = 0;\n"
+    "always_ff @(posedge clk) if(d && seen != LIMIT) seen <= seen + 1;\n"
+    "wire full = seen == LIMIT;\n";
+  auto capped = std::get<resident_check_resultt>(
+    check(count + "cap: assume property (@(posedge clk) !(full && d));"));
+  REQUIRE(capped.properties.size() == 2);
+  CHECK(capped.properties[0].status == status::PROVED_WITH_BOUND);
+  CHECK(capped.properties[1].name == "main.cap");
+  CHECK(capped.properties[1].status == status::ASSUMED);
+  auto model = std::get<resident_modelt>(s->model(request, messages));
+  CHECK(model.model.symbol_table.has_symbol("Verilog::$root.main.seen"));
+  CHECK(model.model.symbol_table.has_symbol("Verilog::$root.main.full"));
+  // The state alone restricts nothing.
+  auto free = std::get<resident_check_resultt>(
+    check(count + "seen_low: assert property (@(posedge clk) seen != 3);"));
+  REQUIRE(free.properties.size() == 2);
+  CHECK(free.properties[0].status == status::REFUTED);
+  CHECK(free.properties[1].status == status::PROVED_WITH_BOUND);
+  // A register samples a signal two instances below, as the design does.
+  const std::string echo =
+    "bit was;\nalways @(posedge clk) was <= m.u.hold;\n"
+    "echo: assert property (@(posedge clk) ##1 was ";
+  auto same =
+    std::get<resident_check_resultt>(check(echo + "== q);"));
+  REQUIRE(same.properties.size() == 2);
+  CHECK(same.properties[1].status == status::PROVED_WITH_BOUND);
+  auto differs =
+    std::get<resident_check_resultt>(check(echo + "!= q);"));
+  CHECK(differs.properties[1].status == status::REFUTED);
+
+  const std::string tail = " x: assume property (@(posedge clk) d);";
+  for(const auto &[item, reason] :
+      std::vector<std::pair<std::string, std::string>>{
+        {"always_ff @(posedge clk) n <= 0;", "assign only what it declares"},
+        {"assign q = 0;", "assign only what it declares"},
+        {"always @(posedge clk) m.u.hold <= 0;",
+         "assign only what it declares"},
+        {"bit s; always @(posedge clk) begin s <= d; n[0] <= s; end",
+         "assign only what it declares"},
+        {"bit s; always @(posedge clk) s <= (n = 0);",
+         "unsupported injected expression"},
+        {"wire w = q; assign w = 0;", "constraint is not a definition"},
+        {"wire w;", "no single driver"},
+        {"bit n = 0;", "injected signal already declared: n"},
+        {"always @(posedge clk) begin bit n; n = d; end",
+         "local declaration in injected block"},
+        {"bit s = 0; always @(posedge d) s <= 1;",
+         "conflicting injection clock"},
+        {"bit s = d;", "nonconstant initializer in injected state"},
+        {"bit s; always @(posedge clk) s <= $past(d);",
+         "system call in injected state"},
+        {"leaf extra(clk, d, q);", "unsupported injected item"},
+        {"initial n = 0;", "unsupported injected item"}})
+  {
+    CAPTURE(item);
+    const auto refused = std::get<resident_errort>(check(item + tail));
+    CHECK(refused.kind == resident_errort::kindt::BAD_REQUEST);
+    CHECK(refused.message.find(reason) != std::string::npos);
+    CHECK(
+      std::holds_alternative<resident_errort>(s->model(request, messages)));
+  }
+  request.inject.clear();
+  auto clean = std::get<resident_check_resultt>(s->check(request, messages));
+  REQUIRE(clean.properties.size() == 1);
+  CHECK(clean.properties[0].status == status::REFUTED);
+}
+
 TEST_CASE(
   "Resident injection sees the observable async-reset value",
   "[ebmc][resident]")
