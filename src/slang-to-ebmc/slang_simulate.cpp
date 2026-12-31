@@ -313,7 +313,7 @@ struct PropertyBuilder {
                const AssertionExpr* body, const Expression* rhs, const TimingControl* timing) {
         const Expression* disable = nullptr;
         const Expression* lhs = nullptr;
-        unsigned delay = 0;
+        unsigned min_delay = 0, max_delay = 0;
         if (body) {
             while (true) {
                 if (auto* clock = body->as_if<ClockingAssertionExpr>()) {
@@ -324,30 +324,34 @@ struct PropertyBuilder {
                     if (disable) throw Unsupported{"nested disable"};
                     disable = &d->condition;
                     body = &d->expr;
-                } else if (auto* b = body->as_if<BinaryAssertionExpr>()) {
-                    delay = b->op == BinaryAssertionOperator::NonOverlappedImplication;
-                    if (!delay && b->op != BinaryAssertionOperator::OverlappedImplication)
-                        throw Unsupported{"unsupported temporal operator"};
-                    lhs = &predicate(b->left);
-                    const auto* consequent = &b->right;
-                    if (auto* seq = consequent->as_if<SequenceConcatExpr>()) {
-                        if (seq->elements.size() != 1) throw Unsupported{"multi-element consequent"};
-                        const auto& step = seq->elements.front();
-                        if (step.delay.max != step.delay.min || step.delay.min > 256)
-                            throw Unsupported{"expected a fixed delay of at most 256 cycles"};
-                        delay += step.delay.min;
-                        consequent = step.sequence;
-                    }
-                    rhs = &predicate(*consequent);
-                    break;
-                } else {
-                    rhs = &predicate(*body);
-                    auto* call = rhs->as_if<AssertionInstanceExpression>();
+                } else if (auto* simple = body->as_if<SimpleAssertionExpr>()) {
+                    auto* call = predicate(*simple).as_if<AssertionInstanceExpression>();
                     if (!call) break;
                     if (!call->localVars.empty() || call->isRecursiveProperty) throw Unsupported{"local variables or recursion"};
                     body = &call->body;
-                }
+                } else break;
             }
+            if (auto* b = body->as_if<BinaryAssertionExpr>()) {
+                if (b->op == BinaryAssertionOperator::NonOverlappedImplication)
+                    min_delay = max_delay = 1;
+                else if (b->op != BinaryAssertionOperator::OverlappedImplication)
+                    throw Unsupported{"unsupported temporal operator"};
+                lhs = &predicate(b->left);
+                body = &b->right;
+            }
+            if (auto* seq = body->as_if<SequenceConcatExpr>()) {
+                if (seq->elements.size() != 1) throw Unsupported{"multi-element consequent"};
+                const auto& step = seq->elements.front();
+                if (!step.delay.max) throw Unsupported{"unbounded delay"};
+                if (*step.delay.max < step.delay.min || *step.delay.max > 256 - max_delay)
+                    throw Unsupported{"expected an ordered delay range within 256 cycles"};
+                if (kind == AssertionKind::Assume && step.delay.min != *step.delay.max)
+                    throw Unsupported{"assume requires a fixed delay"};
+                min_delay += step.delay.min;
+                max_delay += *step.delay.max;
+                body = step.sequence;
+            }
+            rhs = &predicate(*body);
             if (!timing)
                 if (auto* b = scope.getCompilation().getDefaultClocking(scope))
                     timing = &b->as<ClockingBlockSymbol>().getEvent();
@@ -357,11 +361,17 @@ struct PropertyBuilder {
             throw Unsupported{"different or unsupported clock"};
         auto enabled = disable ? "!(" + render(*disable) + ")" : "1'b1";
         auto trigger = enabled + (lhs ? " && (" + render(*lhs) + ")" : "");
-        // A disable cancels every pending obligation, including overlapping triggers.
-        auto due = trigger;
-        for (unsigned i = 0; i < delay; ++i)
-            due = enabled + " && " + save(due, 1);
         auto result = render(*rhs);
+        auto due = trigger;
+        string window;
+        // Each stage tracks one trigger age. Only an in-window hit retires an assertion.
+        for (unsigned age = 0; age < max_delay; ++age) {
+            if (age >= min_delay) {
+                if (kind == AssertionKind::Assert) due += " && !(" + result + ")";
+                else window += "(" + due + ") || ";
+            }
+            due = enabled + " && " + save(due, 1);
+        }
         auto failure = "((" + due + ") && !(" + result + "))";
         if (kind == AssertionKind::Assume) {
             hint(*rhs, due);
@@ -371,7 +381,7 @@ struct PropertyBuilder {
         } else if (kind == AssertionKind::Assert) {
             out.checks.push_back({name, trigger, failure, false});
         } else {
-            out.checks.push_back({name, "(" + due + ") && (" + result + ")", "0", true});
+            out.checks.push_back({name, "(" + window + due + ") && (" + result + ")", "0", true});
         }
         out.registers += registers;
         out.updates += updates;

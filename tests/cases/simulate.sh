@@ -43,7 +43,7 @@ endmodule
 EOF
 run 0
 grep -Fq 'inferred_reset rst_n low' out
-grep -Fq 'skipped assume sample.later' err
+grep -Fq 'skipped assume sample.later: assume requires a fixed delay' err
 [[ $(grep -c 'passed .*8x64 legal cycles' out) == 5 ]]
 grep -q 'good_delay .* triggered' out
 grep -q 'good_hold .* triggered' out
@@ -59,7 +59,7 @@ module sample(input clk, input word_t words[2]);
 endmodule
 module observer(input tick, input word_t item);
     bad: assert property (@(posedge tick) 1 |-> ##2 item.data != 1234);
-    later: assert property (@(posedge tick) item.flag |-> ##[1:2] item.flag);
+    later: assert property (@(posedge tick) item.flag |-> ##[1:$] item.flag);
 endmodule
 bind sample observer obs(clk, words[1]);
 EOF
@@ -67,6 +67,7 @@ echo 'seed 42' >>test.salt
 run 1
 grep -Fq 'CRISP_SIM_FAIL prop=sample.obs.bad run=0 cycle=2' out
 grep -Fq 'sample.obs.bad  refuted' out
+grep -Fq 'skipped assert sample.obs.later: unbounded delay' err
 grep -q 'sample.obs.later  unknown .*unchecked' out
 wave=crisp-out/test/sample.obs.bad.vcd
 grep -Fq '$enddefinitions' "$wave"
@@ -77,6 +78,52 @@ sed -i 's/^seed 42$/seed 99/' test.salt
 run 1
 [[ -s $wave ]]
 if cmp -s seed42.vcd "$wave"; then echo "Seed 99 reproduced seed 42" >&2; exit 1; fi
+
+cat >sample.sv <<'EOF'
+module sample(input clk);
+    int t = 0;
+    always_ff @(posedge clk) t <= t + 1;
+    wire a = t == 0;
+    wire rst = t == 2;
+    default clocking cb @(posedge clk); endclocking
+    first_hit: assert property (a |-> ##[1:3] t == 1);
+    middle_hit: assert property (a |-> ##[1:3] t == 2);
+    last_hit: assert property (a |-> ##[1:3] t == 3);
+    immediate_hit: assert property (a |-> ##[0:2] a);
+    shifted: assert property (a |=> ##[0:2] t == 3);
+    cancelled: assert property (disable iff (rst) a |-> ##[1:3] 0);
+    at_deadline: assert property (disable iff (rst) a |-> ##[0:2] 0);
+    hit: cover property (a |-> ##[1:3] t == 2);
+    standalone: cover property (##[1:3] t == 1);
+    early: cover property (a |-> ##[1:3] a);
+    reset_hit: cover property (disable iff (rst) a |-> ##[1:3] t == 3);
+    overlap: assert property (t <= 1 |-> ##[1:3] t == 1);
+endmodule
+EOF
+run 1
+grep -Fq 'CRISP_SIM_FAIL prop=sample.overlap run=0 cycle=4' out
+for prop in first_hit middle_hit last_hit immediate_hit shifted cancelled at_deadline; do
+    grep -q "sample.$prop  passed .* triggered$" out
+done
+grep -Fq 'sample.hit  covered' out
+grep -Fq 'sample.standalone  covered' out
+grep -Fq 'sample.early  not covered' out
+grep -Fq 'sample.reset_hit  not covered' out
+
+# Simulation stops on the first failing cycle, so check earlier deadlines separately.
+sed -i '/endmodule/d' sample.sv
+cat >>sample.sv <<'EOF'
+    before_min: assert property (a |-> ##[1:3] a);
+    after_max: assert property (a |-> ##[1:3] t == 4);
+    shifted_miss: assert property (a |=> ##[0:2] a);
+    too_long: assert property (a |=> ##[1:256] a);
+endmodule
+EOF
+run 1
+grep -Fq 'skipped assert sample.too_long: expected an ordered delay range within 256 cycles' err
+for prop in before_min after_max shifted_miss; do
+    grep -Fq "CRISP_SIM_FAIL prop=sample.$prop run=0 cycle=3" out
+done
 
 cat >sample.sv <<'EOF'
 module sample(input clk);
