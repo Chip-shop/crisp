@@ -148,6 +148,8 @@ module sample(input clk);
     early: cover property (a |-> ##[1:3] a);
     reset_hit: cover property (disable iff (rst) a |-> ##[1:3] t == 3);
     overlap: assert property (t <= 1 |-> ##[1:3] t == 1);
+    two_steps: assert property (t <= 1 |-> ##[1:2] t == 1 ##1 t == 2);
+    retry: assert property (a |-> ##[1:2] t < 3 ##1 t == 3);
     before_min: assert property (a |-> ##[1:3] a);
     after_max: assert property (a |-> ##[1:3] t == 4);
     shifted_miss: assert property (a |=> ##[0:2] a);
@@ -156,7 +158,8 @@ endmodule
 EOF
 run 1
 grep -Fq 'CRISP_SIM_FAIL prop=sample.overlap run=0 cycle=4' out
-for prop in first_hit middle_hit last_hit immediate_hit shifted cancelled at_deadline; do
+grep -Fq 'CRISP_SIM_FAIL prop=sample.two_steps run=0 cycle=3' out
+for prop in retry first_hit middle_hit last_hit immediate_hit shifted cancelled at_deadline; do
     grep -q "sample.$prop  passed .* triggered$" out
 done
 grep -Fq 'sample.hit  covered' out
@@ -220,7 +223,7 @@ EOF
 run 0
 [[ $(grep -c 'passed .*8x64 legal cycles' out) == 6 ]]
 grep -Fq 'sample.negative  covered' out
-grep -Fq 'skipped cover sample.pulse: multi-element consequent' err
+grep -Fq 'sample.pulse  covered' out
 
 cat >sample.sv <<'EOF'
 module sample(input clk, rst_n, input [3:0] cfg, strap);
@@ -249,13 +252,11 @@ module sample(input clk, a);
     always @(posedge clk) begin
         tmp = a;
         if (tmp) unsafe_guard: assume property (a);
+        direct: assert (!a);
+        if (a) nested: assert (!a);
         tmp = 0;
     end
     always @(posedge clk) repeat (2) looped: assume property (a);
-    always @(posedge clk) begin
-        direct: assert (!a);
-        if (a) nested: assert (!a);
-    end
     kept: assert property (@(posedge clk) (!a) || a);
 endmodule
 EOF
@@ -265,9 +266,92 @@ for prop in unsafe_guard looped; do
     grep -Fq "skipped assume sample.$prop: procedural control flow" err
 done
 for prop in direct nested; do
-    grep -Fq "skipped assert sample.$prop: immediate assertion" err
+    grep -Fq "skipped assert sample.$prop: procedural control flow" err
     grep -q "sample.$prop  unknown .*unchecked" out
 done
+
+cat >sample.sv <<'EOF'
+module sample(input clk, a, b);
+    default clocking cb @(posedge clk); endclocking
+    logic a1, b1;
+    always_ff @(posedge clk) begin a1 <= a; b1 <= b; end
+    sequence pair_ab; a ##1 b; endsequence
+    negated: assert property (not (a && !a));
+    named: assert property (pair_ab |-> a1);
+    repeated: assert property (a[*2] |-> a1);
+    guarded: assert property (a throughout (1 ##2 1) |-> a1);
+    response: assert property (a |-> ##1 a1 ##1 1);
+    both: assert property ((a |=> a1) and (b |=> b1));
+    bad_right: assert property ((a |=> a1) and (b |=> !b1));
+    bad_range: assert property (a ##[1:3] b |-> !b);
+    bad_step: assert property (a |-> ##1 !a1 ##1 1);
+    pulse: cover property (a ##1 !a);
+    impossible: cover property (a ##1 !a1);
+    joint: cover property ((a |=> a1) and (b |=> b1));
+    disjoint: cover property ((a ##1 a1) and (!a ##2 1));
+    unbounded: cover property (a ##[1:$] b);
+endmodule
+EOF
+run 1
+for prop in negated named repeated guarded response both; do
+    grep -q "sample.$prop  passed .*  triggered$" out
+done
+for prop in bad_right bad_range bad_step; do grep -Fq "sample.$prop  refuted" out; done
+grep -Fq 'sample.pulse  covered' out
+grep -Fq 'sample.impossible  not covered' out
+grep -Fq 'sample.joint  covered' out
+grep -Fq 'sample.disjoint  not covered' out
+grep -Fq 'skipped cover sample.unbounded: unbounded delay' err
+
+cat >sample.sv <<'EOF'
+module sample(input clk, a);
+    logic q = 0;
+    always_ff @(posedge clk) q <= a;
+    always @(posedge clk) begin
+        low: assert (!q);
+        if (a) high: assert (!a);
+        else off: assert (!a);
+    end
+    always_ff @(posedge clk) hit: cover (clk && a);
+    initial cold: assert (0);
+    always @(posedge clk) deferred: assert #0 (0);
+    always @(posedge clk) repeat (2) looped: assert (0);
+endmodule
+EOF
+run 1
+for prop in low high; do grep -Fq "sample.$prop  refuted" out; done
+grep -q 'sample.off  passed .*  triggered$' out
+grep -Fq 'sample.hit  covered' out
+for prop in cold deferred looped; do grep -q "sample.$prop  unknown .*unchecked" out; done
+
+cat >sample.sv <<'EOF'
+module sample(input clk, input [1:0] addr, input [31:0] data);
+    (* anyconst *) wire [31:0] k, free_word;
+    (* anyseq *) logic [31:0] s;
+    (* anyseq *) wire tied;
+    assign tied = 0;
+    logic [31:0] r, mem [0:3];
+    always_ff @(posedge clk) r <= r;
+    default clocking cb @(posedge clk); endclocking
+    assume property (k == 32'h12345678 && s[31:8] == 24'habcdef);
+    assume property (data == r);
+    choices: assert property ($stable(k) && !tied && k == 32'h12345678 && s[31:8] == 24'habcdef);
+    constant_word: assert property ($stable(free_word));
+    nonzero: cover property (free_word != 0);
+    changes: cover property (1 |=> $changed(s));
+    reg_zero: assert property (r == 0);
+    mem_zero: assert property (mem[addr] == 0);
+    history: assert property (r == $past(r) && data == r);
+endmodule
+EOF
+run 1
+for prop in choices history constant_word; do grep -q "sample.$prop  passed .*8x64 legal cycles" out; done
+grep -Fq 'sample.changes  covered' out
+grep -Fq 'sample.nonzero  covered' out
+for prop in reg_zero mem_zero; do grep -Fq "sample.$prop  refuted" out; done
+cp crisp-out/test/sample.reg_zero.vcd state.vcd
+run 1
+cmp state.vcd crisp-out/test/sample.reg_zero.vcd
 
 # A later repair enables a decoded guard. Exercise both signed intervals and holds.
 cat >sample.sv <<'EOF'

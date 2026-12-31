@@ -26,6 +26,8 @@ struct SimPlan {
     std::string signal(const std::string& port) const {
         return port.empty() ? "" : ports.at(port);
     }
+    // Harness id to hierarchical DUT path for undriven formal choices.
+    std::map<std::string, std::string> choices;
     std::vector<Leaf> inputs;
     std::vector<Check> checks;
     std::vector<std::pair<std::string, std::string>> skipped_assumes, skipped_asserts, skipped_covers;
