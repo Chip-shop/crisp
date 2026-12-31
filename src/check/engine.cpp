@@ -1,6 +1,7 @@
 #include "engine.hpp"
 #include "certify.hpp"
 #include "ic3/circuit.hpp"
+#include "sha256.hpp"
 #include "vacuity.hpp"
 #include "wave.hpp"
 #include "witness.hpp"
@@ -1120,7 +1121,12 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     CertificationNotes messages(cmd, "Crisp");
     messages.set_verbosity(messaget::M_WARNING);
     Verilog language(cmd, messages);
-    if (!slang_frontend_arg(task).empty()) language.typed_frontend = slang_elaborate;
+    bool used_slang = false;
+    if (!slang_frontend_arg(task).empty()) language.typed_frontend = [&](const auto& args, auto& handler) {
+        auto result = slang_elaborate(args, handler);
+        used_slang = result.has_value();
+        return result;
+    };
     announce_reset(task);
     const auto report_undriven = [&](const auto& undriven) {
         for (const auto& net : undriven)
@@ -1223,13 +1229,17 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
                 return;
             }
     // What the design itself assumes, before the lemmas are assumptions too.
-    if (!task.obligations.empty() || operation == EngineRun::discover)
+    if (!task.obligations.empty() || operation == EngineRun::discover) {
         for (const auto& p : properties.properties) {
             if (!p.is_assumption()) continue;
-            std::ostringstream record;
-            record << std::quoted(id2string(p.name)) << std::quoted(p.location.as_string());
+            std::ostringstream record, expression;
+            expression << format(p.original_expr);
+            record << std::quoted(id2string(p.name)) << std::quoted(p.location.as_string())
+                   << std::quoted(sha256(expression.str()));
             reporter.send(0, "assumption", record.str());
         }
+        reporter.send(0, "assumptions-complete", used_slang ? "slang" : "native");
+    }
     for (const auto& why : obligation.past
              ? assume_history(*system, properties, task.properties.front().value, obligation.assume, *obligation.past, messages)
              : assume_lemmas(properties, obligation.assume)) {

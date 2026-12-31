@@ -68,6 +68,8 @@ source = Path.cwd() / "handshake.sv" if handshake else root / f"tests/cases/veva
 if fixture in ("wrapper", "controls", "prefix"): source = Path.cwd() / f"{fixture}.sv"
 if case == "constant": source = root / "tests/cases/undriven-temporal.sv"
 if case == "gap": source = root / "tests/cases/gap-unchecked.sv"
+if case in ("retry", "retry-assume"):
+    source, top, labels, handshake = Path.cwd() / "retry.sv", "main", ["other"], False
 assert problem["design"] == dict(top=top, files=[str(source)],
     includes=[str(root / "tests/cases")] if handshake else [], defines=["CHECK", "WIDTH=4"] if handshake else [],
     clock="clk" if handshake else None, reset=dict(signal="rst", active_low=False) if handshake else None, relaxed=True), r
@@ -96,7 +98,7 @@ for t, label in zip(properties, labels):
             assert cex is None
         assert t == dict(name="top_spec.p", hint=dict(instance=r"u_dut.\u.dst", cex=cex)), t
         continue
-    if case == "gap":
+    if case in ("gap", "retry", "retry-assume"):
         assert t["name"] == "main.other", t
         continue
     if case in ("unlowered", "constant"):
@@ -278,6 +280,13 @@ goal = outcomes[0]
 if case in ("prefix", "wrapper", "hint", "unknown", "local", "bug", "constant", "gap", "unlowered", "partial", "fallback", "reason", "wrong-zero"):
     for entry in (outcomes[1:] if case in ("partial", "fallback") else outcomes):
         entry["outcome"] = dict(kind="unknown", reason="" if case == "reason" else "no contract")
+elif case == "retry-assume":
+    plan["contract_sv"] = "extra.sv"
+    (out / "extra.sv").write_text("""module extra(input clk, x);
+    added: assume property (@(posedge clk) x);
+endmodule
+bind main extra monitor(clk, x);
+""")
 elif case == "multiple":
     target.update(mode="pdr", depth=None)
     del plan["contract_sv"]
@@ -772,4 +781,35 @@ EOF
     grep -Fq 'using --frontend ebmc' "gap-$mode"/*
     grep -Fq 'main.other  refuted' out
 done
+# The wildcard case and unsupported disable call trigger native replay.
+# The temporal assumption is unchanged, but the two parsers locate it differently.
+cat >retry.sv <<'EOF'
+module main(input logic clk, rst, x, input logic [1:0] sel);
+    logic d;
+    always_comb casez (sel)
+        2'b1?: d = 1;
+        default: d = 0;
+    endcase
+    function automatic logic mask(input logic v); mask = v; endfunction
+    hold: assume property (@(posedge clk) disable iff (rst) x |=> x);
+    other: assert property (@(posedge clk) disable iff (mask(rst)) x |=> x);
+endmodule
+EOF
+cat >test.salt <<'EOF'
+[resource]
+timeout 30
+[files]
+retry.sv
+[design]
+top main
+[options]
+mode kind
+depth 2
+haggis only
+EOF
+run 0 retry "$PWD/no-verilator"
+grep -Fq 'haggis: composed from obligation target' out
+grep -Fq 'design-internal assumption: `main.hold`' "$report"
+run 3 retry-assume "$PWD/no-verilator"
+grep -Fq 'contract changed the design assumptions' out
 echo 'Haggis v3 cases passed.'

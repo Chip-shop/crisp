@@ -30,6 +30,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include <fcntl.h>
@@ -415,7 +416,8 @@ struct Property {
     }
 };
 
-using DesignAssumptions = std::vector<std::pair<std::string, std::string>>; // name and location
+using DesignAssumptions = std::vector<std::tuple<std::string, std::string, std::string>>; // name, location, expression hash
+using OriginalAssumptions = std::function<const DesignAssumptions&(front::Frontend)>;
 
 struct TaskEvents {
     std::vector<Property> properties;
@@ -436,6 +438,7 @@ struct TaskEvents {
     std::string cut_error;               // EBMC E47 rejected a cut pattern
     std::map<std::size_t, std::string> locations;
     DesignAssumptions assumptions;
+    std::optional<front::Frontend> assumption_frontend;
 };
 
 }  // namespace
@@ -501,9 +504,12 @@ TaskEvents read_events(const std::string& events) {
             result.locations.insert_or_assign(index, detail);
         else if (status == "assumption") {
             std::istringstream record(detail);
-            auto& [name, location] = result.assumptions.emplace_back();
-            record >> std::quoted(name) >> std::quoted(location);
+            auto& [name, location, expression] = result.assumptions.emplace_back();
+            if (!(record >> std::quoted(name) >> std::quoted(location) >> std::quoted(expression)))
+                throw std::runtime_error("invalid assumption record");
         }
+        else if (status == "assumptions-complete")
+            result.assumption_frontend = detail == "slang" ? front::Frontend::slang : front::Frontend::native;
         else if (status == "pending" && index == properties.size())
             properties.push_back({detail, status, {}});
         else if (status == "haggis-target")
@@ -791,7 +797,7 @@ struct LocalResult {
     std::map<std::string, LocalVacuity> vacuity;
     std::set<std::string> targets;
     std::map<std::string, HaggisHint> hints;
-    DesignAssumptions assumptions;
+    std::map<front::Frontend, DesignAssumptions> assumptions;
     bool failed = false, timed_out = false;
     std::shared_ptr<ResidentChild> resident = std::make_shared<ResidentChild>();
 };
@@ -1219,7 +1225,7 @@ void discover_haggis(front::Task& task, const fs::path& scratch, Deadline deadli
     }
     local.timed_out = wait.timed_out;
     local.targets = std::move(report.targets);
-    local.assumptions = std::move(report.assumptions);
+    if (report.assumption_frontend) local.assumptions.emplace(*report.assumption_frontend, std::move(report.assumptions));
     local.lines = std::move(report.properties);
     if (wait.timed_out) {
         for (auto& p : local.lines) p = {p.name, "unknown", "timeout during assertion discovery"};
@@ -1348,7 +1354,7 @@ front::Task plan_task(const front::Task& task, const jsont& entry,
 }
 
 Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, LocalResult& local);
+                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original);
 
 void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
                 LocalResult& local, TaskProgress& progress) {
@@ -1500,6 +1506,23 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
         fs::create_directories((dest / path).parent_path());
         fs::copy_file(file, dest / path);
     }
+    // A checked property can send the whole design to native EBMC even
+    // though discovery listed it with Slang. Compare locations and expressions
+    // from the same frontend, always using the original files without a contract.
+    const OriginalAssumptions original = [&](front::Frontend frontend) -> const DesignAssumptions& {
+        if (auto it = local.assumptions.find(frontend); it != local.assumptions.end()) return it->second;
+        auto design = task;
+        design.frontend.value = frontend;
+        design.properties.clear();
+        Scratch baseline(scratch, "assumptions.XXXXXX");
+        std::string events;
+        const auto wait = run_worker(design, baseline.path, deadline, events, EngineRun::discover);
+        auto report = read_events(events);
+        if (wait.timed_out) throw std::runtime_error("task timeout");
+        if (wait.status != 0 || !report.announced || report.assumption_frontend != frontend)
+            throw std::runtime_error("could not verify the original design assumptions");
+        return local.assumptions.emplace(frontend, std::move(report.assumptions)).first->second;
+    };
     for (std::size_t i = 0; i < returned.size(); ++i) {
         auto& p = *returned[i].first;
         const auto& entry = *returned[i].second;
@@ -1511,7 +1534,7 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             const auto salt = dest / "plans" / index / "proof.salt";
             auto candidate = plan_task(task, entry, dest, salt);
             try {
-                p = compose_plan(std::move(candidate), scratch, deadline, progress, dest / ("compose-" + index), local);
+                p = compose_plan(std::move(candidate), scratch, deadline, progress, dest / ("compose-" + index), local, original);
             } catch (const std::exception& error) {
                 p.detail = error.what();
             }
@@ -1856,6 +1879,7 @@ struct ObligationRun {
     std::vector<std::string> cuts;       // the patterns passed to EBMC
     std::vector<std::string> resolved;   // EBMC E47 records, in its order
     DesignAssumptions assumptions;
+    std::optional<front::Frontend> assumption_frontend;
     std::string invariant, violation;    // certify on: see ProofStep
     double seconds = 0;
 };
@@ -1915,8 +1939,8 @@ public:
     }
 
     // The caller owns the final row and counts the goal once, after any fallback.
-    std::pair<Property, std::optional<std::size_t>> run_embedded(const DesignAssumptions& original) {
-        auto result = compose(&original);
+    std::pair<Property, std::optional<std::size_t>> run_embedded(const OriginalAssumptions& original) {
+        auto result = compose(original);
         if (certifier_) {
             Summary candidate;
             certifier_->report(result.first.name, progress_, candidate);
@@ -1932,7 +1956,7 @@ public:
     }
 
 private:
-    std::pair<Property, std::optional<std::size_t>> compose(const DesignAssumptions* original = nullptr) {
+    std::pair<Property, std::optional<std::size_t>> compose(const OriginalAssumptions& original = {}) {
         for (const auto& o : task_.obligations) {
             outcomes_.emplace_back();
             outcomes_.back().obligation = &o;
@@ -1948,9 +1972,11 @@ private:
             for (const auto& outcome : outcomes_) {
                 if (outcome.error)
                     throw std::runtime_error("error in obligation " + outcome.obligation->name.value + ": " + outcome.detail);
-                for (const auto& run : outcome.runs)
-                    if (run.assumptions != *original)
+                for (const auto& run : outcome.runs) {
+                    if (!run.assumption_frontend) throw std::runtime_error(run.detail);
+                    if (run.assumptions != original(*run.assumption_frontend))
                         throw std::runtime_error("contract changed the design assumptions");
+                }
             }
         }
         Property goal{task_.goal->value, "unknown", {}};
@@ -2158,6 +2184,7 @@ private:
         result.ebmc = checked.ebmc;
         result.resolved = checked.cuts;
         result.assumptions = checked.assumptions;
+        result.assumption_frontend = checked.assumption_frontend;
         if (const auto found = checked.locations.find(0); found != checked.locations.end()) result.location = found->second;
         const bool done = checked.properties.size() == 1 && checked.properties.front().status != "pending";
         if (!checked.cut_error.empty()) {
@@ -2209,7 +2236,7 @@ private:
         std::set<std::string> names;
         for (const auto i : ancestry(proof))
             for (const auto& run : outcomes_[i].runs)
-                for (const auto& assumption : run.assumptions) names.insert(assumption.first);
+                for (const auto& assumption : run.assumptions) names.insert(std::get<0>(assumption));
         return names;
     }
 
@@ -2463,7 +2490,7 @@ private:
                     << "`\n";
                 if (!run.location.empty()) out << "  - property source: " << run.location << '\n';
                 out << "  - used lemmas: " << code_list(outcome.lemmas, "(none)") << '\n';
-                for (const auto& [name, location] : run.assumptions)
+                for (const auto& [name, location, expression] : run.assumptions)
                     out << "  - design-internal assumption: `" << name << "`, " << location << '\n';
                 if (circular_) out << "  - used in earlier cycles: " << code_list(outcome.past, "(none)") << '\n';
                 if (!run.cuts.empty())
@@ -2537,7 +2564,7 @@ private:
 };
 
 Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, LocalResult& local) {
+                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original) {
     if (Clock::now() >= deadline) throw std::runtime_error("task timeout");
     // Composer and its outcomes borrow the parsed task and its obligations.
     struct Plan {
@@ -2553,7 +2580,7 @@ Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadli
     if (!fs::create_directory(output)) throw std::runtime_error("compose output already exists");
     if (plan->task.frontend.value == front::Frontend::native && plan->task.rtl_mode.value == front::RtlMode::strict &&
         !check_rtl(plan->task, plan->work.path, deadline)) throw std::runtime_error("strict RTL check failed");
-    auto [goal, proof] = plan->composer.run_embedded(local.assumptions);
+    auto [goal, proof] = plan->composer.run_embedded(original);
     if (goal.status == "proved")
         local.vacuity[goal.name] = [plan, index = *proof](Property& line, Deadline end) {
             plan->composer.finish_embedded(line, index, end);
