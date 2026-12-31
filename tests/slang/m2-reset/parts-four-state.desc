@@ -1,9 +1,12 @@
 CORE
 parts.sv
---frontend slang --four-state --top main --bound 5
-slang frontend: async-reset always_ff body not canonical not supported
-^EXIT=2$
+--frontend slang --four-state -D FOUR_STATE --top main --bound 5
+^\[main\.high_reset\] .*: PROVED up to bound 5$
+^\[main\.low_store\] .*: PROVED up to bound 5$
+^\[main\.low_hold\] .*: PROVED up to bound 5$
+^\[main\.low_reset\] .*: REFUTED$
+^EXIT=10$
 ^SIGNAL=0$
 --
 using --frontend ebmc
-^\[.*: (PROVED|REFUTED)
+slang \[widening\]

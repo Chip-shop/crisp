@@ -33,6 +33,11 @@ module main(input bit clk, input logic rst_n, input logic [5:0] d);
 `endif
   default clocking @(posedge clk); endclocking
   high_reset: assert property (!rst_n |-> q[5:3] == 3'b000);
+`ifdef FOUR_STATE
+  low_store: assert property (rst_n === 1 |=> q[2:0] === $past(d[2:0]));
+  low_hold: assert property (rst_n === 0 |=> q[2:0] === $past(q[2:0]));
+  low_reset: assert property (rst_n === 0 |-> q[2:0] === 3'b000);
+`else
   high_store: assert property (rst_n ##1 rst_n |-> q[5:3] == $past(d[5:3]));
   low_store: assert property (rst_n |=> q[2:0] == $past(d[2:0]));
   low_hold: assert property (!rst_n |=> q[2:0] == $past(q[2:0]));
@@ -41,4 +46,5 @@ module main(input bit clk, input logic rst_n, input logic [5:0] d);
   low_now: assert property (!rst_n |-> q[2:0] == 3'b000);
   low_ones: assert property (!rst_n |-> q[2:0] != 3'b111);
   initial low_initial: assert (q[2:0] == 3'b000);
+`endif
 endmodule
