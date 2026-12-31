@@ -269,7 +269,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, Eng
     cmdlinet cmd;
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
-                  "(allow-constant-oob-read)(coi)(coi-seed)(frontend):(checked-property):"
+                  "(allow-constant-oob-read)(coi)(coi-seed)(frontend):(checked-property):(show-properties)"
                   "(slang-clock-mode):(slang-multi-clock)(four-state)(trace)(clock-aliases)"
                   "(clock-gate-contract):(clock-gate-start-reset)") ||
         config.set(cmd))
@@ -1098,6 +1098,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     std::string shown;
     const bool search = operation == EngineRun::search;
     auto cmd = command_line(task, &shown, operation);
+    // Discovery lists assertions. Only a check can need a native verdict
+    // for a property that Slang marks unsupported.
+    if (operation == EngineRun::discover) cmd.set("show-properties");
     name_checked(cmd, task, obligation);
     if (operation == EngineRun::control) cmd = without_certification(cmd);
     if (operation == EngineRun::trigger) cmd.set("minisat");
