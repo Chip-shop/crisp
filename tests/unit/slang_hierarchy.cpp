@@ -2155,7 +2155,7 @@ TEST_CASE(
   if(which == "late-type")
     src << "bit x; bit signed [2:0] y; (1,x=a,y=0) |-> x;";
   else if(which == "body")
-    src << "bit x = a; (x ? a : !a);";
+    src << "bit x = a; if (x) a else !a;";
   else if(which == "operation-init-retry")
     src << "bit [3:0] x=3'd7 + 3'd1; x==4'd8;";
   else if(which == "operation" || which == "operation-retry")

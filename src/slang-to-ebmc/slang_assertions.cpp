@@ -394,6 +394,20 @@ static irep_idt declaration_binary_id(syntax::SyntaxKind kind)
     return ID_verilog_logical_equality;
   case K::InequalityExpression:
     return ID_verilog_logical_inequality;
+  case K::CaseEqualityExpression:
+    return ID_verilog_case_equality;
+  case K::CaseInequalityExpression:
+    return ID_verilog_case_inequality;
+  case K::WildcardEqualityExpression:
+    return ID_verilog_wildcard_equality;
+  case K::WildcardInequalityExpression:
+    return ID_verilog_wildcard_inequality;
+  case K::PowerExpression:
+    return ID_power;
+  case K::LogicalImplicationExpression:
+    return ID_verilog_implies;
+  case K::LogicalEquivalenceExpression:
+    return ID_verilog_iff;
   case K::AssignmentExpression:
     return ID_verilog_blocking_assign;
   case K::AddAssignmentExpression:
@@ -405,10 +419,16 @@ static irep_idt declaration_binary_id(syntax::SyntaxKind kind)
   case K::LogicalOrExpression:
   case K::LogicalAndExpression:
   case K::LogicalShiftLeftExpression:
+  case K::LogicalShiftRightExpression:
+  case K::ArithmeticShiftLeftExpression:
+  case K::ArithmeticShiftRightExpression:
   case K::MultiplyExpression:
+  case K::DivideExpression:
+  case K::ModExpression:
   case K::AddExpression:
   case K::SubtractExpression:
   case K::BinaryXorExpression:
+  case K::BinaryXnorExpression:
   case K::BinaryOrExpression:
   case K::BinaryAndExpression:
   case K::LessThanExpression:
@@ -432,29 +452,48 @@ exprt sva_lowerert::written_node(
   return result;
 }
 
-// A repetition [*n] or [*m:n] written in `n`.
+// A repetition [*], [+], [*n], [*m:n], [=n], [=m:n], [->n], or [->m:n] in `n`.
 exprt sva_lowerert::written_repetition(
   const syntax::SyntaxNode &n,
   exprt body,
   const syntax::SequenceRepetitionSyntax *rep) const
 {
   using namespace syntax;
+  using T = parsing::TokenKind;
   if(!rep)
     return body;
-  if(rep->op.kind == parsing::TokenKind::Star && rep->selector)
+  const auto kind = rep->op.kind;
+  if(!rep->selector)
+  {
+    if(kind == T::Star)
+      return written_node(
+        n,
+        ID_sva_sequence_repetition_star,
+        {std::move(body), nil_exprt{}, nil_exprt{}});
+    if(kind == T::Plus)
+      return written_node(
+        n,
+        ID_sva_sequence_repetition_plus,
+        {std::move(body), nil_exprt{}, nil_exprt{}});
+    ctx.gap(n.sourceRange().start(), "named repetition");
+  }
+  const auto id =
+    kind == T::Star         ? ID_sva_sequence_repetition_star
+    : kind == T::Equals     ? ID_sva_sequence_non_consecutive_repetition
+    : kind == T::MinusArrow ? ID_sva_sequence_goto_repetition
+                            : ID_nil;
+  if(id != ID_nil)
   {
     if(const auto *bit = rep->selector->as_if<BitSelectSyntax>())
       return written_node(
-        n,
-        ID_sva_sequence_repetition_star,
-        {std::move(body), declaration_body(*bit->expr), nil_exprt{}});
+        n, id, {std::move(body), declaration_body(*bit->expr), nil_exprt{}});
     if(const auto *r = rep->selector->as_if<RangeSelectSyntax>())
       return written_node(
         n,
-        ID_sva_sequence_repetition_star,
+        id,
         {std::move(body),
          declaration_body(*r->left),
-         r->right->getFirstToken().kind == parsing::TokenKind::Dollar
+         r->right->getFirstToken().kind == T::Dollar
            ? exprt{ID_infinity}
            : declaration_body(*r->right)});
   }
@@ -605,12 +644,36 @@ sva_lowerert::sva_operator(const syntax::SyntaxNode &n) const
       return written_node(
         n, id, {declaration_body(*s->left), declaration_body(*s->right)});
   }
-  if(auto *s = n.as_if<BinarySequenceExprSyntax>();
-     s && (n.kind == K::OrSequenceExpr || n.kind == K::AndSequenceExpr))
+  if(auto *s = n.as_if<BinarySequenceExprSyntax>())
+  {
+    const auto id =
+      n.kind == K::OrSequenceExpr           ? ID_sva_or
+      : n.kind == K::AndSequenceExpr        ? ID_sva_and
+      : n.kind == K::IntersectSequenceExpr  ? ID_sva_sequence_intersect
+      : n.kind == K::ThroughoutSequenceExpr ? ID_sva_sequence_throughout
+      : n.kind == K::WithinSequenceExpr     ? ID_sva_sequence_within
+                                            : ID_nil;
+    if(id != ID_nil)
+      return written_node(
+        n, id, {declaration_body(*s->left), declaration_body(*s->right)});
+  }
+  if(auto *s = n.as_if<StrongWeakPropertyExprSyntax>())
     return written_node(
       n,
-      n.kind == K::OrSequenceExpr ? ID_sva_or : ID_sva_and,
-      {declaration_body(*s->left), declaration_body(*s->right)});
+      s->keyword.kind == T::StrongKeyword ? ID_sva_strong : ID_sva_weak,
+      {declaration_body(*s->expr)});
+  if(auto *s = n.as_if<AcceptOnPropertyExprSyntax>())
+  {
+    const auto id =
+      s->keyword.kind == T::AcceptOnKeyword       ? ID_sva_accept_on
+      : s->keyword.kind == T::RejectOnKeyword     ? ID_sva_reject_on
+      : s->keyword.kind == T::SyncAcceptOnKeyword ? ID_sva_sync_accept_on
+      : s->keyword.kind == T::SyncRejectOnKeyword ? ID_sva_sync_reject_on
+                                                  : ID_nil;
+    if(id != ID_nil)
+      return written_node(
+        n, id, {declaration_body(*s->condition), declaration_body(*s->expr)});
+  }
   return {};
 }
 
@@ -662,9 +725,16 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
   if(auto *s = n.as_if<SimplePropertyExprSyntax>())
     return declaration_body(*s->expr);
   if(auto *event = n.as_if<SignalEventExpressionSyntax>();
-     event && event->edge.kind == parsing::TokenKind::PosEdgeKeyword &&
-     !event->iffClause)
-    return written_node(n, ID_posedge, {declaration_body(*event->expr)});
+     event && !event->iffClause)
+  {
+    using T = parsing::TokenKind;
+    const auto id =
+      event->edge.kind == T::PosEdgeKeyword   ? ID_posedge
+      : event->edge.kind == T::NegEdgeKeyword ? ID_negedge
+                                              : ID_nil;
+    if(id != ID_nil)
+      return written_node(n, id, {declaration_body(*event->expr)});
+  }
   if(auto *s = n.as_if<SimpleSequenceExprSyntax>())
     return written_repetition(n, declaration_body(*s->expr), s->repetition);
   if(auto *s = n.as_if<ParenthesizedExpressionSyntax>())
@@ -739,6 +809,40 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
       parts.push_back(declaration_body(*part));
     return written_node(n, ID_concatenation, std::move(parts));
   }
+  if(auto *s = n.as_if<ConditionalExpressionSyntax>();
+     s && s->attributes.empty() && s->predicate->conditions.size() == 1 &&
+     !s->predicate->conditions[0]->matchesClause)
+    return written_node(
+      n,
+      ID_if,
+      {declaration_body(*s->predicate->conditions[0]->expr),
+       declaration_body(*s->left),
+       declaration_body(*s->right)});
+  if(auto *s = n.as_if<ElementSelectExpressionSyntax>())
+  {
+    auto base = declaration_body(*s->left);
+    const auto *sel = s->select->selector;
+    if(const auto *bit = sel ? sel->as_if<BitSelectSyntax>() : nullptr)
+      return written_node(
+        n,
+        ID_verilog_bit_select,
+        {std::move(base), declaration_body(*bit->expr)});
+    if(const auto *range = sel ? sel->as_if<RangeSelectSyntax>() : nullptr)
+    {
+      const auto id = range->kind == K::SimpleRangeSelect
+                        ? ID_verilog_non_indexed_part_select
+                      : range->kind == K::AscendingRangeSelect
+                        ? ID_verilog_indexed_part_select_plus
+                        : ID_verilog_indexed_part_select_minus;
+      return written_node(
+        n,
+        id,
+        {std::move(base),
+         declaration_body(*range->left),
+         declaration_body(*range->right)});
+    }
+    ctx.gap(at, "assertion range select");
+  }
   if(auto *s = n.as_if<BinaryExpressionSyntax>(); s && s->attributes.empty())
   {
     const auto id = declaration_binary_id(n.kind);
@@ -753,6 +857,18 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
     auto lhs = s->first ? declaration_body(*s->first) : exprt{nil_exprt{}};
     for(const auto *part : s->elements)
     {
+      if(
+        !part->delayVal && !part->range &&
+        (part->op.kind == parsing::TokenKind::Star ||
+         part->op.kind == parsing::TokenKind::Plus))
+      {
+        lhs = written_node(
+          n,
+          part->op.kind == parsing::TokenKind::Star ? ID_sva_cycle_delay_star
+                                                    : ID_sva_cycle_delay_plus,
+          {std::move(lhs), declaration_body(*part->expr)});
+        continue;
+      }
       const auto *bounds =
         part->range ? part->range->as_if<RangeSelectSyntax>() : nullptr;
       if(!part->delayVal && !bounds)
@@ -763,7 +879,10 @@ exprt sva_lowerert::declaration_body(const syntax::SyntaxNode &n) const
         {std::move(lhs),
          part->delayVal ? declaration_body(*part->delayVal)
                         : declaration_body(*bounds->left),
-         part->delayVal ? nil_exprt{} : declaration_body(*bounds->right),
+         part->delayVal ? nil_exprt{}
+         : bounds->right->getFirstToken().kind == parsing::TokenKind::Dollar
+           ? exprt{ID_infinity}
+           : declaration_body(*bounds->right),
          declaration_body(*part->expr)});
     }
     return lhs;

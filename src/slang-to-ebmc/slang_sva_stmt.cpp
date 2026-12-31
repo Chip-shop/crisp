@@ -839,18 +839,22 @@ exprt sva_lowerert::repeat_sequence(
   }
   const auto &range = rep.range;
   if(
-    !range.max && !range.min && written && written->selector &&
+    !range.max && range.min <= 1 && written &&
     rep.kind == SequenceRepetition::Consecutive &&
     operand.id() == ID_sva_boolean && assertions.samples.monitor)
   {
-    const auto *bounds = written->selector->as_if<syntax::RangeSelectSyntax>();
+    if(!written->selector && written->op.kind == parsing::TokenKind::Star)
+      return sva_sequence_repetition_star_exprt{std::move(operand)};
+    const auto *bounds =
+      written->selector ? written->selector->as_if<syntax::RangeSelectSyntax>()
+                        : nullptr;
     if(
       bounds &&
       bounds->left->kind == syntax::SyntaxKind::IntegerLiteralExpression &&
       bounds->right->getFirstToken().kind == parsing::TokenKind::Dollar)
       return sva_sequence_repetition_star_exprt{
         std::move(operand),
-        from_integer(0, integer_typet{}),
+        from_integer(range.min, integer_typet{}),
         infinity_exprt{integer_typet{}}};
   }
   if(!range.max || !written || !written->selector || *range.max < range.min)
@@ -914,9 +918,12 @@ std::size_t sva_lowerert::check_sequence(
   const auto repetition = [&](auto &&visit, const exprt &e) -> sequence_costt
   {
     const auto &rep = to_sva_sequence_repetition_star_expr(e);
-    if(rep.is_unbounded())
+    if(!rep.repetitions_given() || rep.is_unbounded())
+    {
       // A Boolean star is bounded at matching time by the remaining frames.
-      return {1, 1, expansion_limit, true, 1};
+      const bool empty = !rep.repetitions_given() || rep.from() == 0;
+      return {1, 1, expansion_limit, empty, 1};
+    }
     const auto lo = numeric_cast_v<std::size_t>(
       rep.is_range() ? rep.from() : rep.repetitions());
     const auto hi = rep.is_range() ? numeric_cast_v<std::size_t>(rep.to()) : lo;
