@@ -1328,6 +1328,11 @@ front::Task plan_task(const front::Task& task, const jsont& entry,
             throw std::runtime_error("expected a single nonempty SALT token");
         return field.value;
     };
+    const auto path_token = [](const jsont& field) -> const std::string& {
+        if (!field.is_string() || !front::single_token(field.value))
+            throw std::runtime_error("expected a single nonempty SALT token");
+        return field.value;
+    };
     const auto& contract = plan["contract_sv"];
     if (!contract.is_null() && (!contract.is_string() || contract.value.empty() ||
         !replay_file(dest, contract.value)))
@@ -1350,7 +1355,7 @@ front::Task plan_task(const front::Task& task, const jsont& entry,
         proof << "define " << d.value.name << (d.value.value ? " " + *d.value.value : "") << '\n';
     proof << "\n[resource]\nthread " << task.thread.value << "\ntimeout " << task.timeout_seconds.value << '\n';
     if (task.ram_mib) proof << "ram " << task.ram_mib->value << "M\n";
-    proof << "\n[options]\nmode compose\ngoal " << token(plan["goal"])
+    proof << "\n[options]\nmode compose\ngoal " << path_token(plan["goal"])
           << "\nfrontend " << front::spelling(task.frontend.value) << "\nrtl-mode " << front::spelling(task.rtl_mode.value)
           << "\nundriven " << front::spelling(task.undriven.value) << "\nmulti-clock " << front::spelling(task.multi_clock.value)
           << "\ncertify " << (task.certify.value ? "on" : "off") << '\n';
@@ -1366,8 +1371,8 @@ front::Task plan_task(const front::Task& task, const jsont& entry,
         } else if (!depth.is_null()) {
             throw std::runtime_error("unexpected pdr depth");
         }
-        proof << "property " << token(step["goal"]) << '\n';
-        for (const auto& cut : to_json_array(step["cuts"])) proof << "cut " << token(cut) << '\n';
+        proof << "property " << path_token(step["goal"]) << '\n';
+        for (const auto& cut : to_json_array(step["cuts"])) proof << "cut " << path_token(cut) << '\n';
         for (const auto& use : to_json_array(step["uses"])) proof << "use " << token(use) << '\n';
     }
     fs::create_directories(salt.parent_path());

@@ -279,6 +279,46 @@ void compose_cases(const fs::path& dir) {
     write(input, "[files]\nrtl/fifo.sv\n[design]\ntop fifo\nclock clk\nreset rst_n low\n[options]\nmode compose\n"
           "goal fifo.p\n[obligation a]\nmode kind\ncut *.rst_n *.clk\nproperty fifo.p\n");
     require(ready(input).at(0).obligations.at(0).cuts.size() == 2, "relative cuts of child-scope clock and reset nets");
+
+    // SystemVerilog escaped identifiers keep their terminating space before '.', '[' or '::'.
+    write(input, "[files]\nrtl/fifo.sv\n[design]\ntop fifo\n[options]\nmode compose\n"
+          "goal fifo.\\gen[0].u .p_goal\n"
+          "[obligation a]\nmode kind\ndepth 2\n"
+          "for u_dut.\\u.dst .*\n"
+          "cut u_dut.\\gen[0].u .sig u_dut.\\a[0] .\\b[1] .sig\n"
+          "cut \\u.a .out top.\\arr.u [0].out\n"
+          "property fifo.\\gen[0].u .p_goal\n");
+    const auto esc = ready(input).at(0);
+    require(esc.goal->value == "fifo.\\gen[0].u .p_goal", "escaped goal");
+    const auto& eo = esc.obligations.at(0);
+    require(eo.for_each->value == "u_dut.\\u.dst .*", "escaped for pattern");
+    require(eo.property->value == "fifo.\\gen[0].u .p_goal", "escaped obligation property");
+    require(eo.cuts.size() == 4 &&
+            eo.cuts[0].value == "u_dut.\\gen[0].u .sig" &&
+            eo.cuts[1].value == "u_dut.\\a[0] .\\b[1] .sig" &&
+            eo.cuts[2].value == "\\u.a .out" &&
+            eo.cuts[3].value == "top.\\arr.u [0].out", "escaped cuts");
+
+    write(input, "[files]\nrtl/fifo.sv\n[options]\nproperties fifo.\\u.dst .*\n"
+          "undriven const fifo.\\u.dst .floating\n");
+    const auto esc_opts = ready(input).at(0);
+    require(esc_opts.properties.size() == 1 && esc_opts.properties[0].value == "fifo.\\u.dst .*", "escaped properties");
+    require(esc_opts.undriven_overrides.size() == 1 &&
+            esc_opts.undriven_overrides[0].value.signal == "fifo.\\u.dst .floating", "escaped undriven override");
+
+    require(single_token("u_dut.\\gen[0].u .sig"), "single_token accepts escaped path");
+    require(single_token("u_dut.\\a[0] .\\b[1] .sig"), "single_token accepts chained escaped path");
+    require(single_token("top.\\arr.u [0].sig"), "single_token accepts escaped array");
+    require(single_token("\\pkg.a ::sig"), "single_token accepts escaped package scope");
+    require(!single_token(""), "single_token rejects empty");
+    require(!single_token("u_dut.a u_dut.b"), "single_token rejects unescaped space");
+    require(!single_token(" u_dut.\\u.a .x"), "single_token rejects leading space");
+    require(!single_token("u_dut.\\u.a .x "), "single_token rejects trailing space");
+    require(!single_token("u_dut.\\u.a \t.x"), "single_token rejects tab");
+    require(!single_token("u_dut.\\u.a \n.x"), "single_token rejects newline");
+    require(!single_token("u_dut.\\ .x"), "single_token rejects empty escaped identifier");
+    require(!single_token("u_dut.\\u.a  .x"), "single_token rejects double space");
+    require(!single_token("u_dut.a\\b .x"), "single_token rejects mid-component backslash");
 }
 
 // Each 9.9 input is a separate file shared by the API and CLI tests.
@@ -438,7 +478,15 @@ const InvalidCase invalid[] = {
     {"haggis-multi", SLANG_BMC "multi-clock on\nhaggis on\n", 6, "multi-clock requires haggis off"},
     {"haggis-four", SLANG_BMC "four-state on\nhaggis only\n", 6, "four-state requires haggis off"},
     {"94-compose-unknown-past", COMPOSE "[obligation a]\nmode kind\npast z\nproperty fifo.p\n", 12,
-     "past: unknown obligation 'z'"}
+     "past: unknown obligation 'z'"},
+    {"95-escaped-unescaped-space", "[files]\nrtl/fifo.sv\n[options]\nmode compose\ngoal fifo.a .b\n"
+     "[obligation a]\nmode kind\nproperty fifo.p\n", 5, "expected one property name"},
+    {"96-escaped-empty-id", COMPOSE "[obligation a]\nmode kind\nproperty fifo.\\ .p\n", 12,
+     "expected one property name"},
+    {"97-escaped-double-space", COMPOSE "[obligation a]\nmode kind\nproperty fifo.\\a  .p\n", 12,
+     "expected one property name"},
+    {"98-escaped-mid-backslash", COMPOSE "[obligation a]\nmode kind\nproperty fifo.a\\b .p\n", 12,
+     "expected one property name"}
 };
 #undef SLANG_BMC
 #undef MODEL

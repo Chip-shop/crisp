@@ -62,10 +62,12 @@ fixture, top, labels = {
     "controls": ("controls", "two_top", ["p_one", "p_two"]),
     "fallback": ("controls", "two_top", ["p_one", "p_two"]),
     "multiple": ("two", "two_top", ["p_one", "p_two"]),
+    "escaped-plan": ("escaped", "esc_top", [r"\gen[0].m .\u.dst .p", "p_top"]),
+    "escaped-bad-cut": ("escaped", "esc_top", [r"\gen[0].m .\u.dst .p", "p_top"]),
 }.get(case, ("handshake", "handshake_top", ["same_word"]))
 handshake = fixture == "handshake"
 source = Path.cwd() / "handshake.sv" if handshake else root / f"tests/cases/veval-{fixture}.sv"
-if fixture in ("wrapper", "controls", "prefix"): source = Path.cwd() / f"{fixture}.sv"
+if fixture in ("wrapper", "controls", "prefix", "escaped"): source = Path.cwd() / f"{fixture}.sv"
 if case == "constant": source = root / "tests/cases/undriven-temporal.sv"
 if case == "gap": source = root / "tests/cases/gap-unchecked.sv"
 if case in ("retry", "retry-assume"):
@@ -100,6 +102,9 @@ for t, label in zip(properties, labels):
         continue
     if case in ("gap", "retry", "retry-assume"):
         assert t["name"] == "main.other", t
+        continue
+    if fixture == "escaped":
+        assert t["name"] == f"esc_top.{label}", t
         continue
     if case in ("unlowered", "constant"):
         assert t == dict(name=f"{top}.{label}", hint=None), t
@@ -290,6 +295,11 @@ bind main extra monitor(clk, x);
 elif case == "multiple":
     target.update(mode="pdr", depth=None)
     del plan["contract_sv"]
+elif case == "escaped-plan":
+    for entry in outcomes:
+        entry["outcome"]["obligations"][0]["cuts"] = [r"\gen[0].m .\u.dst .x"]
+elif case == "escaped-bad-cut":
+    outcomes[0]["outcome"]["obligations"][0]["cuts"] = [r"\gen[0].m .\u.dst .x extra"]
 elif case == "missing":
     outcomes.pop()
 elif handshake and case != "null":
@@ -812,4 +822,63 @@ grep -Fq 'haggis: composed from obligation target' out
 grep -Fq 'design-internal assumption: `main.hold`' "$report"
 run 3 retry-assume "$PWD/no-verilator"
 grep -Fq 'contract changed the design assumptions' out
+
+# Escaped hierarchical identifiers in Haggis plans, SALT replays and compose for-patterns.
+cat >escaped.sv <<'EOF'
+module leaf(input clk, input x, output wire y);
+    assign y = x;
+    p: assert property (@(posedge clk) y == x);
+endmodule
+module mid(input clk, input x);
+    wire y;
+    leaf \u.dst (clk, x, y);
+endmodule
+module esc_top(input clk, input x);
+    wire z = x;
+    mid \gen[0].m (clk, z);
+    p_top: assert property (@(posedge clk) \gen[0].m .\u.dst .y == \gen[0].m .\u.dst .x);
+endmodule
+EOF
+cat >test.salt <<'EOF'
+[resource]
+timeout 30
+[files]
+escaped.sv
+[design]
+top esc_top
+[options]
+mode kind
+depth 2
+haggis only
+EOF
+run 0 escaped-plan "$PWD/no-verilator"
+grep -Fq 'esc_top.\gen[0].m .\u.dst .p  proved' out
+grep -Fq 'esc_top.p_top  proved' out
+grep -Fq -- "--cutpoint '\\gen[0].m .\\u.dst .x'" crisp-out/test/haggis/compose-0/compose-report.md
+(cd crisp-out/test/haggis && "$root/build/crisp" plans/0/proof.salt >replay0.out 2>replay0.err)
+grep -Fq 'esc_top.\gen[0].m .\u.dst .p  proved' crisp-out/test/haggis/replay0.out
+(cd crisp-out/test/haggis && "$root/build/crisp" plans/1/proof.salt >replay1.out 2>replay1.err)
+grep -Fq 'esc_top.p_top  proved' crisp-out/test/haggis/replay1.out
+run 2 escaped-bad-cut "$PWD/no-verilator"
+grep -Fq 'expected a single nonempty SALT token' err
+
+cat >compose-escaped.salt <<'EOF'
+[resource]
+timeout 30
+[files]
+escaped.sv
+[design]
+top esc_top
+[options]
+mode compose
+goal esc_top.\gen[0].m .\u.dst .p
+[obligation leaf_ok]
+mode kind
+depth 2
+for \gen[0].m .\u.dst
+cut x
+property p
+EOF
+"$root/build/crisp" compose-escaped.salt >out 2>err
+grep -Fq 'esc_top.\gen[0].m .\u.dst .p  proved' out
 echo 'Haggis v3 cases passed.'

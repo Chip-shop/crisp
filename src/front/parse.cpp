@@ -32,13 +32,47 @@ std::string_view trim(std::string_view text) {
     return text.substr(first, text.find_last_not_of(whitespace) - first + 1);
 }
 
+// Split a SALT line on whitespace, keeping the single ASCII space that
+// terminates a SystemVerilog escaped identifier (IEEE 1800 5.6.1) before a
+// hierarchy continuation ('.', '[' or '::'), e.g. "u_dut.\u.dst .q" or
+// "top.\arr [0].q".
 Words tokens(std::string_view line) {
     Words result;
-    while (!line.empty()) {
-        const auto end = line.find_first_of(whitespace);
-        result.emplace_back(line.substr(0, end));
-        if (end == line.npos) break;
-        line = trim(line.substr(end));
+    std::size_t i = 0;
+    while (i < line.size()) {
+        i = line.find_first_not_of(whitespace, i);
+        if (i == line.npos) break;
+        const std::size_t start = i;
+        bool escaped = false;
+        std::size_t escaped_chars = 0;
+        bool component_start = true;
+        while (i < line.size()) {
+            const char c = line[i];
+            if (escaped) {
+                if (c == ' ' && escaped_chars > 0 && i + 1 < line.size() &&
+                    (line[i + 1] == '.' || line[i + 1] == '[' ||
+                     (line[i + 1] == ':' && i + 2 < line.size() && line[i + 2] == ':'))) {
+                    escaped = false;
+                    component_start = false;
+                    ++i;
+                    continue;
+                }
+                if (whitespace.find(c) != whitespace.npos) break;
+                ++escaped_chars;
+                ++i;
+            } else {
+                if (whitespace.find(c) != whitespace.npos) break;
+                if (c == '\\' && component_start) {
+                    escaped = true;
+                    escaped_chars = 0;
+                    component_start = false;
+                } else {
+                    component_start = (c == '.' || (c == ':' && i > start && line[i - 1] == ':'));
+                }
+                ++i;
+            }
+        }
+        result.emplace_back(line.substr(start, i - start));
     }
     return result;
 }
@@ -329,6 +363,14 @@ bool pattern_matches(std::string_view pattern, std::string_view name) {
         std::swap(rest, here);
     }
     return rest[0];
+}
+
+bool single_token(std::string_view value) {
+    if (value.empty() || value.find_first_of("\t\r\n\f\v") != value.npos ||
+        value.find('\0') != value.npos || !valid_utf8(value))
+        return false;
+    const auto words = tokens(value);
+    return words.size() == 1 && words.front() == value;
 }
 
 bool model_file(const fs::path& path) {

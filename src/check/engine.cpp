@@ -1107,7 +1107,8 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (operation == EngineRun::trigger) cmd.set("minisat");
     if (task.obligations.empty() && operation != EngineRun::solve_primary && !search && !obligation.cuts.empty())
         throw std::logic_error("cutpoints outside an obligation or local check");
-    for (const auto& cut : obligation.cuts) shown += " --cutpoint " + cut;
+    for (const auto& cut : obligation.cuts)
+        shown += " --cutpoint " + (cut.find(' ') == std::string::npos ? cut : "'" + cut + "'");
     reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
     const bool model_input = front::model_task(task);
     if (!resident) { // a resident session registered them when it opened
@@ -1205,7 +1206,12 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (operation == EngineRun::instances) {
         for (const auto& name : module_instances(*system)) {
             const auto dot = name.find('.');
-            if (dot != std::string::npos && pattern_matches(obligation.for_each, name.substr(dot + 1)))
+            if (dot == std::string::npos) continue;
+            auto relative = std::string_view(name).substr(dot + 1);
+            // Escaped leaf instance names keep a terminating space in Slang's
+            // hierarchical path; trim it for matching while keeping the full name.
+            while (!relative.empty() && relative.back() == ' ') relative.remove_suffix(1);
+            if (pattern_matches(obligation.for_each, relative))
                 reporter.send(0, "instance", name);
         }
         return;
