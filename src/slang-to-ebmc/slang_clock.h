@@ -8,6 +8,8 @@
 
 namespace slang_to_ebmc
 {
+const Scope *driver_scope(const Scope &, const analysis::AnalysisManager &);
+bool static_part(const ValuePath &, const design_indext &);
 const Expression *port_expression(const PortConnection &);
 const ValueSymbol *scalar_clock_signal(const Expression *);
 struct statement_lowerert;

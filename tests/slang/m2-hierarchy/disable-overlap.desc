@@ -1,0 +1,6 @@
+CORE
+disable-reject.sv
+--frontend slang-strict --slang-clock-mode single --bound 4 -D OVERLAP
+slang frontend: state-dependent disable iff not supported
+^EXIT=2$
+^SIGNAL=0$

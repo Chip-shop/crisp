@@ -2,10 +2,11 @@
 module leaf #(parameter bit OFF = 0) (
   input logic clk, rst_n, clear, test, input logic [3:0] d, output logic [3:0] o);
   logic [3:0] q;
-  logic busy = 0;
+  logic busy = 0, first = 1;
   always_ff @(posedge clk or negedge rst_n)
     if(!rst_n) q <= '0; else q <= clear ? '0 : d;
   always_ff @(posedge clk) busy <= !busy;
+  always_ff @(posedge clk) first <= 0;
   assign o = q;
   plain: assert property (@(posedge clk) q == 5 |-> o == 5);
   wrong: assert property (@(posedge clk) q == 5 |-> o == 4);
@@ -20,4 +21,6 @@ module main(input logic clk, rst_n, clear, input logic [3:0] d, output logic [3:
   up: assert property (@(posedge clk) disable iff (!l.rst_n) clear |=> o == 0);
   up_wrong: assert property (@(posedge clk) disable iff (!l.rst_n) clear |=> o == 1);
   up_state: assert property (@(posedge clk) disable iff (l.busy) !l.busy);
+  up_first: assert property (@(posedge clk) disable iff (l.first) l.first |=> l.first);
+  up_cancel: assert property (@(posedge clk) disable iff (l.busy) 1 |=> l.busy && !l.busy);
 endmodule

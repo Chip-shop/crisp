@@ -8,6 +8,9 @@ namespace slang_to_ebmc
 struct assertion_statet
 {
   std::map<const Expression *, lowering_gapt> invalid_defaults;
+  // Only slices reached from unsampled disable conditions in this module.
+  using slicet = std::pair<uint64_t, uint64_t>;
+  std::map<const ValueSymbol *, std::map<slicet, bool>> disable_drivers;
   const Scope *declaration = nullptr;
   std::string scope;
   std::map<irep_idt, symbolt> pending_locals;

@@ -1,8 +1,8 @@
 CORE
 gap-unchecked.sv
 --frontend slang --top main --bound 4 --property main.other
-^file .*gap-unchecked\.sv line 8 column \d+: slang frontend: wildcard case statement with an unsupported hierarchical disable iff at .* not supported; using --frontend ebmc for this design$
-^\[main\.other\] always \(disable iff \(main\.l\.busy\) !main\.l\.busy\): REFUTED$
+^file .*gap-unchecked\.sv line 8 column \d+: slang frontend: wildcard case statement with an unsupported call in disable iff at .* not supported; using --frontend ebmc for this design$
+^\[main\.other\] always \(disable iff \(main\.mask\(main\.l\.busy\)\) !main\.l\.busy\): REFUTED$
 ^EXIT=10$
 ^SIGNAL=0$
 --

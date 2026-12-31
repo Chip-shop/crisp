@@ -198,11 +198,19 @@ A change to the lowering must keep these:
   post-edge wires from the register update equations, including on the first edge.
   Inputs hold through the edge. The body still sees the pre-edge register and the
   usual asynchronous reset mask. No next-frame input enters the property.
-  Module assertions with a verified clock can read local nonblocking registers
-  (including resets from steady inputs) through acyclic, singly driven whole nets
-  and simple `always_comb` assignments. Hierarchical state, blocking writers,
-  cutpoints and ambiguous drivers remain outside this check. For a multicycle
-  attempt EBMC requires a disjunction of input-only and state-only terms, since
+  In the binary single-clock model a module assertion can read a register in
+  another instance, directly or through input and output connections. The
+  driver check follows the actual instance, including generated scopes, and
+  stops at nonblocking updates on the shared edge. Asynchronous resets must
+  come from steady inputs. Wire initializers, continuous assignments and
+  single-assignment `always_comb` blocks must form an acyclic cone. Each bit
+  read needs one driver. Disjoint constant bit and range writes are allowed.
+  Blocking register writes, latches, ambiguous connections and cutpoints
+  remain unsupported. This proof does not apply to four-state, clock-alias
+  or gated-clock lowering, or to expressions outside a settled disable node.
+  EBMC checks the flattened system independently. Additional wire constraints
+  can still make a property unsupported. For a multicycle attempt EBMC
+  requires a disjunction of input-only and state-only terms, since
   changed inputs can abort an old attempt before the next update. Mixed sampled
   and register controls can also be unsupported. Use `--buechi` for temporal
   checks with induction or IC3. Event slots additionally model changes between
