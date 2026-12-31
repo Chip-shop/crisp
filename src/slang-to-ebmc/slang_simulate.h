@@ -29,7 +29,7 @@ struct SimPlan {
     std::vector<Leaf> inputs;
     std::vector<Check> checks;
     std::vector<std::pair<std::string, std::string>> skipped_assumes, skipped_asserts, skipped_covers;
-    std::string registers, updates, constraints, holds, assume_ok = "1'b1";
+    std::string registers, initials, updates, constraints, holds, assume_ok = "1'b1";
 };
 
 // Elaborate one compilation unit and write its assertion-free copy for Verilator.

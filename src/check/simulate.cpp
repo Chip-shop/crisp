@@ -108,6 +108,8 @@ initial begin
     }
     auto tick = "#1 " + clk + " = 1; #1 " + clk + " = 0;\n";
     sv << clk << " = 0;\n";
+    // Snapshot settled time-zero values before the reset pulse or any random draw.
+    if (!p.initials.empty()) sv << "#0;\n" << p.initials;
     if (!p.reset.empty())
         sv << "drive_" << reset_id << " = " << p.active_low << "; #1;\n"
            << "drive_" << reset_id << " = " << !p.active_low << "; #1;\n"
@@ -174,7 +176,6 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
     std::ifstream inventory(dir / "inventory");
     string kind, name, reason;
     std::vector<Simulation::Result> skipped;
-    bool partial = false;
     while (inventory >> kind >> std::quoted(name)) {
         if (kind == "reset") {
             bool low;
@@ -185,7 +186,7 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
             inventory >> std::quoted(reason);
             if (kind == "assume") {
                 std::cerr << "crisp: skipped assume " << name << ": " << reason << '\n';
-                partial = true;
+                sim.skipped_assumes.emplace_back(name, reason);
             } else skipped.push_back({name, reason, kind == "skip_cover", false, {}});
         } else sim.properties.push_back({name, {}, kind == "cover", false, {}});
     }
@@ -233,7 +234,7 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
         if (!done) return sim;
     }
     // A relaxed environment is useful for exploration but cannot supply positive examples.
-    sim.complete = !partial;
+    sim.complete = sim.skipped_assumes.empty();
     return sim;
 }
 } // namespace crisp::check

@@ -11,6 +11,7 @@ struct Simulation {
         std::filesystem::path witness;
     };
     std::vector<Result> properties;
+    std::vector<std::pair<std::string, std::string>> skipped_assumes;
     std::vector<std::filesystem::path> traces;
     std::optional<front::Reset> inferred_reset;
     std::uint64_t cycles = 0;

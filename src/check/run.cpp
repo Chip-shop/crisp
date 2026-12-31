@@ -1572,7 +1572,7 @@ void run_simulate(const front::Task& task, const fs::path& scratch, Deadline dea
         summary.incomplete = true;
         std::cout << "  no assertions checked, " << cycles << '\n';
     }
-    // Assertions first refuted in the same run share its VCD until the last publication.
+    // Assertions first failing in the same run share its VCD until the last publication.
     std::map<fs::path, std::size_t> remaining;
     for (const auto& result : sim.properties)
         if (!result.cover && !result.witness.empty()) ++remaining[result.witness];
@@ -1589,9 +1589,10 @@ void run_simulate(const front::Task& task, const fs::path& scratch, Deadline dea
         Property line{result.name, "unknown", result.skipped};
         if (!result.witness.empty()) {
             const auto wave = wave_path(task, line.name);
-            line.status = "refuted";
             const bool shared = --remaining.at(result.witness) != 0;
             line.detail = publish_file(result.witness, wave, deadline, shared) ? wave.string() : "witness unavailable";
+            if (sim.skipped_assumes.empty()) line.status = "refuted";
+            else line.detail += " (unconfirmed witness because assumptions were skipped)";
         } else if (result.skipped.empty()) {
             line.detail = sim.exhausted ? "exhausted assumptions after " + cycles : cycles;
             if (full_depth) {
