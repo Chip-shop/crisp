@@ -56,6 +56,7 @@ fixture, top, labels = {
     "unknown": ("spurious", "even_top", ["p_even"]),
     "unlowered": ("clocks", "two_clocks", ["p_a", "p_b"]),
     "constant": ("constant", "undriven_temporal", ["p_stable"]),
+    "gap": ("gap-unchecked", "main", ["other"]),
     "missing": ("two", "two_top", ["p_one", "p_two"]),
     "partial": ("two", "two_top", ["p_one", "p_two"]),
     "controls": ("controls", "two_top", ["p_one", "p_two"]),
@@ -66,6 +67,7 @@ handshake = fixture == "handshake"
 source = Path.cwd() / "handshake.sv" if handshake else root / f"tests/cases/veval-{fixture}.sv"
 if fixture in ("wrapper", "controls", "prefix"): source = Path.cwd() / f"{fixture}.sv"
 if case == "constant": source = root / "tests/cases/undriven-temporal.sv"
+if case == "gap": source = root / "tests/cases/gap-unchecked.sv"
 assert problem["design"] == dict(top=top, files=[str(source)],
     includes=[str(root / "tests/cases")] if handshake else [], defines=["CHECK", "WIDTH=4"] if handshake else [],
     clock="clk" if handshake else None, reset=dict(signal="rst", active_low=False) if handshake else None, relaxed=True), r
@@ -93,6 +95,9 @@ for t, label in zip(properties, labels):
         else:
             assert cex is None
         assert t == dict(name="top_spec.p", hint=dict(instance=r"u_dut.\u.dst", cex=cex)), t
+        continue
+    if case == "gap":
+        assert t["name"] == "main.other", t
         continue
     if case in ("unlowered", "constant"):
         assert t == dict(name=f"{top}.{label}", hint=None), t
@@ -270,7 +275,7 @@ for t in properties:
     outcomes.append(dict(property=name, outcome=plan))
 result = dict(version=3, outcomes=outcomes)
 goal = outcomes[0]
-if case in ("prefix", "wrapper", "hint", "unknown", "local", "bug", "constant", "unlowered", "partial", "fallback", "reason", "wrong-zero"):
+if case in ("prefix", "wrapper", "hint", "unknown", "local", "bug", "constant", "gap", "unlowered", "partial", "fallback", "reason", "wrong-zero"):
     for entry in (outcomes[1:] if case in ("partial", "fallback") else outcomes):
         entry["outcome"] = dict(kind="unknown", reason="" if case == "reason" else "no contract")
 elif case == "multiple":
@@ -727,4 +732,26 @@ EOF
 run 3 hint
 echo 'veval on' >>test.salt
 run 3 wrapper
+
+# Discovery keeps the gap in the inventory. Checking it still retries native.
+for mode in pdr bmc; do
+    cat >test.salt <<EOF
+[resource]
+timeout 30
+[files]
+$root/tests/cases/gap-unchecked.sv
+[design]
+top main
+[options]
+mode $mode
+properties main.other
+haggis on
+EOF
+    if [[ $mode == bmc ]]; then echo 'depth 4' >>test.salt; fi
+    mkdir "gap-$mode"
+    CRISP_DUMP_DIR=$PWD/gap-$mode run 1 gap "$PWD/no-verilator"
+    grep -Fxq 'main.other: UNSUPPORTED: hierarchical disable iff' "gap-$mode"/*
+    grep -Fq 'using --frontend ebmc' "gap-$mode"/*
+    grep -Fq 'main.other  refuted' out
+done
 echo 'Haggis v3 cases passed.'
