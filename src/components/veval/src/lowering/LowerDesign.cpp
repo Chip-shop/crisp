@@ -17,6 +17,7 @@ LoweredDesign lowerDesign(const frontend::ElaboratedDesign& design, const sva::P
     const auto& system = design.transitionSystem();
     const namespacet ns(system.symbol_table);
     LoweredDesign result;
+    result.moduleNames = design.moduleNames;
     result.edges = connectionMap(system);
     findOutsideDrivers(system, result.edges);
     prepareLocalPortTypes(result.edges, ns);

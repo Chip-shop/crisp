@@ -185,7 +185,8 @@ std::vector<LocalSpecProduct> writeModuleSpecs(const LoweredDesign& design, cons
 
     std::filesystem::create_directories(options.outDir);
     std::vector<LocalSpecProduct> products;
-    std::set<std::string> wrappers;
+    // Local checks compile the product alongside the original sources.
+    std::set<std::string> wrappers{options.top};
     for (auto& [instance, landings] : byInstance) {
         if (!checked.count(instance)) continue;
         const auto& edge = *landings.front()->edge;
@@ -194,7 +195,7 @@ std::vector<LocalSpecProduct> writeModuleSpecs(const LoweredDesign& design, cons
         auto wrapper = sanitize(instances[edge.module] > 1 ? edge.module + "__" + instance : edge.module);
         if (wrapper.size() > 200) wrapper = wrapper.substr(0, 180) + "__" + std::to_string(products.size());
         wrapper += "_spec";
-        if (!wrappers.insert(wrapper).second) throw std::runtime_error("two products have the name " + wrapper);
+        while (design.moduleNames.count(wrapper) || !wrappers.insert(wrapper).second) wrapper += "_";
 
         const auto ports = declaredPorts(edge, ns);
         std::set<std::string> labels{"u_dut"};

@@ -89,6 +89,7 @@ void markParameters(const symbol_tablet& source, symbol_tablet& symbols) {
 class DesignLanguage final : public verilog_ebmc_languaget {
 public:
     using verilog_ebmc_languaget::verilog_ebmc_languaget;
+    std::set<std::string> moduleNames;
 
     std::optional<transition_systemt> transition_system() override {
         std::optional<verilog_elaborationt> source;
@@ -97,6 +98,7 @@ public:
         elaboration = nullptr;
         if (!system) return system;
         if (!source) throw std::runtime_error("elaborate: expected one top module");
+        for (const auto& entry : source->module_standard) moduleNames.insert(id2string(entry.first));
         auto& symbols = system->symbol_table;
         // EBMC lowers the types of the symbols for its solvers. Products
         // declare ports and values with the types of the source.
@@ -249,8 +251,8 @@ ElaboratedDesign ElaboratedDesign::read(const ElaborateOptions& options) {
     // or an ebmc_errort -- the last of which derives from nothing, so a
     // catch(std::exception) does not see it and the process terminates.
     // Translate them all so callers see one exception type.
+    DesignLanguage languages(impl->cmdline, *impl->messageHandler);
     try {
-        DesignLanguage languages(impl->cmdline, *impl->messageHandler);
         if (options.frontend != "native") languages.typed_frontend = elaborateInCycles;
         impl->transitionSystem = languages.transition_system();
     } catch (const ebmc_errort& error) {
@@ -273,7 +275,9 @@ ElaboratedDesign ElaboratedDesign::read(const ElaborateOptions& options) {
         throw std::runtime_error("module '" + options.top +
                                  "' did not elaborate");
 
-    return ElaboratedDesign(std::move(impl));
+    ElaboratedDesign result(std::move(impl));
+    result.moduleNames = std::move(languages.moduleNames);
+    return result;
 }
 
 const transition_systemt& ElaboratedDesign::transitionSystem() const {
