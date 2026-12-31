@@ -46,7 +46,7 @@ void emit(const front::Task& task, bool check) {
         auto id = to_string(index++);
         sv << "wire assert_trig_" << id << " = " << c.trigger << ";\n"
            << "wire assert_fail_" << id << " = " << c.failure << ";\n";
-        triggers += "bit seen_" + id + ";\n";
+        triggers += "bit seen_" + id + " = 0;\n";
         samples += "if (!seen_" + id + " && dut.crisp_shadow.assert_trig_" + id +
                    ") begin seen_" + id + " = 1; $fdisplay(fd, \"trigger " + id + "\"); end\n";
         if (c.cover) {
@@ -64,10 +64,15 @@ void emit(const front::Task& task, bool check) {
     if (p.clock.empty()) sv << "bit crisp_sim_clk;\n";
     sv << triggers;
     string backup, restore;
-    for (auto& [name, port] : p.ports) {
-        sv << "type(dut.\\" << name << " ) drive_" << port << ", prev_" << port << ";\n";
+    auto driver = [&](const string& port, const string& path) {
+        sv << "type(dut." << path << ") drive_" << port << ", prev_" << port << ";\n";
         backup += "prev_" + port + " = drive_" + port + ";\n";
         restore += "drive_" + port + " = prev_" + port + ";\n";
+    };
+    for (auto& [name, port] : p.ports) driver(port, "\\" + name + " ");
+    for (auto& [id, path] : p.choices) {
+        driver(id, path);
+        sv << "assign dut." << path << " = drive_" << id << ";\n";
     }
     sv << p.top;
     for (size_t i = 0; i < task.params.size(); ++i) {
@@ -87,28 +92,30 @@ function automatic longint unsigned pick(input longint unsigned lo, hi, input bi
     default: return lo + 64'({1'b0,$urandom,$urandom} % (hi - lo + 65'd1));
   endcase
 endfunction
-int run_id, fd, cycles, reset_left;
+int run_id, fd, cycles = 0, reset_left = 0;
 int failures = 0;
-bit accepted, prime_holds;
+bit accepted, prime_holds = 0;
 initial begin
   void'($value$plusargs("run=%d", run_id));
   fd = $fopen("events", "w");
   $dumpfile("trace.vcd");
   $dumpvars(0, dut);
 )SV";
-    string random;
+    string random, constants;
     for (auto& leaf : p.inputs) {
         if (leaf.path == clock_id || leaf.path == reset_id) continue;
         auto target = "drive_" + leaf.path;
         sv << SimPlan::drive(target, "'0");
         auto words = to_string((leaf.width + 31) / 32);
-        random += "case ($urandom_range(7))\n0: " + SimPlan::drive(target, "'0") +
+        auto& draws = leaf.path.rfind("const_", 0) == 0 ? constants : random;
+        draws += "case ($urandom_range(7))\n0: " + SimPlan::drive(target, "'0") +
                   "1: " + SimPlan::drive(target, "'1") + "2: " + SimPlan::drive(target, "$urandom_range(7)") +
                   "default: " + SimPlan::drive(target, "{" + words + "{$urandom}}") + "endcase\n";
     }
     auto tick = "#1 " + clk + " = 1; #1 " + clk + " = 0;\n";
-    sv << clk << " = 0;\n";
-    // Snapshot settled time-zero values before the reset pulse or any random draw.
+    sv << clk << " = 0;\n" << constants;
+    if (!p.reset.empty()) sv << "drive_" << reset_id << " = 0;\n";
+    // Snapshot settled time-zero values before reset or the first input draw.
     if (!p.initials.empty()) sv << "#0;\n" << p.initials;
     if (!p.reset.empty())
         sv << "drive_" << reset_id << " = " << p.active_low << "; #1;\n"
@@ -117,8 +124,11 @@ initial begin
     // Verilator can resume the first #0 in the same scheduler pass as the
     // falling edge. Start drawing in a separate delta so even attempt one settles.
     sv << "repeat (reset_left + " << (check ? task.depth->value : 256) << ") begin\n  #0;\n"
-       << backup << "  accepted = 0;\n  for (int attempt = 0; attempt < 256; attempt++) begin\n" << random << "#0;\n"
-       << (p.holds.empty() ? "" : "prime_holds = reset_left == 1 && attempt == 0;\n")
+       << backup << "  accepted = 0;\n  for (int attempt = 0; attempt < 256; attempt++) begin\n" << random
+       << (constants.empty() ? "" : "if (dut.crisp_shadow.past_valid == 0 && attempt != 0) begin\n" + constants + "end\n")
+       << "#0;\n"
+       << "prime_holds = (reset_left == 1" << (constants.empty() ? "" : " || dut.crisp_shadow.past_valid == 0")
+       << ") && attempt == 0;\n"
        << "    repeat (4) begin\n"
        << p.constraints << (p.constraints.empty() ? "" : "#0;\n")
        << p.holds << (p.holds.empty() ? "" : "#0;\n")
@@ -165,7 +175,8 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
     const auto jobs = std::clamp<std::uint64_t>(threads, 1, 4);
     // Allow 256 attempts with four passes of constraint and hold settles per edge.
     std::vector<string> args{fs::absolute(verilator), "--binary", "--timing", "--no-assert", "-Wno-fatal",
-                             "--trace", "--converge-limit", "4096", "--top-module", "crisp_sim_tb", "-j", to_string(jobs)};
+                             "--trace", "--x-initial", "unique", "--x-assign", "unique",
+                             "--converge-limit", "4096", "--top-module", "crisp_sim_tb", "-j", to_string(jobs)};
     for (auto& d : task.defines) args.push_back("-D" + d.value.name + (d.value.value ? "=" + *d.value.value : ""));
     for (auto& i : task.includes) args.push_back("-I" + i.value.string());
     args.insert(args.end(), {"sim_0.sv", "crisp_sim_tb.sv"});
@@ -202,7 +213,8 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
         if (std::chrono::steady_clock::now() >= deadline) return sim;
         fs::remove(dir / "events");
         auto result = run_tool(task, {(dir / "obj_dir/Vcrisp_sim_tb").string(), "+run=" + to_string(run),
-                              "+verilator+seed+" + to_string(task.seed.value + run)}, deadline, [&] { redirect(dir); });
+                               "+verilator+rand+reset+2", "+verilator+seed+" + to_string(task.seed.value + run)},
+                               deadline, [&] { redirect(dir); });
         if (result.timed_out || result.status) {
             if (check) std::cerr << "crisp: simulation stopped at run " << run << (result.timed_out ? " (timeout)" : " (error)") << '\n';
             return sim;
