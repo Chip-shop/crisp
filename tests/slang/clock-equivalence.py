@@ -7,8 +7,10 @@ import sys
 
 
 def check(source, mode, args, expected):
+    frontend = (["--frontend", "ebmc", "--systemverilog"] if mode == "native" else
+                ["--frontend", "slang-strict", "--slang-clock-mode", mode])
     run = subprocess.run(
-        [sys.argv[1], "--frontend", "slang-strict", "--slang-clock-mode", mode,
+        [sys.argv[1], *frontend,
          *args.split(), Path(__file__).parent / source],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
     assert "slang [widening]" not in run.stdout, (run.args, run.stdout)
@@ -30,6 +32,20 @@ registers.update(dict.fromkeys(
 for engine in ["--bound 4", "--k-induction --bound 5 --buechi", "--ic3 --buechi"]:
     check("m2-sampling/register-disable.sv", "single", engine, registers)
 check("m2-sampling/register-disable.sv", "multi", "--bound 9", registers)
+
+for source, args, expected in [
+    ("m2-hierarchy/hier-disable.sv",
+     "--property main.up_state --property main.up_first --property main.up_cancel",
+     dict(up_state="REFUTED", up_first="REFUTED", up_cancel="PROVED")),
+    ("m2-sampling/child-disable.sv", "-D STATE",
+     {"u.check_err": "PROVED", "u.enabled": "REFUTED", "u.mutant": "REFUTED"}),
+    ("m2-hierarchy/disable-ports.sv", "",
+     dict(direct="PROVED", nested="PROVED", slice="PROVED", wrong="REFUTED")),
+]:
+    for mode in ["single", "native"]:
+        for engine in ["--bound 4", "--ic3 --buechi"]:
+            check(source, mode, f"{engine} {args}", expected)
+    check(source, "multi", f"--bound 9 {args}", expected)
 
 edges = dict.fromkeys("""
     launch abort_first cold same_edge pause overlap two past_ok depth rise fall stable_ok abort_wait history

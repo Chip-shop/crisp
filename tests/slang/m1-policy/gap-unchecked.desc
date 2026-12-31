@@ -1,7 +1,7 @@
 CORE
 gap-unchecked.sv
 --frontend slang --top main --bound 4 --property main.l.now --property main.l.wrong
-^file .*gap-unchecked\.sv line 26 column \d+: slang frontend: unsupported hierarchical disable iff$
+^file .*gap-unchecked\.sv line 27 column \d+: slang frontend: unsupported call in disable iff$
 ^\[main\.l\.now\] .*: PROVED up to bound 4$
 ^\[main\.l\.wrong\] .*: REFUTED$
 ^EXIT=10$

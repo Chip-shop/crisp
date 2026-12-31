@@ -379,94 +379,305 @@ std::optional<exprt> sva_lowerert::default_disable(const Expression &pending)
   }
 }
 
+namespace
+{
+// Slang shares analysis of identical instances. Look up the analyzed driver
+// but follow the writer and port bindings of this particular occurrence.
+struct disable_conet
+{
+  const sva_lowerert &sva;
+  const design_indext &design = sva.ctx.design;
+  const analysis::AnalysisManager &am = *sva.history_drivers;
+  using boundst = assertion_statet::slicet;
+  std::map<const InstanceBodySymbol *, std::map<const Symbol *, const Symbol *>>
+    copies{};
+
+  const Symbol *writer(const InstanceBodySymbol &body, const Symbol &source)
+  {
+    const auto *owner = source.getParentScope()->getContainingInstance();
+    if(owner == &body)
+      return &source;
+    if(!owner || driver_scope(body, am) != owner)
+      return nullptr;
+    auto [it, fresh] = copies.try_emplace(&body);
+    if(fresh)
+    {
+      // Pair members in elaboration order, including repeated generate
+      // iterations with identical syntax. Do not descend into instances.
+      auto pair = [&](auto &&self, const Scope &a, const Scope &b) -> void
+      {
+        auto other = b.members().begin();
+        for(const auto &member : a.members())
+        {
+          if(
+            other == b.members().end() || other->kind != member.kind ||
+            other->getSyntax() != member.getSyntax())
+            return;
+          if(
+            member.kind == SymbolKind::GenerateBlock ||
+            member.kind == SymbolKind::GenerateBlockArray)
+            self(self, member.as<Scope>(), other->as<Scope>());
+          else
+            it->second.emplace(&member, &*other);
+          ++other;
+        }
+      };
+      pair(pair, *owner, body);
+    }
+    const auto found = it->second.find(&source);
+    return found == it->second.end() ? nullptr : found->second;
+  }
+
+  // The RHS of a register update reads the pre-edge image. Stop there,
+  // after checking every store to this target, including the reset arm.
+  bool storage(const ProceduralBlockSymbol &p, const ValueSymbol &signal) const
+  {
+    const auto *t = p.getBody().as_if<TimedStatement>();
+    if(
+      !t || (p.procedureKind != ProceduralBlockKind::Always &&
+             p.procedureKind != ProceduralBlockKind::AlwaysFF))
+      return false;
+    const auto reset = async_reset(*t);
+    const auto *clock = reset ? reset->clock : process_edge(t->timing);
+    if(
+      !clock || !design.canonical(clock) || !sva.shared_clock(clock) ||
+      (reset && std::any_of(
+                  reset->resets.begin(),
+                  reset->resets.end(),
+                  [&](const auto *r)
+                  { return !design.steady_inputs.contains(r); })))
+      return false;
+    EvalContext eval{p};
+    auto check = [&](auto &&self, const Statement &s, bool &writes) -> bool
+    {
+      if(const auto *b = s.as_if<BlockStatement>())
+        return b->blockKind == StatementBlockKind::Sequential &&
+               self(self, b->body, writes);
+      if(const auto *l = s.as_if<StatementList>())
+      {
+        // Independent registers can share a block. Do not infer priority
+        // between sequential writes to the same register.
+        for(const auto *item : l->list)
+        {
+          bool store = false;
+          if(!self(self, *item, store) || (store && writes))
+            return false;
+          writes |= store;
+        }
+        return true;
+      }
+      if(const auto *c = s.as_if<ConditionalStatement>())
+      {
+        bool other = false;
+        if(
+          c->conditions.size() != 1 || c->conditions[0].pattern ||
+          has_effect(*c->conditions[0].expr, false) ||
+          !self(self, c->ifTrue, writes) ||
+          (c->ifFalse && !self(self, *c->ifFalse, other)))
+          return false;
+        writes |= other;
+        return true;
+      }
+      const auto *stmt = s.as_if<ExpressionStatement>();
+      const auto *a = stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
+      if(
+        !a || !a->isNonBlocking() || a->op || a->timingControl ||
+        has_effect(a->right(), false))
+        return false;
+      const ValuePath path(a->left(), eval);
+      writes |= path.rootSymbol() == &signal;
+      return path.rootExpr->kind == ExpressionKind::NamedValue &&
+             static_part(path, design);
+    };
+    bool writes = false;
+    return check(check, t->stmt, writes) && writes;
+  }
+
+  bool expression(const Expression &e, const Symbol &scope, boundst bits)
+  {
+    if(has_effect(e, false))
+      return false;
+    bool valid = true;
+    e.visit(makeVisitor([&](auto &v, const CallExpression &call)
+    {
+      const auto name = call.getSubroutineName();
+      valid &= call.isSystemCall() &&
+               (name == "$signed" || name == "$unsigned");
+      v.visitDefault(call);
+    }));
+    EvalContext eval{scope};
+    ValuePath::visitPaths(e, eval, [&](const ValuePath &path)
+    {
+      if(!valid || !path.rootSymbol())
+        return;
+      if(!path.lsp)
+        valid = false;
+      else
+      {
+        auto range = path.lspBounds;
+        // Carry a slice through a direct port binding or wire alias.
+        if(
+          path.fullExpr == &e && path.isFullyStatic() &&
+          bits.second <= range.second - range.first)
+          range = {range.first + bits.first, range.first + bits.second};
+        valid = driven(*path.rootSymbol(), range);
+      }
+    });
+    return valid;
+  }
+
+  bool source(
+    const ValueSymbol &signal,
+    const InstanceBodySymbol &body,
+    const analysis::ValueDriver &driver,
+    boundst bits)
+  {
+    if(driver.isInputPort())
+    {
+      const auto *port = signal.getFirstPortBackref();
+      if(
+        !port || port->getNextBackreference() ||
+        port->port->direction != ArgumentDirection::In ||
+        port->port->getInternalExpr() || body.parentInstance->isTopLevel())
+        return false;
+      const auto *binding = body.parentInstance->getPortConnection(*port->port);
+      const auto *e = binding ? binding->getExpression() : nullptr;
+      return e && expression(*e, *body.parentInstance, bits);
+    }
+    const auto *w = writer(body, *driver.containingSymbol);
+    if(!w)
+      return false;
+    if(const auto *child = w->as_if<InstanceSymbol>())
+    {
+      if(!driver.flags.has(analysis::DriverFlags::OutputPort))
+        return false;
+      EvalContext eval{*child};
+      for(const auto *binding : child->getPortConnections())
+      {
+        const auto *port = binding->port.as_if<PortSymbol>();
+        const auto *actual = port_expression(*binding);
+        if(!port || port->direction != ArgumentDirection::Out || !actual)
+          continue;
+        const ValuePath path(*actual, eval);
+        if(
+          path.rootSymbol() != &signal || !path.isFullyStatic() ||
+          path.lspBounds != driver.getBounds())
+          continue;
+        if(const auto *internal = port->getInternalExpr())
+          return expression(*internal, child->body, bits);
+        const auto *value = port->internalSymbol
+                              ? port->internalSymbol->as_if<ValueSymbol>()
+                              : nullptr;
+        return value && driven(*value, bits);
+      }
+      return false;
+    }
+    const AssignmentExpression *a = nullptr;
+    if(const auto *p = w->as_if<ProceduralBlockSymbol>())
+    {
+      if(p->procedureKind != ProceduralBlockKind::AlwaysComb)
+        return storage(*p, signal);
+      const auto &stmt = p->getBody();
+      const auto *block = stmt.as_if<BlockStatement>();
+      if(block && block->blockKind != StatementBlockKind::Sequential)
+        return false;
+      const auto *s = (block ? block->body : stmt).as_if<ExpressionStatement>();
+      a = s ? s->expr.as_if<AssignmentExpression>() : nullptr;
+    }
+    else if(
+      const auto *c = w->as_if<ContinuousAssignSymbol>(); c && !c->getDelay())
+      a = c->getAssignment().as_if<AssignmentExpression>();
+    if(!a || a->op || a->timingControl || a->isNonBlocking())
+      return false;
+    EvalContext eval{*w};
+    const ValuePath path(a->left(), eval);
+    return path.rootSymbol() == &signal && static_part(path, design) &&
+           path.lspBounds == driver.getBounds() &&
+           expression(a->right(), *w, bits);
+  }
+
+  bool driven(const ValueSymbol &signal, boundst bits)
+  {
+    if(
+      signal.kind == SymbolKind::Parameter ||
+      signal.kind == SymbolKind::EnumValue ||
+      design.steady_inputs.contains(&signal) ||
+      design.top_inputs.contains(&signal))
+      return true;
+    if(
+      !signal.getType().isIntegral() || signal.isConnectedToRefPort() ||
+      bits.second >= signal.getType().getBitWidth())
+      return false;
+    // Until every driver succeeds an entry is visiting. Revisiting that
+    // slice via another instance is still a combinational loop.
+    auto &verified = sva.assertions.disable_drivers[&signal];
+    auto [it, fresh] = verified.emplace(bits, false);
+    if(!fresh)
+      return it->second;
+    const auto *scope = signal.getParentScope();
+    const auto *body = scope->getContainingInstance();
+    const auto *checked = driver_scope(*scope, am);
+    if(!body || !checked)
+      return false;
+    const auto *same = checked == scope ? &signal : checked->find(signal.name);
+    const auto *value = same ? same->as_if<ValueSymbol>() : nullptr;
+    if(!value || (value != &signal && !am.getDrivers(signal).empty()))
+      return false;
+    if(
+      const auto *var = signal.as_if<VariableSymbol>();
+      var && var->flags.has(VariableFlags::Const) && var->getInitializer())
+    {
+      EvalContext eval{signal};
+      const auto &init = *var->getInitializer();
+      it->second = am.getDrivers(*value).empty() && !has_effect(init, false) &&
+                   init.eval(eval).isInteger();
+      return it->second;
+    }
+    if(signal.kind == SymbolKind::Net && signal.getInitializer())
+    {
+      if(!clock_passt::wire_initializer(*value, am))
+        return false;
+      it->second = expression(*signal.getInitializer(), signal, bits);
+      return it->second;
+    }
+    // Slang returns drivers in increasing physical bit order. Each must
+    // start exactly where the preceding intersection stopped.
+    uint64_t next = bits.first;
+    for(const auto *driver : am.getDrivers(*value))
+    {
+      if(driver->flags.has(analysis::DriverFlags::Initializer))
+        continue;
+      const auto [lo, hi] = driver->getBounds();
+      if(hi < bits.first || lo > bits.second)
+        continue;
+      const auto first = std::max(bits.first, lo);
+      const auto last = std::min(bits.second, hi);
+      if(
+        first != next || !static_part(driver->path, design) ||
+        !source(signal, *body, *driver, {first - lo, last - lo}))
+        return false;
+      next = last + 1;
+    }
+    it->second = next == bits.second + 1;
+    return it->second;
+  }
+};
+} // namespace
+
 exprt sva_lowerert::disable_condition(
   const Expression &e,
   bool bound_input,
   bool settle) const
 {
-  // Only an actual disable node goes through EBMC's settle_disable_iff.
-  // Prove the local combinational cone acyclic before handing it to that
-  // pass. Stop at storage: the next-state RHS reads the pre-edge image.
-  std::map<const Symbol *, bool> verified;
-  const auto driven = [&](auto &&self, const ValueSymbol &signal) -> bool
+  std::optional<disable_conet> cone;
+  if(
+    settle && history_drivers && !ctx.semantics.four_state &&
+    !ctx.semantics.multi_clock && !ctx.design.clocks)
+    cone.emplace(*this);
+  const auto driven = [&](const ValueSymbol &signal)
   {
-    if(
-      signal.kind == SymbolKind::Parameter ||
-      ctx.design.steady_inputs.contains(&signal))
-      return true;
-    if(
-      !settle || !history_drivers || ctx.semantics.four_state ||
-      ctx.design.clocks || signal.getParentScope() != current.names.scope ||
-      !signal.getType().isIntegral())
-      return false;
-    auto [it, fresh] = verified.emplace(&signal, false);
-    if(!fresh)
-      return it->second;
-    const auto *rhs = clock_passt::wire_initializer(signal, *history_drivers);
-    if(!rhs)
-    {
-      const Symbol *writer = nullptr;
-      for(const auto *driver : history_drivers->getDrivers(signal))
-      {
-        if(driver->flags.has(analysis::DriverFlags::Initializer))
-          continue;
-        if(writer && writer != driver->containingSymbol)
-          return false;
-        writer = driver->containingSymbol;
-      }
-      const AssignmentExpression *assign = nullptr;
-      if(!writer)
-        return false;
-      if(const auto *p = writer->as_if<ProceduralBlockSymbol>())
-      {
-        if(p->procedureKind == ProceduralBlockKind::AlwaysComb)
-        {
-          const auto *s = p->getBody().as_if<ExpressionStatement>();
-          assign = s ? s->expr.as_if<AssignmentExpression>() : nullptr;
-        }
-        else
-        {
-          const auto *t = p->getBody().as_if<TimedStatement>();
-          if(!t || (p->procedureKind != ProceduralBlockKind::Always &&
-                    p->procedureKind != ProceduralBlockKind::AlwaysFF))
-            return false;
-          const auto reset = async_reset(*t);
-          if(!process_edge(t->timing) &&
-             (!reset || std::any_of(
-                reset->resets.begin(), reset->resets.end(), [&](auto *r)
-                { return !ctx.design.steady_inputs.contains(r); })))
-            return false;
-          bool writes = false, valid = true;
-          t->stmt.visit(makeVisitor(
-            [&](auto &, const AssignmentExpression &a)
-            {
-              if(a.left().getSymbolReference() == &signal)
-              {
-                writes = true;
-                valid &= a.isNonBlocking() && !a.timingControl &&
-                         a.left().kind == ExpressionKind::NamedValue;
-              }
-            }));
-          it->second = writes && valid;
-          return it->second;
-        }
-      }
-      else if(const auto *c = writer->as_if<ContinuousAssignSymbol>())
-        assign = c->getAssignment().as_if<AssignmentExpression>();
-      if(
-        !assign || assign->op || assign->timingControl ||
-        assign->left().kind != ExpressionKind::NamedValue ||
-        assign->left().getSymbolReference() != &signal)
-        return false;
-      rhs = &assign->right();
-    }
-    bool valid = !has_effect(*rhs, false);
-    rhs->visit(makeVisitor(
-      [&](auto &, const ValueExpressionBase &ref)
-      { valid = valid && self(self, ref.symbol); },
-      [&](auto &, const CallExpression &) { valid = false; }));
-    it->second = valid;
-    return valid;
+    return cone && signal.getType().isIntegral() &&
+           cone->driven(signal, {0, signal.getType().getBitWidth() - 1});
   };
   const auto steady = [&](const Symbol &symbol)
   {
@@ -476,27 +687,40 @@ exprt sva_lowerert::disable_condition(
     const auto &input = ctx.symbols.lookup_ref(it->second);
     return input.is_input && !input.is_output;
   };
+  const auto select = [&](auto &visitor, const auto &expr)
+  {
+    if(cone && !has_effect(expr, false))
+    {
+      EvalContext eval{current.names.scope->asSymbol()};
+      const ValuePath path(expr, eval);
+      if(
+        path.rootSymbol() && path.isFullyStatic() &&
+        cone->driven(*path.rootSymbol(), path.lspBounds))
+        return;
+    }
+    visitor.visitDefault(expr);
+  };
   e.visit(makeVisitor(
+    [&](auto &v, const ElementSelectExpression &s) { select(v, s); },
+    [&](auto &v, const RangeSelectExpression &s) { select(v, s); },
     [&](auto &, const NamedValueExpression &ref)
     {
-      if(ref.symbol.kind == SymbolKind::Parameter)
+      if(ref.symbol.kind == SymbolKind::Parameter || steady(ref.symbol))
         return;
-      auto it = ctx.identifiers.find(&ref.symbol);
+      const auto it = ctx.identifiers.find(&ref.symbol);
       if(
-        (!current.names.top && !bound_input) ||
-        (bound_input && !ctx.design.input_origins.count(&ref.symbol) &&
-         !steady(ref.symbol)) ||
-        it == ctx.identifiers.end() ||
-        !ctx.symbols.lookup_ref(it->second).is_input ||
-        ctx.symbols.lookup_ref(it->second).is_output)
-      {
-        if(!driven(driven, ref.symbol))
-          ctx.timing_gap(ref.sourceRange.start(), "state-dependent disable iff");
-      }
+        !cone && (current.names.top || bound_input) &&
+        (!bound_input || ctx.design.input_origins.contains(&ref.symbol)) &&
+        it != ctx.identifiers.end() &&
+        ctx.symbols.lookup_ref(it->second).is_input &&
+        !ctx.symbols.lookup_ref(it->second).is_output)
+        return;
+      if(!driven(ref.symbol))
+        ctx.timing_gap(ref.sourceRange.start(), "state-dependent disable iff");
     },
     [&](auto &, const HierarchicalValueExpression &ref)
     {
-      if(!steady(ref.symbol))
+      if(!steady(ref.symbol) && !driven(ref.symbol))
         ctx.gap(ref.sourceRange.start(), "hierarchical disable iff");
     },
     [&](auto &visitor, const CallExpression &expr)

@@ -3,6 +3,8 @@ hier-disable.sv
 --frontend slang --slang-clock-mode multi --top main --bound 5
 ^\[main\.l\.state\] .*: REFUTED$
 ^\[main\.up_state\] .*: REFUTED$
+^\[main\.up_first\] .*: REFUTED$
+^\[main\.up_cancel\] .*: PROVED up to bound 5$
 ^EXIT=10$
 ^SIGNAL=0$
 --

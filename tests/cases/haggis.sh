@@ -750,7 +750,7 @@ EOF
     if [[ $mode == bmc ]]; then echo 'depth 4' >>test.salt; fi
     mkdir "gap-$mode"
     CRISP_DUMP_DIR=$PWD/gap-$mode run 1 gap "$PWD/no-verilator"
-    grep -Fxq 'main.other: UNSUPPORTED: hierarchical disable iff' "gap-$mode"/*
+    grep -Fxq 'main.other: UNSUPPORTED: call in disable iff' "gap-$mode"/*
     grep -Fq 'using --frontend ebmc' "gap-$mode"/*
     grep -Fq 'main.other  refuted' out
 done

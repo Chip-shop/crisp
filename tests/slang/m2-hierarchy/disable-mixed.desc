@@ -1,0 +1,7 @@
+CORE
+disable-reject.sv
+--frontend slang-strict --slang-clock-mode single --bound 4 -D MIXED
+^\[main\.bad\] .*: UNSUPPORTED: disable iff combines registers and inputs$
+^\[main\.masked\] .*: UNSUPPORTED: disable iff reads a wire without a unique driver$
+^EXIT=10$
+^SIGNAL=0$

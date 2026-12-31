@@ -23,6 +23,8 @@ const ValueSymbol *scalar_port(const PortSymbol &port)
   return value;
 }
 
+} // namespace
+
 const Scope *
 driver_scope(const Scope &scope, const analysis::AnalysisManager &am)
 {
@@ -71,7 +73,6 @@ driver_scope(const Scope &scope, const analysis::AnalysisManager &am)
   const auto *same = checked->find(array.getExternalName());
   return same ? same->as_if<GenerateBlockArraySymbol>() : nullptr;
 }
-} // namespace
 
 const Expression *port_expression(const PortConnection &connection)
 {

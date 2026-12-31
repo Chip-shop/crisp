@@ -8,7 +8,9 @@ hier-disable.sv
 ^\[main\.l\.state\] .*: REFUTED$
 ^\[main\.up\] .*: PROVED up to bound 5$
 ^\[main\.up_wrong\] .*: REFUTED$
-^\[main\.up_state\] .*: UNSUPPORTED: hierarchical disable iff$
+^\[main\.up_state\] .*: REFUTED$
+^\[main\.up_first\] .*: REFUTED$
+^\[main\.up_cancel\] .*: PROVED up to bound 5$
 ^EXIT=10$
 ^SIGNAL=0$
 --

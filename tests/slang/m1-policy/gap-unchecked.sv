@@ -1,6 +1,6 @@
 // A register with an asynchronous reset behind a wildcard case, which widens
 // the design, and one property that the slang frontend does not lower: its
-// disable condition reads the state of a child.
+// disable condition calls a user function.
 module leaf(input logic clk, rst_n, input logic [1:0] sel, output logic q);
   logic d;
   logic busy = 0;
@@ -19,10 +19,11 @@ module leaf(input logic clk, rst_n, input logic [1:0] sel, output logic q);
 endmodule
 module main(input logic clk, rst_n, input logic [1:0] sel);
   logic q;
+  function automatic logic mask(input logic x); mask = x; endfunction
   leaf l(.clk(clk), .rst_n(rst_n), .sel(sel), .q(q));
 `ifdef ASSUME
-  other: assume property (@(posedge clk) disable iff (l.busy) sel != 3);
+  other: assume property (@(posedge clk) disable iff (mask(l.busy)) sel != 3);
 `else
-  other: assert property (@(posedge clk) disable iff (l.busy) !l.busy);
+  other: assert property (@(posedge clk) disable iff (mask(l.busy)) !l.busy);
 `endif
 endmodule

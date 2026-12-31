@@ -784,7 +784,7 @@ loweringt::reset_collectort::whole_value(const Expression &e) const
 
 // Whether nested element and part selects with constant bounds name the bits
 // of a variable
-static bool static_part(const ValuePath &path, const design_indext &design)
+bool static_part(const ValuePath &path, const design_indext &design)
 {
   if(!path.isFullyStatic() || has_effect(*path.fullExpr, false, &design))
     return false;
