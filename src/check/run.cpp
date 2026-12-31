@@ -976,6 +976,7 @@ class CheckerServer {
     Deadline limit;
     int listener = -1;
     Pipe control;
+    Pipe opened;
     pid_t pid = -1;
     unsigned query = 0;
 
@@ -1118,6 +1119,10 @@ class CheckerServer {
                 // The standalone worker will report any elaboration failure.
             }
         }
+        const char mark = '1';
+        const auto ignored = ::write(opened.fd[1], &mark, 1);
+        (void)ignored;
+        opened.close_end(1);
         while (ready(listener, POLLIN)) {
             const int fd = ::accept(listener, nullptr, nullptr);
             if (fd < 0) continue;
@@ -1164,6 +1169,8 @@ public:
         try {
             for (int fd : control.fd)
                 if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) throw os_error("configure checker control");
+            for (int fd : opened.fd)
+                if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) throw os_error("configure checker ready pipe");
             if (::fcntl(listener, F_SETFD, FD_CLOEXEC) < 0 ||
                 ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0 || ::listen(listener, 16) < 0)
                 throw os_error("listen on checker socket");
@@ -1173,6 +1180,7 @@ public:
             pid = fork_group();
             if (pid == 0) {
                 control.close_end(1);
+                opened.close_end(0);
                 try {
                     Scratch tmp(scratch, "resident.XXXXXX");
                     const auto cwd = fs::current_path();
@@ -1185,6 +1193,7 @@ public:
                 ::_exit(0);
             }
             control.close_end(0);
+            opened.close_end(1);
             ::close(listener);
             listener = -1;
         } catch (...) {
@@ -1196,6 +1205,24 @@ public:
 
     CheckerServer(const CheckerServer&) = delete;
     CheckerServer& operator=(const CheckerServer&) = delete;
+
+    // Wait until the resident elaboration finishes and the accept loop is live.
+    bool wait_ready(Deadline until) {
+        if (opened.fd[0] < 0) return true;
+        pollfd p[] = {{opened.fd[0], POLLIN, 0}};
+        while (Clock::now() < until) {
+            const auto rem = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
+            const int timeout = static_cast<int>(std::clamp<long long>(rem, 1, 20));
+            const int n = ::poll(p, 1, timeout);
+            if (n > 0) {
+                opened.close_end(0);
+                return true;
+            }
+            if (n < 0 && errno != EINTR) break;
+        }
+        return false;
+    }
+
     ~CheckerServer() {
         // EOF cancels an active worker. Bound shutdown even during elaboration.
         control.close_end(1);
@@ -1408,42 +1435,51 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             std::cerr << "crisp: optional simulation failed: " << e.what() << '\n';
         }
     }
-    const auto now = Clock::now();
-    const auto left = duration<double>(deadline - now).count();
-    const auto reserve = left > 12 ? std::clamp(left * 0.3, 6., 45.) : 3.;
-    const auto budget = std::max<std::int64_t>(1, static_cast<std::int64_t>(left - reserve));
-    // Haggis starts its budget after exec and writes completed answers at expiry.
-    // Allow it to publish them before the watchdog kills the process group.
-    const auto until = std::min(deadline, now + seconds(budget) + milliseconds(500));
-    const auto base = haggis_request(task, scratch, budget, crisp, std::move(properties));
-    auto payload = base;
-    const bool extended = sim.complete && !sim.traces.empty();
-    if (extended) {
-        json_arrayt paths;
-        for (const auto& wave : sim.traces) paths.push_back(json_stringt{wave.string()});
-        json_objectt traces{{"vcds", std::move(paths)}, {"prefix", json_stringt{"crisp_sim_tb.dut."}}};
-        if (sim.inferred_reset)
-            traces["reset"] = json_objectt{
-                {"signal", json_stringt{sim.inferred_reset->signal}},
-                {"active_low", jsont::json_boolean(sim.inferred_reset->polarity == front::Polarity::low)}};
-        to_json_object(payload["search"])["positive_traces"] = std::move(traces);
-    }
-    const auto log = scratch / "haggis-stderr";
-    auto launch = [&](const json_objectt& body, bool capture) {
-        std::ofstream file(request);
-        file.exceptions(std::ios::badbit | std::ios::failbit);
-        file << body << '\n';
-        file.close();
-        return run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
-                               "--out", out.string()}, until, [&] {
-            // Only publish validated verdicts. The plugin also prints its scratch paths.
-            if (!std::freopen("/dev/null", "w", stdout)) throw os_error("redirect Haggis output");
-            if (capture && !std::freopen(log.c_str(), "w", stderr)) throw os_error("capture Haggis diagnostics");
-        });
-    };
     Wait wait;
     {
-        CheckerServer server(task, scratch, until);
+        CheckerServer server(task, scratch, deadline);
+        if (!server.wait_ready(deadline) || Clock::now() >= deadline) {
+            local.timed_out = Clock::now() >= deadline;
+            for (auto& item : pending) {
+                item.second->detail = "haggis: search timeout";
+                progress.record("haggis", *item.second);
+                if (task.haggis.value == front::ToolUse::only) progress.record("final", *item.second);
+            }
+            return;
+        }
+        const auto now = Clock::now();
+        const auto left = duration<double>(deadline - now).count();
+        const auto reserve = left > 12 ? std::clamp(left * 0.3, 6., 45.) : 3.;
+        const auto budget = std::max<std::int64_t>(1, static_cast<std::int64_t>(left - reserve));
+        // Haggis starts its budget after exec and writes completed answers at expiry.
+        // Allow it to publish them before the watchdog kills the process group.
+        const auto until = std::min(deadline, now + seconds(budget) + milliseconds(500));
+        const auto base = haggis_request(task, scratch, budget, crisp, std::move(properties));
+        auto payload = base;
+        const bool extended = sim.complete && !sim.traces.empty();
+        if (extended) {
+            json_arrayt paths;
+            for (const auto& wave : sim.traces) paths.push_back(json_stringt{wave.string()});
+            json_objectt traces{{"vcds", std::move(paths)}, {"prefix", json_stringt{"crisp_sim_tb.dut."}}};
+            if (sim.inferred_reset)
+                traces["reset"] = json_objectt{
+                    {"signal", json_stringt{sim.inferred_reset->signal}},
+                    {"active_low", jsont::json_boolean(sim.inferred_reset->polarity == front::Polarity::low)}};
+            to_json_object(payload["search"])["positive_traces"] = std::move(traces);
+        }
+        const auto log = scratch / "haggis-stderr";
+        auto launch = [&](const json_objectt& body, bool capture) {
+            std::ofstream file(request);
+            file.exceptions(std::ios::badbit | std::ios::failbit);
+            file << body << '\n';
+            file.close();
+            return run_tool(task, {executable.string(), "synthesize", "--request", request.string(),
+                                   "--out", out.string()}, until, [&] {
+                // Only publish validated verdicts. The plugin also prints its scratch paths.
+                if (!std::freopen("/dev/null", "w", stdout)) throw os_error("redirect Haggis output");
+                if (capture && !std::freopen(log.c_str(), "w", stderr)) throw os_error("capture Haggis diagnostics");
+            });
+        };
         wait = launch(payload, extended);
         if (extended && fs::is_regular_file(log)) {
             std::ifstream errors(log);
