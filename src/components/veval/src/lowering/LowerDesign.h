@@ -8,6 +8,7 @@
 #include "lowering/propagation/PropertyLowering.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@ namespace lowering {
 
 struct LoweredDesign {
     // The landings point into the edges: move a LoweredDesign, do not copy it.
+    std::set<std::string> moduleNames;
     std::vector<InstanceEdge> edges;
     std::map<irep_idt, irep_idt> aliases;
     std::vector<PropertyLanding> landings;

@@ -9,6 +9,7 @@
 #define VEVAL_FRONTEND_ELABORATEDDESIGN_H
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,9 @@ public:
     // The handler the frontend reported through. Later passes reuse it so
     // that all diagnostics come out the same way.
     message_handlert& messageHandler() const;
+
+    // Source modules, including those outside the selected hierarchy.
+    std::set<std::string> moduleNames;
 
     // Slang refused this design, and this is the native reading, where all
     // flops step together. The clocks of the design may differ.

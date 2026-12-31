@@ -733,6 +733,24 @@ run 3 hint
 echo 'veval on' >>test.salt
 run 3 wrapper
 
+# The source file must stay for the DUT. Both the usual wrapper name and
+# its first alternative are already declared, even outside the hierarchy.
+cat >wrapper.sv <<'EOF'
+module top_spec_(); endmodule
+module top(input clk, x, output reg q);
+    always @(posedge clk) q <= x;
+endmodule
+module top_spec(input clk, x);
+    wire q;
+    top u_dut(clk, x, q);
+    p: assert property (@(posedge clk) x |=> q);
+endmodule
+EOF
+sed -i 's/veval on/veval only/; /haggis only/d' test.salt
+run 0 decided
+grep -Fq 'proved in top_spec.u_dut (veval)' out
+if grep -Fq 'duplicate definition' err; then exit 1; fi
+
 # Discovery keeps the gap in the inventory. Checking it still retries native.
 for mode in pdr bmc; do
     cat >test.salt <<EOF
