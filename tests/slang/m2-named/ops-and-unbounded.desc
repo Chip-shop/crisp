@@ -1,0 +1,15 @@
+CORE
+ops-and-unbounded.sv
+--frontend slang-strict --top main --bound 5
+^\[main\.a_unbounded_capture\] .*: PROVED up to bound 5$
+^\[main\.a_star_bad\] .*: REFUTED$
+^\[main\.a_expr_ops\] .*: PROVED up to bound 5$
+^\[main\.a_sva_ops\] .*: PROVED up to bound 5$
+^\[main\.a_goto_op\] .*: PROVED up to bound 5$
+^\[main\.a_noncon_op\] .*: PROVED up to bound 5$
+^\[main\.a_strong_bad\] .*: REFUTED$
+^EXIT=10$
+^SIGNAL=0$
+--
+using --frontend ebmc
+slang frontend: unsupported
