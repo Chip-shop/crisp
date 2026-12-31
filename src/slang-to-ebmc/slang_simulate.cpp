@@ -154,12 +154,15 @@ struct PropertyBuilder {
         const auto& e = source.unwrapImplicitConversions();
         if (auto* v = e.as_if<ValueExpressionBase>(); v && v->symbol.kind != SymbolKind::Parameter &&
             v->symbol.kind != SymbolKind::EnumValue) {
+            // Slang terminates each escaped segment with a space, including the last.
             auto path = v->symbol.getHierarchicalPath();
-            if (!path.starts_with(plan.top + ".") || path.find('\\') != string::npos ||
+            if (!path.starts_with(plan.top + ".") ||
                 (v->symbol.kind != SymbolKind::Variable && v->symbol.kind != SymbolKind::Net))
                 throw Unsupported{"unprintable reference " + path};
             return dut + path.substr(plan.top.size() + 1);
         }
+        if (auto value = e.eval(context); value.isInteger())
+            return value.integer().toString(LiteralBase::Hex, true, UINT32_MAX);
         if (auto* m = e.as_if<MemberAccessExpression>()) return render(m->value()) + "." + string(m->member.name);
         if (auto* s = e.as_if<ElementSelectExpression>())
             return render(s->value()) + "[" + render(s->selector()) + "]";
@@ -170,9 +173,23 @@ struct PropertyBuilder {
                    render(s->right()) + "]";
         }
         if (auto* u = e.as_if<UnaryExpression>(); u && !OpInfo::isLValue(u->op)) {
-            auto* syntax = e.syntax ? e.syntax->as_if<PrefixUnaryExpressionSyntax>() : nullptr;
-            if (!syntax) throw Unsupported{"unprintable unary operator"};
-            return "(" + string(syntax->operatorToken.rawText()) + "(" + render(u->operand()) + "))";
+            // Slang 11 only provides OpInfo::getText for binary operators.
+            using U = UnaryOperator;
+            const char* op;
+            switch (u->op) {
+            case U::Plus: op = "+"; break;
+            case U::Minus: op = "-"; break;
+            case U::BitwiseNot: op = "~"; break;
+            case U::BitwiseAnd: op = "&"; break;
+            case U::BitwiseOr: op = "|"; break;
+            case U::BitwiseXor: op = "^"; break;
+            case U::BitwiseNand: op = "~&"; break;
+            case U::BitwiseNor: op = "~|"; break;
+            case U::BitwiseXnor: op = "~^"; break;
+            case U::LogicalNot: op = "!"; break;
+            default: throw Unsupported{"unprintable unary operator"};
+            }
+            return "(" + string(op) + "(" + render(u->operand()) + "))";
         }
         if (auto* b = e.as_if<BinaryExpression>())
             return "(" + render(b->left()) + " " + string(OpInfo::getText(b->op)) + " " + render(b->right()) + ")";
@@ -183,28 +200,46 @@ struct PropertyBuilder {
             for (auto* arg : c->operands()) args += (args.empty() ? "" : ", ") + render(*arg);
             return "{" + args + "}";
         }
+        if (auto* r = e.as_if<ReplicationExpression>())
+            return "{" + render(r->count()) + render(r->concat()) + "}";
         if (auto* i = e.as_if<InsideExpression>()) {
+            // Preserve the common comparison type Slang assigned to the entire list.
+            auto operand = [&](const Expression& arg) {
+                auto value = render(arg);
+                auto& type = *arg.type;
+                if (type.isSigned() != arg.unwrapImplicitConversions().type->isSigned())
+                    value = string(type.isSigned() ? "$signed(" : "$unsigned(") + value + ")";
+                return "(" + value + ")";
+            };
+            auto lhs = operand(i->left());
             string items;
             for (auto* item : i->rangeList()) {
-                if (!items.empty()) items += ", ";
+                if (!items.empty()) items += " || ";
                 if (auto* range = item->as_if<ValueRangeExpression>()) {
                     if (range->rangeKind != ValueRangeKind::Simple) throw Unsupported{"inside range"};
-                    items += "[" + render(range->left()) + ":" + render(range->right()) + "]";
-                } else items += render(*item);
+                    items += "(" + lhs + " >= " + operand(range->left()) + " && " +
+                             lhs + " <= " + operand(range->right()) + ")";
+                } else items += "(" + lhs + " == " + operand(*item) + ")";
             }
-            return "(" + render(i->left()) + " inside {" + items + "})";
+            return "(" + items + ")";
         }
         if (auto* c = e.as_if<CallExpression>()) {
             auto name = c->getSubroutineName();
             auto args = c->arguments();
+            if (name == "$sampled" && args.size() == 1) return render(*args.front());
             if (name == "$past" || name == "$stable" || name == "$changed" || name == "$rose" || name == "$fell") {
-                if (args.size() != 1 && !(name == "$past" && args.size() == 2 && number(*args[1]) == 1))
-                    throw Unsupported{"unsupported sampling depth or clock"};
+                auto depth = name == "$past" && args.size() == 2 ? number(*args[1]).value_or(0) :
+                             args.size() == 1 ? 1 : 0;
+                if (!depth || depth > 256) throw Unsupported{"unsupported sampling depth or clock"};
                 auto& a = *args.front();
                 auto current = render(a);
-                auto prev = save(current, a.type->getBitWidth(), a.type->isSigned());
+                auto prev = current;
+                for (unsigned n = 0; n < depth; ++n)
+                    prev = save(prev, a.type->getBitWidth(), a.type->isSigned());
                 auto valid = monitor + "past_valid";
-                if (name == "$past") return "(" + valid + " ? " + prev + " : '0)";
+                if (name == "$past")
+                    return "(" + valid + " >= " + to_string(depth) + " ? " + prev + " : type(" + prev + ")'('0))";
+                valid = "(" + valid + " != 0)";
                 if (name == "$stable" || name == "$changed")
                     return string("(") + (name == "$stable" ? "!" : "") + valid +
                            (name == "$stable" ? " || (" : " && (") + current +
@@ -220,8 +255,6 @@ struct PropertyBuilder {
         if (auto* cast = e.as_if<ConversionExpression>(); cast && e.type->isIntegral() && cast->operand().type->isIntegral())
             return string(e.type->isSigned() ? "$signed(" : "$unsigned(") + to_string(e.type->getBitWidth()) +
                    "'(" + render(cast->operand()) + "))";
-        if (auto value = e.eval(context); value.isInteger())
-            return value.integer().toString(LiteralBase::Hex, true, UINT32_MAX);
         throw Unsupported{"unprintable expression " + string(toString(e.kind))};
     }
 
@@ -251,7 +284,7 @@ struct PropertyBuilder {
             auto& arg = *c->arguments().front();
             auto name = target(arg);
             if (!name.empty())
-                holds += "if (" + guard + " && " + monitor + "past_valid) " +
+                holds += "if (" + guard + " && " + monitor + "past_valid != 0) " +
                          SimPlan::drive(name, history.at(render(arg)));
         }
         auto draw = [](uint64_t lo, uint64_t hi) {
@@ -374,6 +407,11 @@ struct PropertyBuilder {
         }
         auto failure = "((" + due + ") && !(" + result + "))";
         if (kind == AssertionKind::Assume) {
+            // A post-reset $stable can lock in the last reset draw. Try the
+            // undelayed bounds there first, then retry with only active hints.
+            auto* binary = rhs->as_if<BinaryExpression>();
+            bool bound = rhs->as_if<InsideExpression>() || (binary && OpInfo::isComparison(binary->op));
+            if (disable && !lhs && !max_delay && bound) due = "(" + due + " || prime_holds)";
             hint(*rhs, due);
             out.assume_ok += " && !" + failure;
             out.constraints += constraints;
@@ -421,8 +459,8 @@ void collect(const Design& design, SimPlan& plan) {
                     }));
                 return;
             }
-            if (i && i->assertionKind != AssertionKind::Assume) return;
             auto kind = a ? a->assertionKind : i->assertionKind;
+            if (kind == AssertionKind::Restrict) kind = AssertionKind::Assume;
             ++id;
             if (label.empty() && stmt.syntax && stmt.syntax->label)
                 label = stmt.syntax->label->name.valueText();
@@ -430,13 +468,15 @@ void collect(const Design& design, SimPlan& plan) {
                                         kind == AssertionKind::Assert ? "assert." : "cover.") + to_string(id);
             auto name = scope.asSymbol().getHierarchicalPath() + "." + label;
             try {
+                if (i && kind != AssertionKind::Assume) throw Unsupported{"immediate assertion"};
                 if (nested) throw Unsupported{"procedural control flow"};
                 if (process->procedureKind == ProceduralBlockKind::Initial || (i && i->isDeferred))
                     throw Unsupported{"initial or deferred assertion"};
                 PropertyBuilder(design, plan, scope.asSymbol(), id).build(
                     plan, scope, name, kind, a ? &a->propertySpec : nullptr, i ? &i->cond : nullptr, timing);
             } catch (const Unsupported& error) {
-                (kind == AssertionKind::Assume ? plan.skipped_assumes : plan.skipped_asserts)
+                (kind == AssertionKind::Assume ? plan.skipped_assumes :
+                 kind == AssertionKind::Assert ? plan.skipped_asserts : plan.skipped_covers)
                     .emplace_back(name, error.reason);
             }
         };

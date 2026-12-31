@@ -28,11 +28,13 @@ void emit(const front::Task& task, bool check) {
         inventory << "assume " << std::quoted(name) << ' ' << std::quoted(why) << '\n';
     for (auto& [name, why] : p.skipped_asserts)
         if (selected(name)) inventory << "skip " << std::quoted(name) << ' ' << std::quoted(why) << '\n';
+    for (auto& [name, why] : p.skipped_covers)
+        if (selected(name)) inventory << "skip_cover " << std::quoted(name) << ' ' << std::quoted(why) << '\n';
 
     const auto clk = "drive_" + p.clock;
     sv << "/*verilator tracing_off*/\nmodule crisp_sva_mon(input logic clk);\n"
-          "bit past_valid = 0;\n" << p.registers <<
-          "always_ff @(posedge clk) begin\npast_valid <= 1;\n" << p.updates <<
+          "bit [8:0] past_valid = 0;\n" << p.registers <<
+          "always_ff @(posedge clk) begin\nif (past_valid < 256) past_valid <= past_valid + 1;\n" << p.updates <<
           "end\nwire assume_ok = " << p.assume_ok << ";\n";
     string samples, triggers;
     unsigned index = 0;
@@ -74,8 +76,8 @@ function automatic longint unsigned pick(input longint unsigned lo, hi);
     default: return lo + 64'({1'b0,$urandom,$urandom} % (hi - lo + 65'd1));
   endcase
 endfunction
-int run_id, fd, cycles;
-bit failed, accepted;
+int run_id, fd, cycles, reset_left;
+bit failed, accepted, prime_holds;
 initial begin
   void'($value$plusargs("run=%d", run_id));
   fd = $fopen("events", "w");
@@ -95,12 +97,14 @@ initial begin
     auto tick = "#1 " + clk + " = 1; #1 " + clk + " = 0;\n";
     sv << clk << " = 0;\n";
     if (!p.reset.empty())
-        sv << "drive_" << p.reset << " = " << !p.active_low << ";\nrepeat (1 + run_id % 4) begin\n"
-           << tick << "end\ndrive_" << p.reset << " = " << p.active_low << ";\n";
+        sv << "drive_" << p.reset << " = " << p.active_low << "; #1;\n"
+           << "drive_" << p.reset << " = " << !p.active_low << "; #1;\n"
+              "reset_left = 1 + run_id % 4;\n";
     // Verilator can resume the first #0 in the same scheduler pass as the
     // falling edge. Start drawing in a separate delta so even attempt one settles.
-    sv << "repeat (" << (check ? task.depth->value : 256) << ") begin\n  #0;\n"
-       << backup << "  accepted = 0;\n  repeat (256) begin\n" << random << "#0;\n"
+    sv << "repeat (reset_left + " << (check ? task.depth->value : 256) << ") begin\n  #0;\n"
+       << backup << "  accepted = 0;\n  for (int attempt = 0; attempt < 256; attempt++) begin\n" << random << "#0;\n"
+       << (p.holds.empty() ? "" : "prime_holds = reset_left == 1 && attempt == 0;\n")
        << p.constraints << (p.constraints.empty() ? "" : "#0;\n")
        << p.holds << (p.holds.empty() ? "" : "#0;\n")
        << R"SV(    if (dut.crisp_shadow.assume_ok === 1'b1) begin accepted = 1; break; end
@@ -108,10 +112,15 @@ initial begin
   if (!accepted) begin
  )SV" << restore << R"SV(    #0;
     $display("CRISP_SIM_EXHAUSTED run=%0d cycle=%0d", run_id, cycles);
-    $fdisplay(fd, "exhausted %0d", cycles);
+    $fdisplay(fd, "%s %0d", reset_left > 0 ? "reset_exhausted" : "exhausted", cycles);
     break;
   end
-)SV" << samples << tick << R"SV(  cycles++;
+)SV";
+    if (!p.reset.empty())
+        sv << "  if (reset_left > 0) begin\n" << tick <<
+              "    reset_left--;\n    if (reset_left == 0) drive_" << p.reset << " = " << p.active_low <<
+              ";\n    continue;\n  end\n";
+    sv << samples << tick << R"SV(  cycles++;
   if (failed) break;
 end
 $fdisplay(fd, "cycles %0d", cycles);
@@ -157,11 +166,12 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
             inventory >> low;
             sim.inferred_reset = front::Reset{name, low ? front::Polarity::low : front::Polarity::high};
             if (check) std::cout << "  inferred_reset " << name << (low ? " low\n" : " high\n");
-        } else if (kind == "skip" || kind == "assume") {
+        } else if (kind == "skip" || kind == "skip_cover" || kind == "assume") {
             inventory >> std::quoted(reason);
-            std::cerr << "crisp: skipped " << (kind == "skip" ? "assert " : "assume ") << name << ": " << reason << '\n';
-            if (kind == "skip") skipped.push_back({name, reason, false, false, {}});
-            else partial = true;
+            if (kind == "assume") {
+                std::cerr << "crisp: skipped assume " << name << ": " << reason << '\n';
+                partial = true;
+            } else skipped.push_back({name, reason, kind == "skip_cover", false, {}});
         } else sim.properties.push_back({name, {}, kind == "cover", false, {}});
     }
     sim.properties.insert(sim.properties.end(), skipped.begin(), skipped.end());
@@ -193,8 +203,9 @@ Simulation run_sva_simulation(const front::Task& task, const fs::path& dir, Dead
                     fs::rename(dir / "trace.vcd", wave);
                     sim.traces.push_back(wave);
                 }
-            } else if (kind == "exhausted") {
-                if (check) std::cout << "CRISP_SIM_EXHAUSTED run=" << run << " cycle=" << value << '\n';
+            } else if (kind == "exhausted" || kind == "reset_exhausted") {
+                if (check) std::cout << "CRISP_SIM_EXHAUSTED run=" << run << " cycle=" << value
+                                     << (kind == "reset_exhausted" ? " during reset" : "") << '\n';
             } else if (kind == "trigger") sim.properties.at(value).triggered = true;
             else if (kind == "fail") {
                 auto& property = sim.properties.at(value);
