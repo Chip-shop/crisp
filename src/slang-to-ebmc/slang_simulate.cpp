@@ -7,6 +7,7 @@
 #include <slang/diagnostics/ExpressionsDiags.h>
 #include <slang/diagnostics/ParserDiags.h>
 #include <slang/driver/Driver.h>
+#include <slang/parsing/LexerFacts.h>
 #include <slang/syntax/SyntaxPrinter.h>
 #include <slang/syntax/SyntaxRewriter.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -23,6 +24,10 @@ using namespace slang::ast;
 using namespace slang::syntax;
 using std::string;
 using std::to_string;
+
+bool sv_keyword(std::string_view name) {
+    return parsing::LexerFacts::getKeywordTable(parsing::KeywordVersion::v1800_2023)->contains(name);
+}
 
 struct Strip : SyntaxRewriter<Strip> {
     // A generate arm can contain a single required member.
@@ -156,6 +161,7 @@ struct Bounds {
     string predicate;
 };
 using Intervals = std::map<std::tuple<string, string, bool>, Bounds>;
+using Guards = std::vector<std::pair<const Expression*, bool>>;
 
 // Build each property separately so an unsupported subtree leaves no shadow logic.
 struct PropertyBuilder {
@@ -163,8 +169,8 @@ struct PropertyBuilder {
     const SimPlan& plan;
     Intervals& intervals;
     EvalContext context;
-    string prefix, registers, updates, constraints, holds;
-    std::map<string, string> history;
+    string prefix, registers, initials, updates, constraints, holds;
+    std::map<string, string> history, cold;
 
     PropertyBuilder(const Design& d, const SimPlan& p, Intervals& ranges, const Symbol& scope, unsigned id)
         : design(d), plan(p), intervals(ranges), context(scope), prefix("p" + to_string(id) + "_") {}
@@ -179,15 +185,33 @@ struct PropertyBuilder {
         return history[expr] = monitor + name;
     }
 
+    string past(const Expression& arg, const string& current, unsigned depth) {
+        auto prev = current;
+        for (unsigned n = 0; n < depth; ++n)
+            prev = save(prev, arg.type->getBitWidth(), arg.type->isSigned());
+        // All missing samples share the same time-zero value and signed type.
+        if (!cold.contains(current)) {
+            auto name = prefix + "init" + to_string(cold.size());
+            registers += "type(" + prev + ") " + name + ";\n";
+            cold[current] = monitor + name;
+            initials += cold[current] + " = " + current + ";\n";
+        }
+        return "(" + monitor + "past_valid >= " + to_string(depth) + " ? " + prev + " : " + cold.at(current) + ")";
+    }
+
     string render(const Expression& source) {
         const auto& e = source.unwrapImplicitConversions();
         if (auto* v = e.as_if<ValueExpressionBase>(); v && v->symbol.kind != SymbolKind::Parameter &&
             v->symbol.kind != SymbolKind::EnumValue) {
-            // Slang terminates each escaped segment with a space, including the last.
+            // Slang escapes punctuation in paths, but leaves keywords bare.
             auto path = v->symbol.getHierarchicalPath();
             if (!path.starts_with(plan.top + ".") ||
                 (v->symbol.kind != SymbolKind::Variable && v->symbol.kind != SymbolKind::Net))
                 throw Unsupported{"unprintable reference " + path};
+            if (sv_keyword(v->symbol.name)) {
+                path.insert(path.size() - v->symbol.name.size(), "\\");
+                path += ' ';
+            }
             return dut + path.substr(plan.top.size() + 1);
         }
         if (auto value = e.eval(context); value.isInteger())
@@ -262,19 +286,12 @@ struct PropertyBuilder {
                 if (!depth || depth > 256) throw Unsupported{"unsupported sampling depth or clock"};
                 auto& a = *args.front();
                 auto current = render(a);
-                auto prev = current;
-                for (unsigned n = 0; n < depth; ++n)
-                    prev = save(prev, a.type->getBitWidth(), a.type->isSigned());
-                auto valid = monitor + "past_valid";
-                if (name == "$past")
-                    return "(" + valid + " >= " + to_string(depth) + " ? " + prev + " : type(" + prev + ")'('0))";
-                valid = "(" + valid + " != 0)";
+                auto prev = past(a, current, depth);
+                if (name == "$past") return prev;
                 if (name == "$stable" || name == "$changed")
-                    return string("(") + (name == "$stable" ? "!" : "") + valid +
-                           (name == "$stable" ? " || (" : " && (") + current +
-                           (name == "$stable" ? " == " : " != ") + prev + "))";
-                return "(" + valid + " && (" + prev + "[0] == " + (name == "$rose" ? "0" : "1") +
-                       ") && (1'(" + current + ") != " + prev + "[0]))";
+                    return "(" + current + (name == "$stable" ? " == " : " != ") + prev + ")";
+                return "(1'(" + prev + ") == " + (name == "$rose" ? "0" : "1") +
+                       " && 1'(" + current + ") != 1'(" + prev + "))";
             }
             if (args.size() == 1 && (name == "$onehot" || name == "$onehot0" || name == "$countones" ||
                                      name == "$signed" || name == "$unsigned" || name == "$isunknown"))
@@ -310,7 +327,7 @@ struct PropertyBuilder {
         if (auto* concat = arg.as_if<ConcatenationExpression>()) {
             for (auto* operand : concat->operands()) hold(*operand, guard);
         } else if (auto name = target(arg); !name.empty()) {
-            auto prev = save(render(arg), arg.type->getBitWidth(), arg.type->isSigned());
+            auto prev = past(arg, render(arg), 1);
             holds += "if (" + guard + ") " + SimPlan::drive(name, prev);
         }
     }
@@ -326,7 +343,7 @@ struct PropertyBuilder {
             hint(c->right(), guard + " && !(" + test + ")");
         }
         if (auto* c = e.as_if<CallExpression>(); c && c->getSubroutineName() == "$stable") {
-            hold(*c->arguments().front(), guard + " && " + monitor + "past_valid != 0");
+            hold(*c->arguments().front(), guard);
             return;
         }
         auto* u = e.as_if<UnaryExpression>();
@@ -428,10 +445,12 @@ struct PropertyBuilder {
     }
 
     void build(SimPlan& out, const Scope& scope, const string& name, AssertionKind kind,
-               const AssertionExpr* body, const Expression* rhs, const TimingControl* timing) {
+               const AssertionExpr* body, const Expression* rhs, const TimingControl* timing,
+               bool initial, const Guards& guards) {
         const Expression* disable = nullptr;
         const Expression* lhs = nullptr;
         unsigned min_delay = 0, max_delay = 0;
+        bool repeat = false;
         if (body) {
             while (true) {
                 if (auto* clock = body->as_if<ClockingAssertionExpr>()) {
@@ -443,7 +462,8 @@ struct PropertyBuilder {
                     disable = &d->condition;
                     body = &d->expr;
                 } else if (auto* simple = body->as_if<SimpleAssertionExpr>()) {
-                    auto* call = predicate(*simple).as_if<AssertionInstanceExpression>();
+                    if (simple->repetition) break;
+                    auto* call = simple->expr.as_if<AssertionInstanceExpression>();
                     if (!call) break;
                     if (!call->localVars.empty() || call->isRecursiveProperty) throw Unsupported{"local variables or recursion"};
                     body = &call->body;
@@ -463,13 +483,19 @@ struct PropertyBuilder {
                 if (!step.delay.max) throw Unsupported{"unbounded delay"};
                 if (*step.delay.max < step.delay.min || *step.delay.max > 256 - max_delay)
                     throw Unsupported{"expected an ordered delay range within 256 cycles"};
-                if (kind == AssertionKind::Assume && step.delay.min != *step.delay.max)
-                    throw Unsupported{"assume requires a fixed delay"};
                 min_delay += step.delay.min;
                 max_delay += *step.delay.max;
                 body = step.sequence;
             }
-            rhs = &predicate(*body);
+            if (auto* s = body->as_if<SimpleAssertionExpr>(); s && s->repetition && kind == AssertionKind::Assume) {
+                const auto& r = *s->repetition;
+                if (r.kind != SequenceRepetition::Consecutive || !r.range.min || r.range.max != r.range.min ||
+                    r.range.min > 256 || min_delay != max_delay || r.range.min - 1 > 256 - max_delay)
+                    throw Unsupported{"expected fixed consecutive repetition within 256 cycles at a fixed delay"};
+                max_delay += r.range.min - 1;
+                repeat = true;
+                rhs = &s->expr;
+            } else rhs = &predicate(*body);
             if (!timing)
                 if (auto* b = scope.getCompilation().getDefaultClocking(scope))
                     timing = &b->as<ClockingBlockSymbol>().getEvent();
@@ -480,43 +506,73 @@ struct PropertyBuilder {
             throw Unsupported{"different or unsupported clock"};
         auto enabled = disable ? "!(" + render(*disable) + ")" : "1'b1";
         auto trigger = enabled + (lhs ? " && (" + render(*lhs) + ")" : "");
+        if (initial) trigger += " && " + monitor + "past_valid == 0";
+        for (auto [condition, invert] : guards)
+            trigger += string(invert ? " && !(" : " && (") + render(*condition) + ")";
         auto result = render(*rhs);
         auto due = trigger;
         string window;
-        // Each stage tracks one trigger age. Only an in-window hit retires an assertion.
+        // A response retires each eligible trigger. Repetition requires every
+        // age in the window, even after a hit.
         for (unsigned age = 0; age < max_delay; ++age) {
             if (age >= min_delay) {
-                if (kind == AssertionKind::Assert) due += " && !(" + result + ")";
-                else window += "(" + due + ") || ";
+                window += "(" + due + ") || ";
+                if (!repeat && (kind == AssertionKind::Assert || kind == AssertionKind::Assume))
+                    due += " && !(" + result + ")";
             }
             due = enabled + " && " + save(due, 1);
         }
+        if (repeat) due = "(" + window + due + ")";
         auto failure = "((" + due + ") && !(" + result + "))";
         if (kind == AssertionKind::Assume) {
             // A post-reset $stable can lock in the last reset draw. Try the
             // undelayed bounds there first, then retry with only active hints.
             auto* binary = rhs->as_if<BinaryExpression>();
             bool bound = rhs->as_if<InsideExpression>() || (binary && OpInfo::isComparison(binary->op));
-            if (disable && !lhs && !max_delay && bound) due = "(" + due + " || prime_holds)";
+            if (disable && !lhs && !max_delay && !initial && guards.empty() && bound)
+                due = "(" + due + " || prime_holds)";
             hint(*rhs, due);
             out.assume_ok += " && !" + failure;
             out.constraints += constraints;
             out.holds += holds;
         } else if (kind == AssertionKind::Assert) {
+            // A reset trigger can first reach its response window on a legal edge.
+            if (!plan.reset.empty() && max_delay) trigger += " || " + window + due;
             out.checks.push_back({name, trigger, failure, false});
         } else {
             out.checks.push_back({name, "(" + window + due + ") && (" + result + ")", "0", true});
         }
         out.registers += registers;
+        out.initials += initials;
         out.updates += updates;
     }
 };
+
+// An assignment or other procedural side effect can change a guard before
+// the assumption executes. Only sample blocks made entirely of checks.
+bool checks_only(const Statement& stmt) {
+    if (auto* b = stmt.as_if<BlockStatement>())
+        return b->blockKind == StatementBlockKind::Sequential && checks_only(b->body);
+    if (auto* l = stmt.as_if<StatementList>()) {
+        for (auto* s : l->list)
+            if (!checks_only(*s)) return false;
+        return true;
+    }
+    if (auto* c = stmt.as_if<ConditionalStatement>())
+        return checks_only(c->ifTrue) && (!c->ifFalse || checks_only(*c->ifFalse));
+    return stmt.as_if<ConcurrentAssertionStatement>() || stmt.as_if<ImmediateAssertionStatement>() ||
+           stmt.as_if<EmptyStatement>();
+}
 
 void collect(const Design& design, SimPlan& plan) {
     Intervals intervals;
     unsigned id = 0;
     for (auto* process : design.processes) {
         const auto& scope = *process->getParentScope();
+        const bool initial = process->procedureKind == ProceduralBlockKind::Initial;
+        auto* clocked = process->getBody().as_if<TimedStatement>();
+        const bool safe = checks_only(clocked ? clocked->stmt : process->getBody());
+        Guards guards;
         auto walk = [&](auto&& self, const Statement& stmt, string label,
                         const TimingControl* timing, bool nested = false) -> void {
             if (auto* b = stmt.as_if<BlockStatement>()) {
@@ -530,6 +586,17 @@ void collect(const Design& design, SimPlan& plan) {
             }
             if (auto* t = stmt.as_if<TimedStatement>()) {
                 self(self, t->stmt, label, &t->timing);
+                return;
+            }
+            if (auto* c = stmt.as_if<ConditionalStatement>(); c && clocked && c->conditions.size() == 1 &&
+                !c->conditions.front().pattern && timing && timing->kind == TimingControlKind::SignalEvent) {
+                guards.emplace_back(c->conditions.front().expr, false);
+                self(self, c->ifTrue, "", timing);
+                if (c->ifFalse) {
+                    guards.back().second = true;
+                    self(self, *c->ifFalse, "", timing);
+                }
+                guards.pop_back();
                 return;
             }
             auto* a = stmt.as_if<ConcurrentAssertionStatement>();
@@ -558,11 +625,13 @@ void collect(const Design& design, SimPlan& plan) {
                 if (i && kind != AssertionKind::Assume &&
                     (!plan.clock.empty() || process->procedureKind != ProceduralBlockKind::AlwaysComb))
                     throw Unsupported{"immediate assertion"};
-                if (nested) throw Unsupported{"procedural control flow"};
-                if (process->procedureKind == ProceduralBlockKind::Initial || (i && i->isDeferred))
+                if (nested || (kind == AssertionKind::Assume ? !safe : !guards.empty()))
+                    throw Unsupported{"procedural control flow"};
+                if ((initial && (kind != AssertionKind::Assume || timing)) || (i && i->isDeferred))
                     throw Unsupported{"initial or deferred assertion"};
                 PropertyBuilder(design, plan, intervals, scope.asSymbol(), id).build(
-                    plan, scope, name, kind, a ? &a->propertySpec : nullptr, i ? &i->cond : nullptr, timing);
+                    plan, scope, name, kind, a ? &a->propertySpec : nullptr, i ? &i->cond : nullptr, timing,
+                    initial, guards);
             } catch (const Unsupported& error) {
                 (kind == AssertionKind::Assume ? plan.skipped_assumes :
                  kind == AssertionKind::Assert ? plan.skipped_asserts : plan.skipped_covers)
@@ -660,12 +729,23 @@ SimPlan plan_simulation(const front::Task& task, const std::filesystem::path& rt
         throw std::runtime_error("specify a single input clock for simulation");
     if (!plan.reset.empty() && plan.reset == plan.clock) throw std::runtime_error("invalid simulation reset");
     collect(design, plan);
+    if (sv_keyword(plan.top)) plan.top = "\\" + plan.top + " ";
     std::ofstream file(rtl);
     file.exceptions(std::ios::badbit | std::ios::failbit);
     for (auto& tree : driver.syntaxTrees) {
         auto clean = Strip{}.transform(tree);
-        file << SyntaxPrinter().setIncludeComments(false).setExpandMacros(true).setExpandIncludes(true)
-                               .print(*clean).str() << '\n';
+        // Directives are stripped after preprocessing. Escape identifiers that
+        // were legal under an older `begin_keywords dialect.
+        SyntaxPrinter printer;
+        printer.setIncludeComments(false).setExpandMacros(true).setExpandIncludes(true);
+        for (auto it = clean->root().tokens_begin(); it != clean->root().tokens_end(); ++it) {
+            auto token = *it;
+            if (token.kind == parsing::TokenKind::Identifier && sv_keyword(token.rawText())) {
+                for (auto trivia : token.trivia()) printer.print(trivia);
+                printer.append("\\").append(token.rawText()).append(" ");
+            } else printer.print(token);
+        }
+        file << printer.str() << '\n';
     }
     return plan;
 }

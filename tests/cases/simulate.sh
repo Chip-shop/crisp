@@ -34,6 +34,7 @@ module sample #(parameter MAX=3)(input clk, rst_n, hold, input [23:0] data, code
     always_ff @(posedge clk) pipe <= {pipe[0], hold};
     good_delay: assert property (disable iff (!rst_n) hold |-> ##2 pipe[1]);
     later: assume property (hold |-> ##[1:2] !hold);
+    good_width: assert property (hold |-> ##[1:2] !hold);
     good_bounds: assert property (op == SEND && data <= 7 && code inside {2,4,[7:9]});
     good_hold: assert property (disable iff (!rst_n) hold |=> data == $past(data));
     good_change: assert property (($rose(hold) || $fell(hold)) |-> $changed(hold));
@@ -43,13 +44,62 @@ endmodule
 EOF
 run 0
 grep -Fq 'inferred_reset rst_n low' out
-grep -Fq 'skipped assume sample.later: assume requires a fixed delay' err
-[[ $(grep -c 'passed .*8x64 legal cycles' out) == 5 ]]
+[[ ! -s err ]]
+[[ $(grep -c 'passed .*8x64 legal cycles' out) == 6 ]]
 grep -q 'good_delay .* triggered' out
 grep -q 'good_hold .* triggered' out
 grep -q 'good_idle .* not triggered' out
 
 sed -i '/^param /d; /^properties /d' test.salt
+cat >sample.sv <<'EOF'
+module sample(input clk, x);
+    later: assume property (@(posedge clk) 1 |-> ##[1:$] x);
+    fails: assert property (@(posedge clk) 0);
+endmodule
+EOF
+run 3
+grep -Fq 'skipped assume sample.later: unbounded delay' err
+grep -q 'sample.fails  unknown .*sample.fails.vcd .*unconfirmed.*assumptions were skipped' out
+grep -Fq '$enddefinitions' crisp-out/test/sample.fails.vcd
+grep -Fq $'final\tsample.fails\t\tunknown\t' "$(sed -n 's/^  progress  //p' out)"
+
+cat >sample.sv <<'EOF'
+module sample(input clk, en, input bit line, input [31:0] word);
+    default clocking cb @(posedge clk); endclocking
+    int n = -3;
+    always_ff @(posedge clk) n <= n + 1;
+    initial assume (line);
+    initial assume property (word == 12345);
+    always @(posedge clk) if (n > -3) begin
+        if (en) assume property (word == 67890);
+        else assume property (word == 42);
+    end
+    assume property ($changed(line) |=> $stable(line)[*2]);
+    legal: assert property (word == (n == -3 ? 12345 : en ? 67890 : 42));
+    pulse: assert property (n < 0 |-> line);
+    cold: assert property (n < -1 |-> $past(n, 2) == -3);
+    released: cover property (!line);
+endmodule
+EOF
+run 0
+[[ ! -s err ]]
+[[ $(grep -c 'passed .*8x64 legal cycles  triggered' out) == 3 ]]
+grep -Fq 'sample.released  covered' out
+
+cat >sample.sv <<'EOF'
+`begin_keywords "1364-2001"
+module sample(input clk, bit, output reg q);
+    always @(posedge clk) q <= bit;
+endmodule
+`end_keywords
+module observer(input clk, q);
+    follows: assert property (@(posedge clk) 1 |=> q == $past(sample.\bit ));
+endmodule
+bind sample observer obs(clk, q);
+EOF
+run 0
+grep -q 'sample.obs.follows  passed .*8x64 legal cycles  triggered' out
+
 cat >sample.sv <<'EOF'
 typedef struct packed { logic [15:0] data; logic flag; } word_t;
 module sample(input clk, input word_t words[2]);
@@ -184,13 +234,24 @@ module sample(input clk, rst_n, input [3:0] cfg, strap);
     assume property ($stable(cfg));
     latched: assert property (mode == 3 && strap == 3);
     history: assert property (q == 5 && $past(q) == 5 && $past(cfg) == cfg);
+    carried: assert property (disable iff (0) !rst_n |=> q == 5);
+    cancelled: assert property (!rst_n |=> 0);
 endmodule
 EOF
 run 0
-[[ $(grep -c 'passed .*8x64 legal cycles' out) == 2 ]]
+[[ $(grep -c 'passed .*8x64 legal cycles' out) == 4 ]]
+grep -q 'sample.carried  passed .*  triggered$' out
+grep -q 'sample.cancelled  passed .*not triggered' out
 
 cat >sample.sv <<'EOF'
 module sample(input clk, a);
+    bit tmp;
+    always @(posedge clk) begin
+        tmp = a;
+        if (tmp) unsafe_guard: assume property (a);
+        tmp = 0;
+    end
+    always @(posedge clk) repeat (2) looped: assume property (a);
     always @(posedge clk) begin
         direct: assert (!a);
         if (a) nested: assert (!a);
@@ -200,6 +261,9 @@ endmodule
 EOF
 run 3
 grep -Fq 'sample.kept  passed' out
+for prop in unsafe_guard looped; do
+    grep -Fq "skipped assume sample.$prop: procedural control flow" err
+done
 for prop in direct nested; do
     grep -Fq "skipped assert sample.$prop: immediate assertion" err
     grep -q "sample.$prop  unknown .*unchecked" out
