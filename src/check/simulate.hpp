@@ -14,7 +14,7 @@ struct Simulation {
     std::vector<std::filesystem::path> traces;
     std::optional<front::Reset> inferred_reset;
     std::uint64_t cycles = 0;
-    bool complete = false;
+    bool complete = false, exhausted = false;
 };
 
 Simulation run_sva_simulation(const front::Task&, const std::filesystem::path&, Deadline, bool check_asserts);

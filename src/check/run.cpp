@@ -1566,8 +1566,8 @@ void print_line(const Property& p, Summary& summary, Clock::time_point start, st
 void run_simulate(const front::Task& task, const fs::path& scratch, Deadline deadline,
                   TaskProgress& progress, Summary& summary, Clock::time_point start) {
     auto sim = run_sva_simulation(task, scratch, deadline, true);
-    auto cycles = (sim.cycles == 8 * task.depth->value ? "8x" + std::to_string(task.depth->value)
-                                                      : std::to_string(sim.cycles)) + " legal cycles";
+    const bool full_depth = sim.cycles == 8 * task.depth->value;
+    auto cycles = (full_depth ? "8x" + std::to_string(task.depth->value) : std::to_string(sim.cycles)) + " legal cycles";
     if (sim.properties.empty()) {
         summary.incomplete = true;
         std::cout << "  no assertions checked, " << cycles << '\n';
@@ -1593,11 +1593,11 @@ void run_simulate(const front::Task& task, const fs::path& scratch, Deadline dea
             const bool shared = --remaining.at(result.witness) != 0;
             line.detail = publish_file(result.witness, wave, deadline, shared) ? wave.string() : "witness unavailable";
         } else if (result.skipped.empty()) {
-            if (sim.cycles) {
+            line.detail = sim.exhausted ? "exhausted assumptions after " + cycles : cycles;
+            if (full_depth) {
                 line.status = "passed";
                 line.vacuity = result.triggered ? "triggered" : "not triggered within " + cycles;
             }
-            line.detail = cycles;
         }
         progress.record("final", line);
         print_line(line, summary, start);

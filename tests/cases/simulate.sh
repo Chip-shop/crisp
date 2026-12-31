@@ -98,6 +98,10 @@ module sample(input clk);
     early: cover property (a |-> ##[1:3] a);
     reset_hit: cover property (disable iff (rst) a |-> ##[1:3] t == 3);
     overlap: assert property (t <= 1 |-> ##[1:3] t == 1);
+    before_min: assert property (a |-> ##[1:3] a);
+    after_max: assert property (a |-> ##[1:3] t == 4);
+    shifted_miss: assert property (a |=> ##[0:2] a);
+    too_long: assert property (a |=> ##[1:256] a);
 endmodule
 EOF
 run 1
@@ -110,16 +114,6 @@ grep -Fq 'sample.standalone  covered' out
 grep -Fq 'sample.early  not covered' out
 grep -Fq 'sample.reset_hit  not covered' out
 
-# Simulation stops on the first failing cycle, so check earlier deadlines separately.
-sed -i '/endmodule/d' sample.sv
-cat >>sample.sv <<'EOF'
-    before_min: assert property (a |-> ##[1:3] a);
-    after_max: assert property (a |-> ##[1:3] t == 4);
-    shifted_miss: assert property (a |=> ##[0:2] a);
-    too_long: assert property (a |=> ##[1:256] a);
-endmodule
-EOF
-run 1
 grep -Fq 'skipped assert sample.too_long: expected an ordered delay range within 256 cycles' err
 for prop in before_min after_max shifted_miss; do
     grep -Fq "CRISP_SIM_FAIL prop=sample.$prop run=0 cycle=3" out
@@ -127,6 +121,9 @@ done
 
 cat >sample.sv <<'EOF'
 module sample(input clk);
+    int n = 0;
+    always_ff @(posedge clk) n <= n + 1;
+    late: assert property (@(posedge clk) n != 40);
     bad_a: assert property (@(posedge clk) 0);
     bad_b: assert property (@(posedge clk) 0);
     good: assert property (@(posedge clk) 1);
@@ -139,12 +136,18 @@ for prop in sample.bad_a sample.bad_b; do
     grep -Fq "$prop  refuted" out
     grep -Fq $'final\t'"$prop"$'\t\trefuted\t' "$journal"
 done
-grep -Fq 'sample.good  passed' out
+grep -q 'sample.good  passed .*8x64 legal cycles' out
+grep -Fq 'CRISP_SIM_FAIL prop=sample.late run=0 cycle=40' out
+[[ $(grep -c 'CRISP_SIM_FAIL prop=sample.bad_a ' out) == 8 ]]
 grep -Fq $'final\tsample.good\t\tpassed\t' "$journal"
 a=crisp-out/test/sample.bad_a.vcd
 b=crisp-out/test/sample.bad_b.vcd
 [[ -s $a && -s $b && ! $a -ef $b ]]
 cmp "$a" "$b"
+late=crisp-out/test/sample.late.vcd
+[[ ! $late -ef $a && ! $late -ef $b ]]
+cmp "$a" "$late"
+grep -Fxq '#81' "$late"
 
 cat >sample.sv <<'EOF'
 module sample #(parameter logic [3:0] MASK = 5)(input clk, input signed [7:0] x, input v);
@@ -201,6 +204,68 @@ for prop in direct nested; do
     grep -Fq "skipped assert sample.$prop: immediate assertion" err
     grep -q "sample.$prop  unknown .*unchecked" out
 done
+
+# A later repair enables a decoded guard. Exercise both signed intervals and holds.
+cat >sample.sv <<'EOF'
+module sample(input CLK_i, rst_ni, input [31:0] data, tag, x, payload, input signed [31:0] b,
+              input [7:0] op, input en, off, input [15:0] flags);
+    default clocking cb @(posedge CLK_i); endclocking
+    default disable iff (!rst_ni);
+    wire load = op == 8'ha5;
+    assume property (load |-> 16'hcafe == tag[31:16]);
+    assume property (op == 8'ha5);
+    assume property (en && !off && flags[0] && ~flags[1]);
+    assume property (flags[15:2] inside {14'd942});
+    assume property (1 |=> $stable({data, tag[15:0]}));
+    assume property (1 |=> $past(payload, 1) == payload);
+    assume property (b >= -100 && 100 >= b);
+    assume property ($signed(x) >= -100);
+    assume property ($signed(x) <= 100);
+    interior: cover property (b > -100 && b < -1 && $signed(x) > 7);
+    legal: assert property (load && tag[31:16] == 16'hcafe && en && !off && flags == 3769);
+endmodule
+EOF
+run 0
+grep -Fq 'inferred_reset rst_ni low' out
+grep -Fq 'sample.interior  covered' out
+grep -q 'sample.legal  passed .*8x64 legal cycles' out
+
+# Keep default clocking for sampled values outside properties.
+cat >sample.sv <<'EOF'
+module sample(input clk_i, rst_i, input \data.in );
+    default clocking cb @(posedge clk_i); endclocking
+    // Verilator should never parse this as a directive.
+    wire old = $past(\data.in );
+    logic q;
+    always_ff @(posedge clk_i or posedge rst_i) q <= rst_i ? 0 : \data.in ;
+    follows: assert property (disable iff (rst_i) 1 |=> q == old);
+endmodule
+EOF
+run 0
+grep -Fq 'inferred_reset rst_i high' out
+grep -q 'sample.follows  passed .*8x64 legal cycles  triggered' out
+
+cat >sample.sv <<'EOF'
+module sample(input a, output b);
+    assign b = a;
+    same: assert property (a |-> b);
+    always_comb direct: assert (a == b);
+endmodule
+EOF
+run 0
+grep -q 'sample.same  passed .*8x64 legal cycles  triggered' out
+grep -q 'sample.direct  passed .*8x64 legal cycles  triggered' out
+
+cat >sample.sv <<'EOF'
+module sample(input clk);
+    int n = 0;
+    always_ff @(posedge clk) n <= n + 1;
+    assume property (@(posedge clk) n < 3);
+    short_run: assert property (@(posedge clk) n < 4);
+endmodule
+EOF
+run 3
+grep -q 'short_run  unknown .*exhausted assumptions after 24 legal cycles' out
 
 cat >sample.sv <<'EOF'
 module sample(input clk, rst_n, x);

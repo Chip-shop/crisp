@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../front/front.hpp"
+#include <map>
 
 namespace crisp::check {
 
@@ -20,7 +21,11 @@ struct SimPlan {
     };
     std::string top, clock, reset;
     bool active_low = false, inferred_reset = false;
-    std::vector<std::string> ports;
+    // Index the harness signals so escaped names cannot collide after sanitizing.
+    std::map<std::string, std::string> ports;
+    std::string signal(const std::string& port) const {
+        return port.empty() ? "" : ports.at(port);
+    }
     std::vector<Leaf> inputs;
     std::vector<Check> checks;
     std::vector<std::pair<std::string, std::string>> skipped_assumes, skipped_asserts, skipped_covers;
