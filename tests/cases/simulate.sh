@@ -147,6 +147,62 @@ b=crisp-out/test/sample.bad_b.vcd
 cmp "$a" "$b"
 
 cat >sample.sv <<'EOF'
+module sample #(parameter logic [3:0] MASK = 5)(input clk, input signed [7:0] x, input v);
+    wire \sub.valid = v;
+    logic signed [7:0] q1 = 0, q2 = 0;
+    always_ff @(posedge clk) begin q1 <= x; q2 <= q1; end
+    default clocking cb @(posedge clk); endclocking
+    assume property (x inside {[-8'sd100:8'sd100]});
+    bounds: assert property (x >= -100 && x <= 100);
+    negative: cover property (x < 0);
+    signed_range: assert property (x inside {[-8'sd100:8'sd100]});
+    signed_prev: assert property (q1 < 0 |-> $past(x) < 0);
+    delay: assert property (q2 == $past(x, 2));
+    escaped: assert property (\sub.valid == $sampled(v));
+    forms: assert property (MASK[0] && MASK[3:2] == 1 && $bits(x) == 8 && $size(x) == 8 &&
+                            x[$clog2(8)-1:0] <= 7 && (&{8{v}}) == v);
+    pulse: cover property (v ##1 !v);
+endmodule
+EOF
+run 0
+[[ $(grep -c 'passed .*8x64 legal cycles' out) == 6 ]]
+grep -Fq 'sample.negative  covered' out
+grep -Fq 'skipped cover sample.pulse: multi-element consequent' err
+
+cat >sample.sv <<'EOF'
+module sample(input clk, rst_n, input [3:0] cfg, strap);
+    logic [3:0] mode, q;
+    always_ff @(posedge clk) if (!rst_n) mode <= strap;
+    always_ff @(posedge clk or negedge rst_n) if (!rst_n) q <= 5;
+    default clocking cb @(posedge clk); endclocking
+    default disable iff (!rst_n);
+    restrict property (disable iff (0) strap == 3);
+    assume property (cfg inside {[1:2]});
+    assume property ($stable(cfg));
+    latched: assert property (mode == 3 && strap == 3);
+    history: assert property (q == 5 && $past(q) == 5 && $past(cfg) == cfg);
+endmodule
+EOF
+run 0
+[[ $(grep -c 'passed .*8x64 legal cycles' out) == 2 ]]
+
+cat >sample.sv <<'EOF'
+module sample(input clk, a);
+    always @(posedge clk) begin
+        direct: assert (!a);
+        if (a) nested: assert (!a);
+    end
+    kept: assert property (@(posedge clk) (!a) || a);
+endmodule
+EOF
+run 3
+grep -Fq 'sample.kept  passed' out
+for prop in direct nested; do
+    grep -Fq "skipped assert sample.$prop: immediate assertion" err
+    grep -q "sample.$prop  unknown .*unchecked" out
+done
+
+cat >sample.sv <<'EOF'
 module sample(input clk, rst_n, x);
     always_comb assume (!x);
     assume property (@(posedge clk) x);
@@ -154,7 +210,7 @@ module sample(input clk, rst_n, x);
 endmodule
 EOF
 run 3
-grep -Fq 'CRISP_SIM_EXHAUSTED run=0 cycle=0' out
+grep -Fq 'CRISP_SIM_EXHAUSTED run=0 cycle=0 during reset' out
 grep -q 'safe  unknown .*0 legal cycles  unchecked' out
 
 sed -i '/always_comb/d' sample.sv

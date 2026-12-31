@@ -1577,6 +1577,11 @@ void run_simulate(const front::Task& task, const fs::path& scratch, Deadline dea
     for (const auto& result : sim.properties)
         if (!result.cover && !result.witness.empty()) ++remaining[result.witness];
     for (const auto& result : sim.properties) {
+        if (!result.skipped.empty()) {
+            std::cerr << "crisp: skipped " << (result.cover ? "cover " : "assert ")
+                      << result.name << ": " << result.skipped << '\n';
+            if (result.cover) continue;
+        }
         if (result.cover) {
             std::cout << "  " << result.name << (result.triggered ? "  covered" : "  not covered") << '\n';
             continue;

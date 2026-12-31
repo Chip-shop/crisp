@@ -23,7 +23,7 @@ struct SimPlan {
     std::vector<std::string> ports;
     std::vector<Leaf> inputs;
     std::vector<Check> checks;
-    std::vector<std::pair<std::string, std::string>> skipped_assumes, skipped_asserts;
+    std::vector<std::pair<std::string, std::string>> skipped_assumes, skipped_asserts, skipped_covers;
     std::string registers, updates, constraints, holds, assume_ok = "1'b1";
 };
 
