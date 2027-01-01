@@ -253,8 +253,23 @@ public:
     std::map<key, std::size_t> by_roots;
     for(const auto &[name, p] : graph.properties)
     {
-      if(module_assertion(p->as<ProceduralBlockSymbol>())->assertionKind !=
-         AssertionKind::Assert)
+      const auto *assertion = module_assertion(p->as<ProceduralBlockSymbol>());
+      if(assertion->assertionKind != AssertionKind::Assert)
+        continue;
+      // Different history depths or temporal support can make lowering a
+      // sibling fail. Share only stateless predicates on a common clock.
+      const auto &spec = assertion->propertySpec;
+      const auto *clock = spec.as_if<ClockingAssertionExpr>();
+      const auto &timed = clock ? clock->expr : spec;
+      const auto *guard = timed.as_if<DisableIffAssertionExpr>();
+      if(guard && !reset_test(guard->condition, true) &&
+         !reset_test(guard->condition, false))
+        continue;
+      const auto &body = guard ? guard->expr : timed;
+      const auto *b = body.as_if<BinaryAssertionExpr>();
+      if(!state_predicate(body) &&
+         !(b && b->op == BinaryAssertionOperator::OverlappedImplication &&
+           state_predicate(b->left) && state_predicate(b->right)))
         continue;
       const auto reads = [p](const auto &map)
       {

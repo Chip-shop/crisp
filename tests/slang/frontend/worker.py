@@ -137,6 +137,7 @@ endmodule
     assert "Reusing resident cone" in hit.read_text()
     assert "Reusing resident cone" not in miss.read_text()
     assert "Slang cone: 1 boundary signals" in log.read_text()
+    assert [p["name"] for p in whole["properties"] if p["status"] != "ASSUMED"] == ["main.direct"]
     for reply, name, expected in [(refined, "good", "PROVED"), (bad, "bad", "REFUTED"),
                                   (cut, "direct", "REFUTED"), (whole, "direct", "PROVED"),
                                   (opposite, "opposite", "REFUTED"),
@@ -148,6 +149,15 @@ endmodule
         assert result["status"] == expected, reply
         if expected == "REFUTED":
             assert result["witness_certificate"] == "LASSO"
+
+    # A temporal sibling with the same operands can be outside the supported
+    # fragment. It must not be lowered for the combinational proof.
+    source.write_text(source.read_text().replace("  direct:", """
+  historical: assert property (@(posedge clk) 1'b1 |=> $past(z));
+  direct:"""))
+    opened, proof = run(strict, design(["--lazy-elaboration"], str(source)), goal("direct"))
+    assert opened["ok"] and proof["ok"], (opened, proof)
+    assert next(p for p in proof["properties"] if p["name"] == "main.direct")["status"] == "PROVED"
 
 # A discarded pull net must not supply a constant on the predicate slice.
 with tempfile.TemporaryDirectory(dir=".") as tmp:
