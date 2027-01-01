@@ -4680,19 +4680,22 @@ TEST_CASE(
   const auto path = fixture();
   std::ofstream(path) << R"(
 module main(input wire clk, rst, d);
-  logic source, spare;
+  logic source, spare, assertion_mask, assumption_mask;
+  always_ff @(posedge clk) assertion_mask <= source;
+  always_ff @(posedge clk) assumption_mask <= d;
   always_ff @(posedge clk) source <= d;
   always_ff @(posedge clk) spare <= !d;
   wire \data[0] ;
   assign \data[0] = source;
   \check[0] : assert property (@(posedge clk) disable iff (rst) \data[0] );
-  seen: cover property (@(posedge clk) spare);
-  env: assume property (@(posedge clk) d == spare);
+  seen: cover property (@(posedge clk) disable iff (rst || assertion_mask) spare);
+  env: assume property (@(posedge clk) disable iff (assumption_mask) d == spare);
 endmodule
 )";
   const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
   cmdlinet cmd;
-  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):"));
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):(show-properties)"));
+  cmd.set("show-properties");
   null_message_handlert messages;
   auto design = find_typed_frontend("slang")->open_lazy(cmd, messages);
   const auto &snapshot = *design;
@@ -4706,6 +4709,8 @@ endmodule
   for(const auto *name : {"check[0]", "seen", "env"})
     CHECK(all.symbol_table.has_symbol(std::string("Verilog::$root.main.") + name));
   CHECK_FALSE(all.symbol_table.has_symbol(source));
+  CHECK(all.abstract_symbols.count("Verilog::$root.main.assertion_mask"));
+  CHECK_FALSE(all.abstract_symbols.count("Verilog::$root.main.assumption_mask"));
   CHECK(all.abstract_symbols.count("Verilog::$root.main.spare"));
 
   register_language(new_verilog_language);
@@ -4734,6 +4739,11 @@ endmodule
   };
   const auto inventory = ledger(false);
   CHECK(inventory == ledger(true));
+
+  query.properties = {"main.seen"};
+  auto probe = snapshot.lower(query, messages, nullptr);
+  CHECK(probe.symbol_table.has_symbol(source));
+  CHECK_FALSE(probe.abstract_symbols.count("Verilog::$root.main.assertion_mask"));
 
   query.predicate_only = false;
   query.properties = {R"(main.\check[0] )"};

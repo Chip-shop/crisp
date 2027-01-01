@@ -306,7 +306,7 @@ public:
     // to re-enter this function. Parallel solvers need separate processes.
     static std::recursive_mutex lowering_mutex;
     const std::lock_guard guard{lowering_mutex};
-    auto cone = graph.select(query);
+    auto cone = graph.select(query, cmd.isset("show-properties"));
     for(;;)
     {
       try

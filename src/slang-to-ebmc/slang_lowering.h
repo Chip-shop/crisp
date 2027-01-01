@@ -45,13 +45,13 @@ struct slang_dependenciest
   std::unordered_map<std::string, const Symbol *> signals, properties;
   std::vector<const InstanceSymbol *> instances;
   std::vector<const Symbol *> assumptions, procedural_checks;
-  std::unordered_map<const Symbol *, std::vector<const Symbol *>> controls;
+  std::unordered_map<const Symbol *, std::vector<const Symbol *>> controls, sampling;
   std::unordered_set<const Symbol *> guarded;
   std::unordered_set<const Symbol *> opaque;
   bool supported = true, external_data = false;
 
   void build(const InstanceSymbol &);
-  std::optional<slang_conet> select(const typed_frontend_queryt &) const;
+  std::optional<slang_conet> select(const typed_frontend_queryt &, bool listing) const;
 };
 
 std::pair<std::string, std::set<std::string>>

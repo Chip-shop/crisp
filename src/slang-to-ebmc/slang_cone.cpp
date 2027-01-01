@@ -104,7 +104,8 @@ void slang_dependenciest::build(const InstanceSymbol &top)
   };
   const auto index_item = [&](const Symbol &item, const auto &node)
   {
-    bool control = false;
+    const auto *process = item.as_if<ProceduralBlockSymbol>();
+    bool control = false, clock = false;
     const auto reference = [&](const Symbol &s)
     {
       if(s.kind == SymbolKind::ClockVar || s.kind == SymbolKind::ModportPort)
@@ -114,6 +115,8 @@ void slang_dependenciest::build(const InstanceSymbol &top)
         dependencies[&item].push_back(&s);
         if(control)
           controls[&item].push_back(&s);
+        if(clock && process && process->isFromAssertion)
+          sampling[&item].push_back(&s);
       }
     };
     auto visitor = makeVisitor(
@@ -186,8 +189,10 @@ void slang_dependenciest::build(const InstanceSymbol &top)
         if(clocking_reference(event))
           opaque.insert(&item);
         const auto outer = control;
-        control = true;
+        const auto outer_clock = clock;
+        control = clock = true;
         v.visitDefault(event);
+        clock = outer_clock;
         control = outer;
       },
       [&](auto &v, const ImmediateAssertionStatement &a)
@@ -412,7 +417,7 @@ void slang_dependenciest::build(const InstanceSymbol &top)
 }
 
 std::optional<slang_conet>
-slang_dependenciest::select(const typed_frontend_queryt &query) const
+slang_dependenciest::select(const typed_frontend_queryt &query, bool listing) const
 {
   const bool inventory = query.predicate_only && query.properties.empty();
   if(query.full || !supported || (query.properties.empty() && !inventory))
@@ -471,8 +476,15 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
     // Immediate checks may share a process with procedural assignments.
     // Keep the whole process including its data and control dependencies.
     work.insert(work.end(), procedural_checks.begin(), procedural_checks.end());
+    // The assumption loop below retains every disable driver needed to
+    // settle the original expressions for the composition ledger.
     for(const auto &[name, p] : properties)
-      roots.push_back(p);
+    {
+      const auto kind =
+        module_assertion(p->as<ProceduralBlockSymbol>())->assertionKind;
+      if(kind != AssertionKind::Assume && kind != AssertionKind::Restrict)
+        roots.push_back(p);
+    }
   }
   for(const auto &name : query.properties)
   {
@@ -491,11 +503,11 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
   {
     if(query.predicate_only || (try_guard && guarded.contains(p)))
     {
-      // An input guard can discharge the check independently of data.
-      // Close the clock and disable cones before testing containment.
+      // Only the unfiltered name inventory can leave assertion-only
+      // disable operands open. A solve needs the settled post-edge value.
       cone.live.insert(p);
       add(boundary, dependencies, p);
-      add(work, controls, p);
+      add(work, inventory && listing ? sampling : controls, p);
     }
     else
       work.push_back(p);
@@ -540,8 +552,9 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
   }
   // A disable condition can depend on post-edge register values. A cut
   // inside it is sensitive to whether settling precedes or follows cutting.
-  for(const auto *p : roots)
-    add(work, controls, p);
+  if(!cuts.empty())
+    for(const auto *p : roots)
+      add(work, controls, p);
   if(!cuts.empty() && !work.empty())
   {
     std::unordered_set<const Symbol *> seen;
