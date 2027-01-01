@@ -292,7 +292,7 @@ public:
     }
 
     Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
-                EngineRun operation, const std::vector<std::string>& cuts = {}, int client = -1, int control = -1) {
+                EngineRun operation, const std::vector<std::string>& cuts = {}, int client = -1, int control = -1) try {
         if (operation == EngineRun::search) {
             if (pid_ <= 0) return Outcome::fallback;
         } else {
@@ -349,6 +349,10 @@ public:
                 return Outcome::timed_out;
             }
         }
+    } catch (...) {
+        // A partial reply must never be consumed by the next request.
+        close();
+        throw;
     }
 
     void close() {
