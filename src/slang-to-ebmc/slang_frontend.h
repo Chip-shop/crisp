@@ -22,6 +22,9 @@ public:
   void resolve_options(cmdlinet &) const override;
   void check_options(const cmdlinet &) const override;
 
+  std::unique_ptr<typed_frontend_designt>
+  open_lazy(const cmdlinet &, message_handlert &) override;
+
   std::optional<verilog_elaborationt> elaborate(
     const cmdlinet &,
     message_handlert &,

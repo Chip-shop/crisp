@@ -89,3 +89,53 @@ opened, inherited, override = run(
 assert opened["ok"]
 assert inherited["properties"][-1]["status"] == "PROVED_WITH_BOUND"
 assert override["properties"][-1]["status"] == "REFUTED"
+
+# A deferred assumption refers to a supplier outside the initial goal.
+# Its driver must return on demand. The cut and injected assumptions must
+# disappear between checks on the same snapshot.
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    source = Path(tmp) / "cone.sv"
+    source.write_text(r"""
+module leaf(output wire y);
+  assign y = 1'b1;
+endmodule
+module main(input wire clk, x, d);
+  wire w, z;
+  leaf src(w);
+  leaf other(z);
+  bit saved = 1;
+  always_ff @(posedge clk) saved <= 1;
+  state_check: assert property (@(posedge clk) saved);
+  only: assume property (@(posedge clk) x == src.y);
+  good: assert property (@(posedge clk) x);
+  bad: assert property (@(posedge clk) !x);
+  direct: assert property (@(posedge clk) z);
+  local_check: assert property (@(posedge clk) d);
+endmodule
+""")
+
+    def goal(name, *extra):
+        return dict(op="check", args=["--new-ic3", "--coi", "--coi-lazy-assumptions",
+                                     "--property", "main." + name, *extra])
+
+    log = Path(tmp) / "refine.log"
+    given = {"module": "main", "item": "given: assume property (@(posedge clk) d);"}
+    opened, refined, bad, cut, whole, pinned, free, state_cut, state, glob = run(
+        strict, design(["--lazy-elaboration"], str(source)),
+        dict(goal("good"), log=str(log)), goal("bad"),
+        goal("direct", "--cutpoint", "main.z"), goal("direct"),
+        dict(goal("local_check"), inject=[given]), goal("local_check"),
+        goal("state_check", "--cutpoint", "main.saved"), goal("state_check"),
+        goal("direct", "--cutpoint", "main.z*"))
+    assert opened["ok"]
+    assert "Slang cone: 1 boundary signals" in log.read_text()
+    for reply, name, expected in [(refined, "good", "PROVED"), (bad, "bad", "REFUTED"),
+                                  (cut, "direct", "REFUTED"), (whole, "direct", "PROVED"),
+                                  (pinned, "local_check", "PROVED"), (free, "local_check", "REFUTED"),
+                                  (state_cut, "state_check", "REFUTED"), (state, "state_check", "PROVED"),
+                                  (glob, "direct", "REFUTED")]:
+        assert reply["ok"], reply
+        [result] = [p for p in reply["properties"] if p["name"] == "main." + name]
+        assert result["status"] == expected, reply
+        if expected == "REFUTED":
+            assert result["witness_certificate"] == "LASSO"

@@ -10,6 +10,7 @@
 #include <slang/ast/types/NetType.h>
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxPrinter.h>
+#include <slang/util/ScopeGuard.h>
 #include <verilog/aval_bval_encoding.h>
 #include <verilog/convert_literals.h>
 #include <verilog/verilog_bind.h>
@@ -443,6 +444,15 @@ void loweringt::declare(
   }
   if(port)
     declare_port(s, *port, result, declarations.type.ports());
+  if(
+    cone && (s.kind == SymbolKind::Variable || net) &&
+    !cone->live.contains(&s) && !ctx.design.top_inputs.contains(&s))
+  {
+    // An unwritten variable gets next(v)=v in convert_initial_values.
+    // A boxed driver must be able to choose a new value on every edge.
+    result.is_lvalue = false;
+    abstract_symbols->insert(result.name);
+  }
   if(ctx.semantics.four_state && !formal_choice(result.type).empty())
     ctx.gap(at, "formal choice with --four-state");
   if(const auto *p = s.as_if<ParameterSymbol>())
@@ -1574,8 +1584,9 @@ void loweringt::declare_modules(
       !port->internalSymbol->getDeclaredType())
       ctx.gap(p->location, "port " + std::string(p->name));
     declare(port->internalSymbol->as<ValueSymbol>(), port, declarations);
-    builder.index_port(
-      instance, *port, ctx.identifiers.at(port->internalSymbol));
+    if(!cone)
+      builder.index_port(
+        instance, *port, ctx.identifiers.at(port->internalSymbol));
   }
   if(!builder.clocks || !builder.clocks->replaces(instance))
     members(instance.body, &declarations);
@@ -1904,7 +1915,9 @@ void loweringt::instance_item(
           port->getInternalExpr() ? port : port->internalSymbol))
         .symbol_expr();
     exprt value = nil_exprt{};
-    if(actual)
+    // Preserve the positional arity of open boundary ports.
+    const bool connected = !cone || cone->live.contains(port);
+    if(connected && actual)
     {
       if(port->direction != ArgumentDirection::In)
         if(const auto *assignment = actual->as_if<AssignmentExpression>())
@@ -1937,7 +1950,7 @@ void loweringt::instance_item(
             : "aggregate or enum output port conversion");
     }
     else if(
-      port->direction == ArgumentDirection::In &&
+      connected && port->direction == ArgumentDirection::In &&
       child.getDefinition().unconnectedDrive != UnconnectedDrive::None)
     {
       // The directive applies at the module definition (IEEE 1800 22.9).
@@ -2198,12 +2211,13 @@ void loweringt::declare_unit_types(
   // the deliberate whole-design retry trigger of the retry tests. Used
   // checkers are lowered at their instances as before.
   std::set<const Symbol *> used;
-  top.visit(makeVisitor(
-    [&](auto &v, const CheckerInstanceSymbol &instance)
-    {
-      used.insert(&instance.body.checker);
-      v.visitDefault(instance);
-    }));
+  if(!cone)
+    top.visit(makeVisitor(
+      [&](auto &v, const CheckerInstanceSymbol &instance)
+      {
+        used.insert(&instance.body.checker);
+        v.visitDefault(instance);
+      }));
   for(const auto *unit : ctx.compilation.getCompilationUnits())
   {
     for(const auto &checker : unit->membersOfType<CheckerSymbol>())
@@ -2374,7 +2388,8 @@ void loweringt::declare_member(const Symbol &s, declaration_passt &declarations)
     declarations.children.push_back(child);
   else if(const auto *p = s.as_if<ProceduralBlockSymbol>())
   {
-    declarations.builder.index_process(current.names.module, *p);
+    if(!cone)
+      declarations.builder.index_process(current.names.module, *p);
     if(
       !ctx.design.gates.latches.contains(p) &&
       (p->procedureKind == ProceduralBlockKind::AlwaysLatch ||
@@ -2590,6 +2605,9 @@ void loweringt::members(const Scope &scope, declaration_passt *declarations)
     }
   for(const auto &s : scope.members())
   {
+    if(cone && scope.asSymbol().kind != SymbolKind::Package &&
+       !cone->includes(s, declarations != nullptr))
+      continue;
     if(!declarations && scope.asSymbol().kind == SymbolKind::InstanceBody)
     {
       const auto *node = s.getSyntax();
@@ -2676,16 +2694,53 @@ symbol_tablet loweringt::run(
   verilog_elaborationt &result,
   slang_scopest *snapshot_scopes,
   const clock_auditt &audit,
-  const std::function<bool()> &native_retry)
+  const std::function<bool()> &native_retry,
+  const slang_requestt *request)
 {
-  design_indext builder;
-  builder.derived_resets = audit.resets;
-  if(audit.domain() == clock_auditt::domaint::single)
+  const auto *cone = request ? request->cone : nullptr;
+  const bool cuts = cmd.isset("cutpoint") || (request && request->cli_cuts);
+  design_indext local;
+  auto &builder = cone ? cone->index : local;
+  if(!cone)
+    builder.derived_resets = audit.resets;
+  else if(cuts)
+  {
+    local.reset_levels.swap(builder.reset_levels);
+    local.reset_ports.swap(builder.reset_ports);
+  }
+  // A session lowers serially. Reuse the elaboration and clock indices,
+  // discarding only the declaration pass's scratch data, also on failure.
+  const ScopeGuard restore(
+    [&]
+    {
+      if(!cone)
+        return;
+      if(cuts)
+      {
+        local.reset_levels.swap(builder.reset_levels);
+        local.reset_ports.swap(builder.reset_ports);
+      }
+      builder.declaration_attributes.clear();
+      builder.type_parameters.clear();
+      builder.enumerators.clear();
+      builder.enum_bases.clear();
+      builder.reaches_recursion.clear();
+      builder.value_returns.clear();
+      builder.pure_functions.clear();
+    });
+  if(!cone && audit.domain() == clock_auditt::domaint::single)
   {
     builder.input_origins = audit.aliases;
     builder.gates = audit.gates;
   }
   loweringt lowering{driver, compilation, handler, strict, builder};
+  lowering.cone = cone;
+  if(cone)
+  {
+    result.abstract_model = true;
+    result.deferred_assumptions = cone->deferred;
+    lowering.abstract_symbols = &result.abstract_symbols;
+  }
   lowering.ctx.semantics = result.semantics;
   lowering.ctx.recovery.four_state = result.semantics.four_state;
   std::optional<clock_passt> clocks;
@@ -2720,15 +2775,28 @@ symbol_tablet loweringt::run(
   lowering.scopes = snapshot_scopes;
   lowering.analysis_manager = &analysis;
   // Ignoring initialization or cutting state can remove the first-frame guard.
-  if(!cmd.isset("ignore-initial") && !cmd.isset("cutpoint"))
+  if(!cmd.isset("ignore-initial") && !cuts)
     lowering.sva.history_drivers = &analysis;
-  // declare_modules indexes parent ports before ordinary and bound children.
-  // Standalone EBMC cuts do not consult Crisp's protected port set.
-  builder.index_top_inputs(top);
-  if(!cmd.isset("cutpoint"))
-    builder.index_reset(top, slang_reset(cmd));
+  if(!cone)
+    lowering.index_design(
+      builder, top, cuts ? "" : request ? request->reset : slang_reset(cmd));
   auto modules = lowering.build_index(builder, top, files);
   return lowering.lower_modules(modules, native_retry);
+}
+
+void loweringt::index_design(
+  design_indext &builder,
+  const InstanceSymbol &top,
+  std::string reset)
+{
+  // Standalone EBMC cuts do not consult Crisp's protected port set.
+  builder.index_top_inputs(top);
+  if(!reset.empty())
+    builder.index_reset(top, std::move(reset));
+  index_blocks(builder);
+  sva.index_assertion_locals(top, builder);
+  builder.index_zero_delay(top, ctx.compilation);
+  builder.index_live_calls(top, ctx);
 }
 
 std::vector<loweringt::modulet> loweringt::build_index(
@@ -2738,10 +2806,6 @@ std::vector<loweringt::modulet> loweringt::build_index(
 {
   for(const auto &file : files)
     builder.input_paths.emplace(std::filesystem::weakly_canonical(file), file);
-  index_blocks(builder);
-  sva.index_assertion_locals(top, builder);
-  builder.index_zero_delay(top, ctx.compilation);
-  builder.index_live_calls(top, ctx);
   for(const auto *unit : ctx.compilation.getCompilationUnits())
     for(const auto &package : unit->membersOfType<PackageSymbol>())
       declare_package(package, builder);
@@ -2750,7 +2814,7 @@ std::vector<loweringt::modulet> loweringt::build_index(
   declare_modules(top, modules, builder);
   if(builder.clocks)
     builder.clocks->check_domains();
-  if(modules.size() == 1)
+  if(cone ? cone->flat : modules.size() == 1)
     sva.flat_scope = &top.body;
   return modules;
 }

@@ -4,6 +4,7 @@
 #include "slang_sva.h"
 
 #include <functional>
+#include <unordered_set>
 
 namespace slang_to_ebmc
 {
@@ -25,14 +26,52 @@ struct slang_scopet
 };
 using slang_scopest = std::map<irep_idt, slang_scopet>;
 
+/// Objects in this graph are elaborated occurrences. Equal syntax does not
+/// imply equal port bindings, parameter values, or even equal generate arms.
+struct slang_conet
+{
+  design_indext &index;
+  bool flat;
+  std::unordered_set<const Symbol *> live, boundary;
+  bool deferred = false;
+
+  bool includes(const Symbol &, bool declaration) const;
+};
+
+struct slang_dependenciest
+{
+  design_indext index;
+  std::unordered_map<const Symbol *, std::vector<const Symbol *>> dependencies;
+  std::unordered_map<std::string, const Symbol *> signals, properties;
+  std::vector<const InstanceSymbol *> instances;
+  std::vector<const Symbol *> assumptions;
+  std::unordered_map<const Symbol *, std::vector<const Symbol *>> controls;
+  std::unordered_set<const Symbol *> guarded;
+  bool supported = true;
+
+  void build(const InstanceSymbol &);
+  std::optional<slang_conet> select(const typed_frontend_queryt &);
+};
+
+std::pair<std::string, std::set<std::string>>
+injected_reads(const std::string &);
+
+struct slang_requestt
+{
+  const slang_conet *cone;
+  const std::string &reset;
+  bool cli_cuts;
+};
+
 /// What inject() needs of an open design
 struct slang_sessiont final : typed_frontend_sessiont
 {
   bool strict;
   slang_scopest scopes;
+  bool hierarchical;
 
-  slang_sessiont(bool strict, slang_scopest scopes)
-    : strict(strict), scopes(std::move(scopes))
+  slang_sessiont(bool strict, slang_scopest scopes, bool hierarchical = false)
+    : strict(strict), scopes(std::move(scopes)), hierarchical(hierarchical)
   {
   }
 };
@@ -96,6 +135,8 @@ class loweringt
   slang_scopest *scopes = nullptr;
   std::map<const Symbol *, bool> shared_origins;
   analysis::AnalysisManager *analysis_manager = nullptr;
+  const slang_conet *cone = nullptr;
+  std::set<irep_idt> *abstract_symbols = nullptr;
 
   module_contextt current;
   procedure_statet procedure;
@@ -208,6 +249,8 @@ public:
     const design_indext &);
   loweringt(const loweringt &) = delete;
 
+  void index_design(design_indext &, const InstanceSymbol &, std::string reset);
+
   static symbol_tablet run(
     const driver::Driver &driver,
     const Compilation &,
@@ -221,7 +264,8 @@ public:
     verilog_elaborationt &,
     slang_scopest *,
     const clock_auditt &,
-    const std::function<bool()> &native_retry);
+    const std::function<bool()> &native_retry,
+    const slang_requestt * = nullptr);
   std::vector<verilog_assert_assume_cover_module_itemt> inject(
     const InstanceSymbol &,
     design_indext &,

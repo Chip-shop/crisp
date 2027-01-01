@@ -27,6 +27,7 @@ add_library(slang-ebmc STATIC
   slang_diagnostics.cpp
   slang_inject.cpp
   slang_index.cpp
+  slang_cone.cpp
   slang_types.cpp
   slang_expr.cpp
   slang_stmt.cpp

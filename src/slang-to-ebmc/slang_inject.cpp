@@ -462,6 +462,16 @@ void check_proxy(const InstanceSymbol &proxy, const slang_scopet &scope)
 }
 } // namespace
 
+std::pair<std::string, std::set<std::string>>
+slang_to_ebmc::injected_reads(const std::string &text)
+{
+  itemt item{text};
+  item.names.merge(item.reads);
+  for(const auto &local : item.locals)
+    item.names.erase(local);
+  return {std::move(item.label), std::move(item.names)};
+}
+
 // Capture the declared types before storage lowering erases the distinction
 // between logic and bit. No source files or compiler objects survive open.
 void loweringt::snapshot(const InstanceSymbol &instance)
@@ -600,8 +610,9 @@ try
     refuse("property injection requires SystemVerilog");
   if(!session)
     refuse("design required whole-design native fallback");
-  const auto &[strict, scopes] = dynamic_cast<const slang_sessiont &>(*session);
-  const bool flat = order.instances.size() == 1;
+  const auto &[strict, scopes, hierarchical] =
+    dynamic_cast<const slang_sessiont &>(*session);
+  const bool flat = !hierarchical && order.instances.size() == 1;
   symbol_tablet table = design.symbol_table;
   verilog_injectiont result;
   std::vector<bool> found(items.size());

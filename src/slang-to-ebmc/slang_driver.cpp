@@ -214,6 +214,103 @@ default_clock_applies(Compilation &compilation, const std::string &name)
   return witnesses > 0;
 }
 
+namespace
+{
+// The source manager belongs to the driver. Rewritten syntax retains links
+// to the original trees. Analysis and the index borrow from Compilation.
+class slang_designt final : public typed_frontend_designt
+{
+public:
+  cmdlinet cmd;
+  std::unique_ptr<driver::Driver> driver;
+  std::vector<std::shared_ptr<syntax::SyntaxTree>> originals;
+  std::unique_ptr<Compilation> compilation;
+  std::unique_ptr<analysis::AnalysisManager> analysis;
+  clock_auditt audit;
+  verilog_elaborationt header;
+  slang_dependenciest graph;
+  std::string reset;
+  bool strict, inject;
+
+  irep_idt top() const override
+  {
+    return verilog_root_module_identifier();
+  }
+
+  verilog_elaborationt lower(
+    const typed_frontend_queryt &query,
+    message_handlert &handler,
+    std::unique_ptr<typed_frontend_sessiont> *session) override
+  {
+    auto cone = graph.select(query);
+    for(;;)
+    {
+      try
+      {
+        auto result = header;
+        slang_scopest scopes;
+        const slang_requestt request{
+          cone ? &*cone : nullptr, reset, query.cli_cuts};
+        const bool snapshot = session && !header.semantics.multi_clock;
+        result.symbol_table = loweringt::run(
+          *driver,
+          *compilation,
+          handler,
+          strict || header.semantics.multi_clock ||
+            slang_requires_lowering(cmd),
+          inject,
+          *compilation->getRoot().topInstances.front(),
+          cmd.args,
+          cmd,
+          *analysis,
+          result,
+          snapshot ? &scopes : nullptr,
+          audit,
+          [] { return false; },
+          &request);
+        // An omitted assertion may supply a host's only clock. Rebuild its
+        // exact injection scope before accepting or rejecting the new item.
+        const auto missing_clock = [&](const auto &entry)
+        {
+          if(!entry.second.clock.empty())
+            return false;
+          const auto &host = result.symbol_table.lookup_ref(entry.first);
+          return std::ranges::any_of(query.inject, [&](const auto &item)
+          { return item.module == host.base_name; });
+        };
+        if(cone && !query.inject.empty() &&
+           std::ranges::any_of(scopes, missing_clock))
+        {
+          cone.reset();
+          continue;
+        }
+        if(snapshot)
+          *session = std::make_unique<slang_sessiont>(
+            strict, std::move(scopes), graph.instances.size() > 1);
+        if(cone)
+          messaget(handler).status()
+            << "Slang cone: " << result.abstract_symbols.size()
+            << " boundary signals" << messaget::eom;
+        return result;
+      }
+      catch(const lowering_gapt &e)
+      {
+        if(!cone)
+          throw ebmc_errort{}.with_exit_code(2).with_location(e.location)
+            << "slang frontend: " << e.construct << " not supported";
+      }
+      catch(const std::out_of_range &)
+      {
+        // A non-local lookup can require a declaration outside the cone.
+        if(!cone)
+          throw;
+      }
+      cone.reset();
+    }
+  }
+};
+} // namespace
+
 // INJECT: the top module that gets the default clocking, in the one retry. That
 // run returns nothing on any error or gap, and the original run resumes at its
 // AssertionNoClock site: the outcome is exactly the one without the option.
@@ -221,7 +318,8 @@ static std::optional<verilog_elaborationt> elaborate(
   const cmdlinet &cmdline,
   message_handlert &handler,
   const std::optional<std::string> &inject,
-  std::unique_ptr<typed_frontend_sessiont> *session)
+  std::unique_ptr<typed_frontend_sessiont> *session,
+  slang_designt *lazy = nullptr)
 {
   const auto mode = slang_clock_mode(cmdline);
   const bool force_multi = mode == "multi";
@@ -280,7 +378,8 @@ static std::optional<verilog_elaborationt> elaborate(
         << "slang frontend requires one language standard across input files; "
            "use --systemverilog";
 
-  driver::Driver driver;
+  auto driver_owner = std::make_unique<driver::Driver>();
+  auto &driver = *driver_owner;
   driver.addStandardArgs();
   std::vector<std::string> args{
     "ebmc",
@@ -425,7 +524,7 @@ static std::optional<verilog_elaborationt> elaborate(
                         audit.domain() != clock_auditt::domaint::single &&
                         compilation->getRoot().topInstances.size() == 1;
   const bool multi_clock = force_multi || detected;
-  const bool required = multi_clock || slang_requires_lowering(cmdline);
+  const bool required = lazy || multi_clock || slang_requires_lowering(cmdline);
   if(detected)
   {
     auto &status = message.status();
@@ -664,8 +763,9 @@ static std::optional<verilog_elaborationt> elaborate(
       << driver.textDiagClient->getString()
       << "slang frontend: incomplete diagnostic collection";
   // Keep driver information alive for the optional clock proof.
-  analysis::AnalysisManager analysis(
+  auto analysis_owner = std::make_unique<analysis::AnalysisManager>(
     driver.getAnalysisOptions(), driver.threadPool);
+  auto &analysis = *analysis_owner;
   if(driver.diagEngine.getNumErrors() == 0)
   {
     compilation->freeze();
@@ -699,7 +799,8 @@ static std::optional<verilog_elaborationt> elaborate(
             cmdline,
             handler,
             std::string(compilation->getRoot().topInstances.front()->name),
-            session))
+            session,
+            lazy))
           return result;
       }
       catch(const ebmc_errort &)
@@ -767,6 +868,42 @@ static std::optional<verilog_elaborationt> elaborate(
     result.top_module = std::string(tops.front()->name);
     result.top_standard = result.transition_standard =
       is_sv ? verilog_standardt::SV2023 : verilog_standardt::V2005_SMV;
+
+    if(lazy)
+    {
+      check_edges();
+      lazy->reset = slang_reset(cmdline);
+      auto &graph = lazy->graph;
+      graph.supported = !multi_clock && !four_state && !inject &&
+                        !slang_requires_lowering(cmdline) &&
+                        audit.gates.clocks.empty() &&
+                        cmdline.get_value("undriven") != "const" &&
+                        compilation->getDefaultDisableMap().empty();
+      if(graph.supported)
+      {
+        auto &index = graph.index;
+        index.derived_resets = audit.resets;
+        index.input_origins = audit.aliases;
+        loweringt lowering{driver, *compilation, handler, strict, index};
+        lowering.index_design(index, *tops.front(), lazy->reset);
+        // EBMC can add an arbitrary reset expression after lowering. If it
+        // is more than a top input, its dependencies may include hidden RTL.
+        if(!lazy->reset.empty() && index.reset_levels.empty())
+          graph.supported = false;
+        else
+          graph.build(*tops.front());
+      }
+      lazy->cmd = cmdline;
+      lazy->strict = strict;
+      lazy->inject = inject.has_value();
+      lazy->header = result;
+      lazy->driver = std::move(driver_owner);
+      lazy->originals = std::move(originals);
+      lazy->compilation = std::move(compilation);
+      lazy->analysis = std::move(analysis_owner);
+      lazy->audit = std::move(audit);
+      return result;
+    }
 
     // Whether native EBMC may and can check this design as a whole
     const auto native_retry = [&]
@@ -858,4 +995,14 @@ std::optional<verilog_elaborationt> slang_frontendt::elaborate(
   std::unique_ptr<typed_frontend_sessiont> *session)
 {
   return ::elaborate(cmdline, handler, std::nullopt, session);
+}
+
+std::unique_ptr<typed_frontend_designt> slang_frontendt::open_lazy(
+  const cmdlinet &cmdline,
+  message_handlert &handler)
+{
+  auto design = std::make_unique<slang_designt>();
+  if(!::elaborate(cmdline, handler, std::nullopt, nullptr, design.get()))
+    throw ebmc_errort{}.with_exit_code(2) << "Slang elaboration failed";
+  return design;
 }
