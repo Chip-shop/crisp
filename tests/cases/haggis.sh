@@ -906,6 +906,11 @@ grep -Fq 'esc_top.p_top  proved' crisp-out/test/haggis/replay1.out
 CRISP_LAZY_ELAB=1 CRISP_COI_LAZY_ASSUMPTIONS=contained run 0 escaped-plan "$PWD/no-verilator"
 grep -Fq -- "--cutpoint '\\gen[0].m .\\u.dst .x'" "$dest/compose-0/compose-report.md"
 grep -Fq -- '--cutpoint z' "$dest/compose-1/compose-report.md"
+digest=$(python3 -c 'import hashlib; print(hashlib.sha256(open("escaped.sv", "rb").read()).hexdigest())')
+for i in 0 1; do
+    grep -Fq "$digest" "$dest/compose-$i/compose-report.md"
+done
+awk '/^obligation/ {n++} /^control/ && n < 2 {exit 1} END {if(n != 2) exit 1}' "$(sed -n 's/^  progress  //p' out)"
 if grep -Fq -- "--cutpoint '\\gen[0].m .\\u.dst .x'" "$dest/compose-1/compose-report.md"; then exit 1; fi
 run 2 escaped-bad-cut "$PWD/no-verilator"
 grep -Fq 'expected a single nonempty SALT token' err

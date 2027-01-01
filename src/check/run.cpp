@@ -37,6 +37,7 @@
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -469,7 +470,7 @@ struct Property {
 };
 
 using DesignAssumptions = std::vector<std::tuple<std::string, std::string, std::string>>; // name, location, expression hash
-using OriginalAssumptions = std::function<const DesignAssumptions&(front::Frontend)>;
+using OriginalAssumptions = std::function<const DesignAssumptions&(front::Frontend, Deadline)>;
 
 struct TaskEvents {
     std::vector<Property> properties;
@@ -843,7 +844,50 @@ struct HaggisHint {
     fs::path local_cex_vcd;
 };
 
+// A task replays plans over one set of unchanged source files. All its
+// reports, including the updates after controls, identify that same input.
+class InputDigests {
+    using Stamp = std::tuple<dev_t, ino_t, off_t, time_t, long>;
+    std::map<fs::path, std::pair<Stamp, std::string>> inputs;
+
+    static Stamp stamp(const fs::path& path) {
+        struct stat info{};
+        if (::stat(path.c_str(), &info) != 0) throw os_error("stat composition input");
+#ifdef __APPLE__
+        const auto changed = info.st_ctimespec;
+#else
+        const auto changed = info.st_ctim;
+#endif
+        return {info.st_dev, info.st_ino, info.st_size, changed.tv_sec, changed.tv_nsec};
+    }
+
+public:
+    void check(const front::Task& task) {
+        for (const auto& file : task.files) {
+            const auto& path = file.value;
+            const auto current = stamp(path);
+            const auto found = inputs.find(path);
+            if (found == inputs.end()) {
+                std::ifstream in(path, std::ios::binary);
+                std::ostringstream text;
+                text << in.rdbuf();
+                const auto contents = text.str();
+                if (!in || contents.size() != static_cast<std::size_t>(std::get<2>(current)))
+                    throw std::runtime_error("cannot read composition input: " + path.string());
+                if (current == stamp(path)) {
+                    inputs.emplace(path, std::make_pair(current, sha256(contents)));
+                    continue;
+                }
+            } else if (current == found->second.first) continue;
+            throw std::runtime_error("input changed during composition: " + path.string());
+        }
+    }
+
+    const std::string& get(const fs::path& path) const { return inputs.at(path).second; }
+};
+
 struct LocalResult {
+    InputDigests inputs;
     std::vector<Property> lines;   // one per selected assertion, in source order
     std::set<std::string> decided; // conclusive local verdicts
     std::map<std::string, LocalVacuity> vacuity;
@@ -1652,14 +1696,14 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     // A checked property can send the whole design to native EBMC even
     // though discovery listed it with Slang. Compare locations and expressions
     // from the same frontend, always using the original files without a contract.
-    const OriginalAssumptions original = [&](front::Frontend frontend) -> const DesignAssumptions& {
+    const OriginalAssumptions original = [&](front::Frontend frontend, Deadline until) -> const DesignAssumptions& {
         if (auto it = local.assumptions.find(frontend); it != local.assumptions.end()) return it->second;
         auto design = task;
         design.frontend.value = frontend;
         design.properties.clear();
         Scratch baseline(scratch, "assumptions.XXXXXX");
         std::string events;
-        const auto wait = run_worker(design, baseline.path, deadline, events, EngineRun::discover);
+        const auto wait = run_worker(design, baseline.path, until, events, EngineRun::discover);
         auto report = read_events(events);
         if (wait.timed_out) throw std::runtime_error("task timeout");
         if (wait.status != 0 || !report.announced || report.assumption_frontend != frontend)
@@ -1667,6 +1711,10 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
         return local.assumptions.emplace(frontend, std::move(report.assumptions)).first->second;
     };
     ResidentChild resident(scratch);
+    const auto batch = std::max<std::uint64_t>(2, checker_jobs(task));
+    auto plans = std::count_if(returned.begin(), returned.end(), [](const auto& item) {
+        return (*item.second)["outcome"]["kind"].value == "plan";
+    });
     for (std::size_t i = 0; i < returned.size(); ++i) {
         auto& p = *returned[i].first;
         const auto& entry = *returned[i].second;
@@ -1678,7 +1726,12 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             const auto salt = dest / "plans" / index / "proof.salt";
             auto candidate = plan_task(task, entry, dest, salt);
             try {
-                p = compose_plan(std::move(candidate), scratch, deadline, progress, dest / ("compose-" + index),
+                // A slow replay must leave time for later plans. Share the
+                // remaining budget across up to one batch of search jobs.
+                const auto now = Clock::now();
+                const auto share = std::min<std::uint64_t>(plans--, batch);
+                const auto end = now + (deadline - now) / static_cast<Clock::rep>(share);
+                p = compose_plan(std::move(candidate), scratch, end, progress, dest / ("compose-" + index),
                                  local, original, outcome["contract_sv"].is_null() ? &resident : nullptr);
             } catch (const std::exception& error) {
                 p.detail = error.what();
@@ -2086,9 +2139,9 @@ std::string seconds_text(double seconds) {
 class Composer {
 public:
     Composer(const front::Task& task, const fs::path& scratch, Clock::time_point deadline, std::string timeout,
-             TaskProgress& progress, fs::path output)
-        : task_(task), scratch_(scratch), output_(std::move(output)), deadline_(deadline), timeout_(std::move(timeout)),
-          progress_(progress), pool_(task.thread.value) {}
+             TaskProgress& progress, fs::path output, InputDigests& inputs)
+        : task_(task), inputs_(inputs), scratch_(scratch), output_(std::move(output)), deadline_(deadline),
+          timeout_(std::move(timeout)), progress_(progress), pool_(task.thread.value) {}
 
     void run(Summary& summary, Clock::time_point start) {
         const auto [goal, proof] = compose();
@@ -2125,6 +2178,7 @@ public:
 private:
     std::pair<Property, std::optional<std::size_t>> compose(const OriginalAssumptions& original = {},
                                                            ResidentChild* resident = nullptr) {
+        inputs_.check(task_);
         for (const auto& o : task_.obligations) {
             outcomes_.emplace_back();
             outcomes_.back().obligation = &o;
@@ -2144,7 +2198,7 @@ private:
                     throw std::runtime_error("error in obligation " + outcome.obligation->name.value + ": " + outcome.detail);
                 for (const auto& run : outcome.runs) {
                     if (!run.assumption_frontend) throw std::runtime_error(run.detail);
-                    if (run.assumptions != original(*run.assumption_frontend))
+                    if (run.assumptions != original(*run.assumption_frontend, deadline_))
                         throw std::runtime_error("contract changed the design assumptions");
                 }
             }
@@ -2178,6 +2232,7 @@ private:
     }
 
     const front::Task& task_;
+    InputDigests& inputs_;
     fs::path scratch_, output_;
     std::optional<Certifier> certifier_;
     Clock::time_point deadline_;
@@ -2608,6 +2663,7 @@ private:
     }
 
     void write_report(const fs::path& path, const Property& goal, std::optional<std::size_t> proof) const {
+        inputs_.check(task_);
         fs::create_directories(path.parent_path());
         std::ofstream out(path);
         out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -2728,10 +2784,7 @@ private:
         out << "| ⑨ controls | Reported, not gating: see Controls. |\n";
         out << "\n### Inputs\n\n| File | SHA-256 |\n|---|---|\n";
         for (const auto& file : task_.files) {
-            std::ifstream in(file.value, std::ios::binary);
-            std::ostringstream text;
-            text << in.rdbuf();
-            out << "| `" << file.value.string() << "` | " << sha256(text.str()) << " |\n";
+            out << "| `" << file.value.string() << "` | " << inputs_.get(file.value) << " |\n";
         }
     }
 };
@@ -2746,11 +2799,12 @@ Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadli
         Scratch work;
         Composer composer;
 
-        Plan(front::Task candidate, const fs::path& scratch, Deadline end, TaskProgress& progress, const fs::path& output)
+        Plan(front::Task candidate, const fs::path& scratch, Deadline end, TaskProgress& progress, const fs::path& output,
+             InputDigests& inputs)
             : task(std::move(candidate)), work(scratch, "compose.XXXXXX"),
-              composer(task, work.path, end, "task timeout", progress, output) {}
+              composer(task, work.path, end, "task timeout", progress, output, inputs) {}
     };
-    auto plan = std::make_shared<Plan>(std::move(task), scratch, deadline, progress, output);
+    auto plan = std::make_shared<Plan>(std::move(task), scratch, deadline, progress, output, local.inputs);
     if (!fs::create_directory(output)) throw std::runtime_error("compose output already exists");
     if (plan->task.frontend.value == front::Frontend::native && plan->task.rtl_mode.value == front::RtlMode::strict &&
         !check_rtl(plan->task, plan->work.path, deadline)) throw std::runtime_error("strict RTL check failed");
@@ -2934,7 +2988,8 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
     const auto timeout = "timeout after " + std::to_string(seconds) + " s";
     // mode compose (spec 47): the obligations, up to thread engine runs at a time, then the composed verdict.
     if (task.mode.value == front::Mode::compose) {
-        Composer(task, scratch.path, deadline, timeout, progress, output).run(summary, start);
+        InputDigests inputs;
+        Composer(task, scratch.path, deadline, timeout, progress, output, inputs).run(summary, start);
         return;
     }
     const auto none_checked = [&](bool timed_out) {
