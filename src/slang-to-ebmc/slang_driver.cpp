@@ -238,6 +238,49 @@ public:
     return verilog_root_module_identifier();
   }
 
+  // Identical elaborated read and control roots in the same scope imply
+  // the same driver traversal for any fixed cut list. Group only assertions,
+  // never assumptions, covers or injected items.
+  std::vector<std::vector<std::string>> groups;
+  std::unordered_map<std::string, std::size_t> group_index;
+
+  void index_groups()
+  {
+    if(!graph.supported || graph.external_data)
+      return;
+    using roots = std::set<const Symbol *>;
+    using key = std::tuple<const Scope *, bool, roots, roots>;
+    std::map<key, std::size_t> by_roots;
+    for(const auto &[name, p] : graph.properties)
+    {
+      if(module_assertion(p->as<ProceduralBlockSymbol>())->assertionKind !=
+         AssertionKind::Assert)
+        continue;
+      const auto reads = [p](const auto &map)
+      {
+        roots result;
+        if(const auto it = map.find(p); it != map.end())
+          result.insert(it->second.begin(), it->second.end());
+        return result;
+      };
+      const key k{
+        p->getParentScope(), graph.guarded.contains(p),
+        reads(graph.dependencies), reads(graph.controls)};
+      const auto [it, added] = by_roots.emplace(k, groups.size());
+      if(added)
+        groups.emplace_back();
+      group_index.emplace(name, it->second);
+      groups[it->second].push_back(name);
+    }
+  }
+
+  std::vector<std::string> property_group(const std::string &name) const override
+  {
+    if(const auto it = group_index.find(name); it != group_index.end())
+      return groups[it->second];
+    return {};
+  }
+
   verilog_elaborationt lower(
     const typed_frontend_queryt &query,
     message_handlert &handler,
@@ -900,6 +943,7 @@ static std::optional<verilog_elaborationt> elaborate(
         else
           graph.build(*tops.front());
       }
+      lazy->index_groups();
       lazy->cmd = cmdline;
       lazy->strict = strict;
       lazy->inject = inject.has_value();

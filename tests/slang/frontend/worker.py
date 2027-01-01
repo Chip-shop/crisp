@@ -112,6 +112,7 @@ module main(input wire clk, x, d);
   good: assert property (@(posedge clk) x);
   bad: assert property (@(posedge clk) !x);
   direct: assert property (@(posedge clk) z);
+  opposite: assert property (@(posedge clk) !z);
   local_check: assert property (@(posedge clk) d);
 endmodule
 """)
@@ -122,17 +123,23 @@ endmodule
 
     log = Path(tmp) / "refine.log"
     given = {"module": "main", "item": "given: assume property (@(posedge clk) d);"}
-    opened, refined, bad, cut, whole, pinned, free, state_cut, state, glob, wrapped = run(
+    hit = Path(tmp) / "hit.log"
+    miss = Path(tmp) / "miss.log"
+    opened, refined, bad, cut, whole, opposite, pinned, free, state_cut, state, glob, wrapped = run(
         strict, design(["--lazy-elaboration"], str(source)),
         dict(goal("good"), log=str(log)), goal("bad"),
-        goal("direct", "--cutpoint", "main.z"), goal("direct"),
+        goal("direct", "--cutpoint", "main.z"), dict(goal("direct"), log=str(miss)),
+        dict(goal("opposite"), log=str(hit)),
         dict(goal("local_check"), inject=[given]), goal("local_check"),
         goal("state_check", "--cutpoint", "main.saved"), goal("state_check"),
         goal("direct", "--cutpoint", "main.z*"), goal("wrapped"))
     assert opened["ok"]
+    assert "Reusing resident cone" in hit.read_text()
+    assert "Reusing resident cone" not in miss.read_text()
     assert "Slang cone: 1 boundary signals" in log.read_text()
     for reply, name, expected in [(refined, "good", "PROVED"), (bad, "bad", "REFUTED"),
                                   (cut, "direct", "REFUTED"), (whole, "direct", "PROVED"),
+                                  (opposite, "opposite", "REFUTED"),
                                   (pinned, "local_check", "PROVED"), (free, "local_check", "REFUTED"),
                                   (state_cut, "state_check", "REFUTED"), (state, "state_check", "PROVED"),
                                   (glob, "direct", "REFUTED"), (wrapped, "wrapped", "PROVED")]:
