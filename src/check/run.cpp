@@ -2281,6 +2281,9 @@ private:
         } else if (done) {
             result.status = checked.properties.front().status;
             result.detail = checked.properties.front().detail;
+            // A sliced check can return an unsupported property directly.
+            // Relay the frontend diagnostic just as for a failed worker.
+            if (result.status == "error") ebmc_failed(dir / "diagnostics.log", label);
         } else if (wait.timed_out) {
             result.detail = timeout_;
         } else {

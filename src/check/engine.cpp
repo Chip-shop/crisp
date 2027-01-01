@@ -1128,7 +1128,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         throw std::logic_error("cutpoints outside an obligation or local check");
     for (const auto& cut : obligation.cuts)
         shown += " --cutpoint " + (cut.find(' ') == std::string::npos ? cut : "'" + cut + "'");
-    reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
+    // Record that the job started even if a later attempt times out. Only
+    // model-dependent events need to wait for refinement.
+    Reporter{reporter.fd}.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
     const bool model_input = front::model_task(task);
     if (!resident) { // a resident session registered them when it opened
         register_language(new_verilog_language);
@@ -1526,7 +1528,10 @@ bool run_engine(const front::Task& task, const std::filesystem::path& scratch, R
         else if (operation == EngineRun::lower)
             for (const auto& landing : lower_for_veval(task, scratch, reporter))
                 reporter.send(0, "landing", encode(landing));
-        else if ((operation == EngineRun::search || operation == EngineRun::solve_primary ||
+        // A veval landing with no resident is already on its per-check path.
+        // Opening another session there would report a failed open twice.
+        else if ((operation == EngineRun::search || !task.obligations.empty()) &&
+                 (operation == EngineRun::search || operation == EngineRun::solve_primary ||
                   operation == EngineRun::trigger || operation == EngineRun::vacuity || operation == EngineRun::control) &&
                  (!resident || resident->mode == ResidentMode::fork_base) && lazy_elaboration(task) &&
                  task.properties.size() == 1 && task.properties.front().value.find_first_of("*?") == std::string::npos) {
