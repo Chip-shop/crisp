@@ -202,10 +202,29 @@ bool resident_allowed(const front::Task& local) {
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 
-[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter) {
-    std::shared_ptr<Resident> session;
+// Both the one-shot checker and a warm worker derive the engine options
+// from the original task. In particular, pdr must not change a later kind job.
+front::Task search_task(const front::Task& task, const std::string& goal, std::uint64_t depth) {
+    auto local = task;
+    local.veval.value = local.haggis.value = local.smart.value = front::ToolUse::off;
+    local.certify.value = false;
+    local.properties = {{goal, task.haggis.source}};
+    if (depth) {
+        local.mode.value = front::Mode::kind;
+        if (local.level.value == front::Level::bit) local.level = {front::Level::automatic, {}};
+        local.depth = front::Setting<std::uint64_t>{depth, {}};
+    } else {
+        local.mode.value = front::Mode::pdr;
+        if (local.level.value == front::Level::word) local.level = {front::Level::automatic, {}};
+        local.depth.reset();
+    }
+    return local;
+}
+
+[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter, Resident* base) {
+    std::shared_ptr<Resident> owned;
     try {
-        session = open_resident(task, task.obligations.empty() ? ResidentMode::live : ResidentMode::fork_base);
+        if (!base) owned = open_resident(task, task.obligations.empty() ? ResidentMode::live : ResidentMode::fork_base);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "resident session: %s\n", error.what());
     } catch (...) {
@@ -225,24 +244,28 @@ bool resident_allowed(const front::Task& local) {
         ObligationInputs inputs;
         std::string cut;
         while (inputs.cuts.size() < count && request >> std::quoted(cut)) inputs.cuts.push_back(cut);
-        if (inputs.cuts.size() != count || !(request >> std::ws).eof() || (count && task.obligations.empty())) break;
+        if (inputs.cuts.size() != count || !(request >> std::ws).eof() ||
+            (base != nullptr) != (static_cast<EngineRun>(operation) == EngineRun::search) ||
+            (count && !base && task.obligations.empty())) break;
         const Deadline deadline{Clock::duration{until}};
         bool answered = false;
         try {
-            if (session) {
+            if (base || owned) {
                 // A per-check worker's solver directory. It stays until the task's scratch
                 // is removed: a live solver of the session outlives the request.
                 auto tmp = fs::absolute(fs::path(dir) / "tmp.XXXXXX").string();
                 if (!::mkdtemp(tmp.data())) throw os_error("create solver directory");
                 enter_solver_tmp(tmp);
                 redirect_diagnostics(dir);
-                auto local = task;
-                local.mode.value = static_cast<front::Mode>(mode);
-                if (depth) local.depth = front::Setting<std::uint64_t>{depth, {}};
-                else local.depth.reset();
-                local.properties = {{property, task.properties.front().source}};
+                auto local = base ? search_task(task, property, depth) : task;
+                if (!base) {
+                    local.mode.value = static_cast<front::Mode>(mode);
+                    if (depth) local.depth = front::Setting<std::uint64_t>{depth, {}};
+                    else local.depth.reset();
+                    local.properties = {{property, task.properties.front().source}};
+                }
                 answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, inputs,
-                                      session.get());
+                                      base ? base : owned.get());
             }
         } catch (const std::exception& error) {
             std::fprintf(stderr, "resident session: %s\n", error.what());
@@ -263,14 +286,23 @@ public:
     ResidentChild& operator=(const ResidentChild&) = delete;
     ~ResidentChild() { close(); }
 
+    // Called before accept, so the long-lived child never holds a client socket.
+    void prepare_search(const front::Task& task, Resident* base) {
+        if (pid_ <= 0) start(task, scratch_, base);
+    }
+
     Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
-                EngineRun operation, const std::vector<std::string>& cuts = {}) {
-        auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
-                                      (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
-        for (const auto& file : task.files) key += "\n" + file.value.string();
-        if (pid_ > 0 && key != key_) close();
-        if (pid_ <= 0) start(task, dir);
-        key_ = key;
+                EngineRun operation, const std::vector<std::string>& cuts = {}, int client = -1, int control = -1) {
+        if (operation == EngineRun::search) {
+            if (pid_ <= 0) return Outcome::fallback;
+        } else {
+            auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
+                                          (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
+            for (const auto& file : task.files) key += "\n" + file.value.string();
+            if (pid_ > 0 && key != key_) close();
+            if (pid_ <= 0) start(task, dir, nullptr);
+            key_ = key;
+        }
         std::ostringstream line;
         line << static_cast<int>(operation) << ' ' << static_cast<int>(task.mode.value) << ' '
              << (task.depth ? task.depth->value : 0) << ' ' << deadline.time_since_epoch().count() << ' '
@@ -309,8 +341,13 @@ public:
             }
             siginfo_t info{};
             exited = ::waitid(P_PID, pid_, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == pid_;
-            pollfd ready{pipe_->fd[0], POLLIN, 0};
-            if (!exited) ::poll(&ready, 1, 50);
+            pollfd ready[] = {{pipe_->fd[0], POLLIN, 0}, {client, 0, 0}, {control, POLLIN, 0}};
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            const auto timeout = static_cast<int>(std::clamp<long long>(left, 1, 50));
+            if (!exited && ::poll(ready, 3, timeout) > 0 && (ready[1].revents || ready[2].revents)) {
+                close();
+                return Outcome::timed_out;
+            }
         }
     }
 
@@ -326,7 +363,7 @@ public:
     }
 
 private:
-    void start(const front::Task& task, const fs::path& dir) {
+    void start(const front::Task& task, const fs::path& dir, Resident* base) {
         tmp_.emplace(scratch_.empty() ? dir : scratch_, "resident.XXXXXX");
         pipe_.emplace();
         int pair[2];
@@ -346,11 +383,12 @@ private:
             ::close(pair[0]);
             pipe_->close_end(0);
             try {
-                enter_worker(task, dir, tmp_->path);
+                // Search inherits its supervisor's limits and diagnostics.
+                if (!base) enter_worker(task, dir, tmp_->path);
             } catch (...) {
                 ::_exit(2);
             }
-            serve_resident(task, pair[1], {pipe_->fd[1]});
+            serve_resident(task, pair[1], {pipe_->fd[1]}, base);
         }
         ::close(pair[1]);
         pipe_->close_end(1);
@@ -978,8 +1016,12 @@ fs::path checker_socket(const fs::path& scratch) {
     return path.native().size() < sizeof(sockaddr_un::sun_path) ? path : path.lexically_relative(fs::current_path());
 }
 
-// One query per connection. Keep the server single-threaded so it can
-// fork a private copy of the elaborated design for each check.
+std::uint64_t checker_jobs(const front::Task& task) {
+    return task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
+}
+
+// One query per connection. Each supervisor keeps an untouched copy of
+// the opened design from which it can replace a killed or failed worker.
 class CheckerServer {
     const front::Task& task;
     const fs::path scratch, path;
@@ -997,7 +1039,7 @@ class CheckerServer {
         return out.str();
     }
 
-    std::string check(const std::string& line, Resident* base, int client) {
+    std::string check(const std::string& line, Resident* base, int client, ResidentChild* warm) {
         jsont q;
         null_message_handlert messages;
         std::istringstream input(line);
@@ -1020,22 +1062,12 @@ class CheckerServer {
             return field.value;
         };
         const auto deadline = std::min(limit, Clock::now() + std::chrono::seconds(positive(q["timeout_seconds"])));
-        auto local = task;
-        local.veval.value = local.haggis.value = local.smart.value = front::ToolUse::off;
-        local.certify.value = false;
         const auto goal = text(q["goal"]);
         if (goal.find_first_of("*?") != std::string::npos) return reply("unsupported", "expected an exact goal");
-        local.properties = {{goal, task.haggis.source}};
         const auto mode = text(q["mode"]);
-        if (mode == "kind") {
-            local.mode.value = front::Mode::kind;
-            if (local.level.value == front::Level::bit) local.level = {front::Level::automatic, {}};
-            local.depth = front::Setting<std::uint64_t>{positive(q["depth"]), {}};
-        } else if (mode == "pdr" && q["depth"].is_null()) {
-            local.mode.value = front::Mode::pdr;
-            if (local.level.value == front::Level::word) local.level = {front::Level::automatic, {}};
-            local.depth.reset();
-        } else return reply("unsupported", "invalid mode or depth");
+        if (mode != "kind" && !(mode == "pdr" && q["depth"].is_null()))
+            return reply("unsupported", "invalid mode or depth");
+        auto local = search_task(task, goal, mode == "kind" ? positive(q["depth"]) : 0);
         ObligationInputs inputs;
         if (!q["cuts"].is_array()) return reply("unsupported", "expected cuts array");
         for (const auto& cut : to_json_array(q["cuts"])) inputs.cuts.push_back(text(cut));
@@ -1074,6 +1106,19 @@ class CheckerServer {
                 inputs.inject.clear();
             }
             std::string events;
+            // Monitors and injections keep their private worker. On failure
+            // retry the original request once, within the same deadline.
+            if (warm && session && !monitor && inputs.inject.empty()) {
+                const auto status = warm->run(local, dir, deadline, events, EngineRun::search,
+                                              inputs.cuts, client, control.fd[0]);
+                if (status == ResidentChild::Outcome::answered) {
+                    result = read_events(events);
+                    break;
+                }
+                if (status == ResidentChild::Outcome::timed_out || Clock::now() >= deadline)
+                    return reply("unknown", "checker timeout");
+                events.clear();
+            }
             Worker worker(local, dir, deadline, EngineRun::search, {}, inputs, session);
             pollfd cancel[] = {{control.fd[0], POLLIN, 0}, {client, 0, 0}};
             for (;;) {
@@ -1130,11 +1175,52 @@ class CheckerServer {
                 // The standalone worker will report any elaboration failure.
             }
         }
-        const char mark = '1';
-        const auto ignored = ::write(opened.fd[1], &mark, 1);
-        (void)ignored;
-        opened.close_end(1);
-        while (ready(listener, POLLIN)) {
+        const bool reuse = base && lazy_elaboration(local) && !std::getenv("CRISP_DUMP_DIR");
+        std::vector<pid_t> peers;
+        // Multiple processes can observe the same readiness notification.
+        // A lost accept race must return to poll to keep shutdown interruptible.
+        if (reuse && ::fcntl(listener, F_SETFL, O_NONBLOCK) == 0) {
+            for (std::uint64_t i = 1; i < checker_jobs(task); ++i) {
+                pid_t peer;
+                try {
+                    peer = fork_group();
+                } catch (const std::system_error&) {
+                    break; // serve with the workers already available
+                }
+                if (peer == 0) {
+                    opened.close_end(1);
+                    try {
+                        dispatch(base.get(), true);
+                    } catch (...) {
+                        ::_exit(2);
+                    }
+                    ::_exit(0);
+                }
+                peers.push_back(peer);
+            }
+        }
+        dispatch(base.get(), reuse);
+        const auto until = Clock::now() + std::chrono::milliseconds(100);
+        for (const auto peer : peers) wait_group(peer, until);
+    }
+
+    void dispatch(Resident* base, bool reuse) {
+        ResidentChild worker(scratch);
+        for (;;) {
+            if (reuse) {
+                try {
+                    worker.prepare_search(task, base);
+                } catch (const std::system_error&) {
+                    reuse = false; // the original per-check path is still available
+                }
+            }
+            if (opened.fd[1] >= 0) {
+                const char mark = '1';
+                const auto ignored = ::write(opened.fd[1], &mark, 1);
+                (void)ignored;
+                opened.close_end(1);
+            }
+            if (!ready(listener, POLLIN)) return;
             const int fd = ::accept(listener, nullptr, nullptr);
             if (fd < 0) continue;
             if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
@@ -1150,7 +1236,7 @@ class CheckerServer {
                 const auto end = line.find('\n');
                 if (end == std::string::npos) continue;
                 try {
-                    response = check(line.substr(0, end), base.get(), fd);
+                    response = check(line.substr(0, end), base, fd, reuse ? &worker : nullptr);
                 } catch (const std::invalid_argument& e) {
                     response = reply("unsupported", e.what());
                 } catch (const std::exception& e) {
@@ -1301,7 +1387,7 @@ json_objectt haggis_request(const front::Task& task, const fs::path& scratch, st
                         {"defines", defines},
                         {"clock", task.clock && !task.clock->value.empty() ? json_stringt{task.clock->value} : jsont{}},
                         {"reset", reset}, {"relaxed", jsont::json_boolean(task.rtl_mode.value == front::RtlMode::relaxed)}};
-    const auto jobs = task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
+    const auto jobs = checker_jobs(task);
     json_objectt problem{{"design", design}, {"properties", std::move(properties)}};
     json_objectt search{{"timeout_seconds", json_numbert{std::to_string(budget)}},
                         {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},

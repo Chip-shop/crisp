@@ -117,7 +117,7 @@ for t, label in zip(properties, labels):
         cex = dict(vcd=str(vcd), scope="resident_child_spec")
     assert t == dict(name=f"{top}.{child}.{label}", hint=dict(instance=f"{top}.{child}", cex=cex)), t
 
-if case in ("socket", "socket-bit", "prefix"):
+if case in ("socket", "socket-bit", "prefix", "pool"):
     assert 18 <= seconds <= 21
     replies = []
     hot = os.environ["CRISP_RESIDENT"] == "on"
@@ -154,6 +154,47 @@ if case in ("socket", "socket-bit", "prefix"):
             number += 1
         replies.append(json.dumps(response, sort_keys=True).replace(str(scratch), "<scratch>"))
         return response["detail"]
+
+if case == "pool":
+    # Count distinct engine processes, even when one check spawns several solvers.
+    parents = Path("pool-parents")
+    parents.touch()
+    for _ in range(8):
+        before = parents.stat().st_size
+        query("proved")
+        assert parents.stat().st_size > before
+    assert len(set(parents.read_text().split())) <= search["jobs"]
+
+    # Occupy all slots concurrently, then disconnect before the deadlines.
+    parents.write_text("")
+    Path("stall-solver").touch()
+    clients = []
+    req = dict(goal=properties[0]["name"], cuts=[], assumes_sv=None, mode="kind",
+               depth=2, timeout_seconds=15, vcd_out=None)
+    for _ in range(search["jobs"]):
+        client = socket.socket(socket.AF_UNIX)
+        client.connect(str(sock))
+        client.sendall((json.dumps(req) + "\n").encode())
+        clients.append(client)
+    until = time.monotonic() + 4
+    while len(set(parents.read_text().split())) < len(clients):
+        assert time.monotonic() < until, parents.read_text()
+        time.sleep(.01)
+    Path("stall-solver").unlink()
+    for client in clients:
+        client.close()
+    query("proved")
+    Path("stall-solver").touch()
+    assert query("unknown", timeout_seconds=1) == "checker timeout"
+    Path("stall-solver").unlink()
+    # A failed process must be replaced, with this request retried in isolation.
+    Path("kill-once").touch()
+    query("proved")
+    assert not Path("kill-once").exists()
+    query("refuted", cuts=["u_consumer.valid"], vcd_out=str(scratch / "retry.vcd"))
+    query("proved", mode="pdr", depth=None)
+    query("proved")
+    parents.unlink()
 
 if case == "prefix":
     for mode, depth in (("kind", 2), ("pdr", None)):
@@ -472,10 +513,13 @@ printf 'level word\nproperties %s\n' "$name" >>test.salt
 mkdir solver
 cat >solver/yices-smt2 <<EOF
 #!/bin/sh
+if test -f "$PWD/pool-parents"; then echo "\$PPID" >> "$PWD/pool-parents"; fi
+if test -f "$PWD/kill-once"; then rm "$PWD/kill-once"; kill -KILL "\$PPID"; exec sleep 30; fi
 if test -f "$PWD/stall-solver"; then exec sleep 30; fi
 exec "$(command -v yices-smt2)" "\$@"
 EOF
 chmod +x solver/yices-smt2
+(unset CRISP_DUMP_DIR; CRISP_LAZY_ELAB=1 CRISP_RESIDENT=on run 0 pool "$PWD/solver:$PATH")
 for scenario in socket socket-bit; do
     if [[ $scenario == socket-bit ]]; then
         sed -i 's/^mode kind$/mode pdr/; /^depth /d; s/^level word$/level bit/' test.salt
