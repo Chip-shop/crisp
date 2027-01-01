@@ -11,12 +11,14 @@
 #include <slang-to-ebmc/slang_frontend.h>
 #include <testing-utils/use_catch.h>
 #include <verilog/verilog_expr.h>
+#include <verilog/verilog_frontend_attrs.h>
 #include <verilog/verilog_language.h>
 #include <verilog/verilog_types.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -4367,6 +4369,59 @@ TEST_CASE("Slang registers as a typed front end", "[ebmc][frontend]")
     resident_sessiont::open(options, messages, "slang-relaxed");
   REQUIRE(std::holds_alternative<resident_errort>(opened));
   CHECK(std::get<resident_errort>(opened).message == frontend_selector_error());
+}
+
+TEST_CASE("Abstract boundaries have no drive or storage policy", "[ebmc][resident]")
+{
+  temporary_filet fixture{"boundary", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+`unconnected_drive pull1
+module leaf(input wire a, output tri1 y);
+  assign y = a;
+endmodule
+`nounconnected_drive
+module main(input wire clk);
+  tri0 lo; tri1 hi; trireg charge; supply0 gnd; supply1 vdd;
+  wand both; wor either; triand all_bits; trior any_bit;
+  (* anyconst *) wire fixed;
+  (* anyseq *) logic fresh;
+  logic signed [3:0] data = -1;
+  bit [1:0] words[2];
+  leaf u();
+  p: assert property (@(posedge clk)
+    lo || hi || charge || gnd || vdd || both || either || all_bits ||
+    any_bit || fixed || fresh || data[1] || words[0][0] || u.y || u.a);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmd;
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  auto design = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  typed_frontend_queryt query;
+  query.properties = {"main.p"};
+  query.predicate_only = true;
+  verilog_ebmc_languaget language{cmd, messages};
+  language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+  { return design->lower(query, handler, nullptr); };
+  auto model = language.transition_system();
+  REQUIRE(model.has_value());
+  REQUIRE(model->abstract_symbols.size() == 15);
+  for(const auto &id : model->abstract_symbols)
+  {
+    CAPTURE(id);
+    const auto &s = model->symbol_table.lookup_ref(id);
+    CHECK_FALSE(s.is_state_var);
+    CHECK_FALSE(s.is_lvalue);
+    CHECK(formal_choice(s.type).empty());
+    CHECK((net_kind(s.type).empty() || net_kind(s.type) == ID_wire));
+    model->trans_expr.visit_pre([&](const exprt &e) {
+      CHECK(e.get(ID_identifier) != id);
+    });
+  }
+  CHECK(model->symbol_table.lookup_ref("Verilog::$root.main.data").type.id() == ID_signedbv);
+  CHECK(model->symbol_table.lookup_ref("Verilog::$root.main.words").type.id() == ID_array);
 }
 
 TEST_CASE("Slang lowers only demanded instance drivers", "[ebmc][resident]")

@@ -141,3 +141,22 @@ endmodule
         assert result["status"] == expected, reply
         if expected == "REFUTED":
             assert result["witness_certificate"] == "LASSO"
+
+# A discarded pull net must not supply a constant on the predicate slice.
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    source = Path(tmp) / "pull.sv"
+    for bit in (0, 1):
+        source.write_text(f"""module child(input logic clk, output tri{bit} y);
+  assign y = 1'b{1-bit};
+endmodule
+module top(input logic clk, input logic rstn);
+  tri{bit} w;
+  child u(.clk(clk), .y(w));
+  p_unsound: assert property (@(posedge clk) disable iff (!rstn) (w == 1'b{bit}));
+endmodule
+""")
+        opened, result = run(strict, design(["--lazy-elaboration"], str(source)),
+                             dict(op="check", args=["--ic3", "--coi", "--coi-lazy-assumptions",
+                                                    "--buechi", "--property", "top.p_unsound"]))
+        assert opened["ok"] and result["ok"], (opened, result)
+        assert result["properties"][0]["status"] == "REFUTED", result

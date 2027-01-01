@@ -256,13 +256,18 @@ void loweringt::set_net_type(
       aggregate(result.type))
       ctx.gap(at, "net " + std::string(net.name));
     const auto id = kind->second;
+    // A pull port can collapse into its actual. Retain both sides of
+    // that connection during RTL resolution, including reverse drivers.
+    const bool pull = id == ID_tri0 || id == ID_tri1;
+    if(port && pull && cone && cone->live.contains(&net))
+      ctx.gap(at, "collapsed pull port in a partial design");
     const bool supported_output = id == ID_supply0 || id == ID_supply1 ||
                                   id == ID_wand || id == ID_wor ||
                                   id == ID_triand || id == ID_trior;
     if(
       port && !ctx.semantics.four_state &&
       !(id == ID_tri && port->direction == ArgumentDirection::InOut) &&
-      (!supported_output || port->direction != ArgumentDirection::Out))
+      (!(supported_output || pull) || port->direction != ArgumentDirection::Out))
       ctx.gap(at, "net port " + std::string(net.name));
     if(supported_output && !ctx.semantics.four_state)
       ctx.recovery.widen(at, "wired or supply net");
@@ -442,8 +447,6 @@ void loweringt::declare(
       ctx.gap(at, "initialized, aggregate or attributed checker free variable");
     set_formal_choice(result.type, "anyseq");
   }
-  if(port)
-    declare_port(s, *port, result, declarations.type.ports());
   if(
     cone && (s.kind == SymbolKind::Variable || net) &&
     !cone->live.contains(&s) && !ctx.design.top_inputs.contains(&s))
@@ -451,8 +454,16 @@ void loweringt::declare(
     // An unwritten variable gets next(v)=v in convert_initial_values.
     // A boxed driver must be able to choose a new value on every edge.
     result.is_lvalue = false;
+    // Strip physical resolution and time-invariance before copying the
+    // type into a port. Keep the value type and its entire layout intact.
+    if(!net_kind(result.type).empty())
+      set_net_kind(result.type, ID_wire);
+    if(!formal_choice(result.type).empty())
+      set_formal_choice(result.type, {});
     abstract_symbols->insert(result.name);
   }
+  if(port)
+    declare_port(s, *port, result, declarations.type.ports());
   if(ctx.semantics.four_state && !formal_choice(result.type).empty())
     ctx.gap(at, "formal choice with --four-state");
   if(const auto *p = s.as_if<ParameterSymbol>())
