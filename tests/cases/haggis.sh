@@ -296,8 +296,8 @@ elif case == "multiple":
     target.update(mode="pdr", depth=None)
     del plan["contract_sv"]
 elif case == "escaped-plan":
-    for entry in outcomes:
-        entry["outcome"]["obligations"][0]["cuts"] = [r"\gen[0].m .\u.dst .x"]
+    outcomes[0]["outcome"]["obligations"][0]["cuts"] = [r"\gen[0].m .\u.dst .x"]
+    outcomes[1]["outcome"]["obligations"][0]["cuts"] = ["z"]
 elif case == "escaped-bad-cut":
     outcomes[0]["outcome"]["obligations"][0]["cuts"] = [r"\gen[0].m .\u.dst .x extra"]
 elif case == "missing":
@@ -859,6 +859,10 @@ grep -Fq -- "--cutpoint '\\gen[0].m .\\u.dst .x'" crisp-out/test/haggis/compose-
 grep -Fq 'esc_top.\gen[0].m .\u.dst .p  proved' crisp-out/test/haggis/replay0.out
 (cd crisp-out/test/haggis && "$root/build/crisp" plans/1/proof.salt >replay1.out 2>replay1.err)
 grep -Fq 'esc_top.p_top  proved' crisp-out/test/haggis/replay1.out
+CRISP_LAZY_ELAB=1 CRISP_COI_LAZY_ASSUMPTIONS=contained run 0 escaped-plan "$PWD/no-verilator"
+grep -Fq -- "--cutpoint '\\gen[0].m .\\u.dst .x'" "$dest/compose-0/compose-report.md"
+grep -Fq -- '--cutpoint z' "$dest/compose-1/compose-report.md"
+if grep -Fq -- "--cutpoint '\\gen[0].m .\\u.dst .x'" "$dest/compose-1/compose-report.md"; then exit 1; fi
 run 2 escaped-bad-cut "$PWD/no-verilator"
 grep -Fq 'expected a single nonempty SALT token' err
 

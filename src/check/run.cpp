@@ -205,7 +205,7 @@ bool resident_allowed(const front::Task& local) {
 [[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter) {
     std::shared_ptr<Resident> session;
     try {
-        session = open_resident(task, ResidentMode::live);
+        session = open_resident(task, task.obligations.empty() ? ResidentMode::live : ResidentMode::fork_base);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "resident session: %s\n", error.what());
     } catch (...) {
@@ -219,7 +219,13 @@ bool resident_allowed(const front::Task& local) {
         std::uint64_t depth;
         Clock::duration::rep until;
         std::string dir, property;
-        if (!(request >> operation >> mode >> depth >> until >> std::quoted(dir) >> std::quoted(property))) break;
+        std::size_t count;
+        if (!(request >> operation >> mode >> depth >> until >> std::quoted(dir) >> std::quoted(property) >> count))
+            break;
+        ObligationInputs inputs;
+        std::string cut;
+        while (inputs.cuts.size() < count && request >> std::quoted(cut)) inputs.cuts.push_back(cut);
+        if (inputs.cuts.size() != count || !(request >> std::ws).eof() || (count && task.obligations.empty())) break;
         const Deadline deadline{Clock::duration{until}};
         bool answered = false;
         try {
@@ -235,7 +241,7 @@ bool resident_allowed(const front::Task& local) {
                 if (depth) local.depth = front::Setting<std::uint64_t>{depth, {}};
                 else local.depth.reset();
                 local.properties = {{property, task.properties.front().source}};
-                answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, {},
+                answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, inputs,
                                       session.get());
             }
         } catch (const std::exception& error) {
@@ -252,13 +258,13 @@ bool resident_allowed(const front::Task& local) {
 class ResidentChild {
 public:
     enum class Outcome { answered, timed_out, fallback };
-    ResidentChild() = default;
+    explicit ResidentChild(fs::path scratch = {}) : scratch_(std::move(scratch)) {}
     ResidentChild(const ResidentChild&) = delete;
     ResidentChild& operator=(const ResidentChild&) = delete;
     ~ResidentChild() { close(); }
 
     Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
-                EngineRun operation) {
+                EngineRun operation, const std::vector<std::string>& cuts = {}) {
         auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
                                       (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
         for (const auto& file : task.files) key += "\n" + file.value.string();
@@ -269,7 +275,10 @@ public:
         line << static_cast<int>(operation) << ' ' << static_cast<int>(task.mode.value) << ' '
              << (task.depth ? task.depth->value : 0) << ' ' << deadline.time_since_epoch().count() << ' '
              << std::quoted(dir.string()) << ' '
-             << std::quoted(task.properties.front().value) << '\n';
+             << std::quoted(task.properties.front().value) << ' ' << cuts.size();
+        for (const auto& cut : cuts) line << ' ' << std::quoted(cut);
+        if (line.str().find('\n') != std::string::npos) return Outcome::fallback;
+        line << '\n';
         const auto text = line.str();
         // The child may still be opening the session. Backpressure must not block the deadline wait.
         if (::send(requests_, text.data(), text.size(), MSG_NOSIGNAL | MSG_DONTWAIT) !=
@@ -318,7 +327,7 @@ public:
 
 private:
     void start(const front::Task& task, const fs::path& dir) {
-        tmp_.emplace(dir, "resident.XXXXXX");
+        tmp_.emplace(scratch_.empty() ? dir : scratch_, "resident.XXXXXX");
         pipe_.emplace();
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0) throw os_error("create resident request socket");
@@ -347,6 +356,7 @@ private:
         pipe_->close_end(1);
     }
 
+    fs::path scratch_;
     std::string key_, buffer_;
     pid_t pid_ = -1;
     int requests_ = -1;
@@ -1077,6 +1087,7 @@ class CheckerServer {
             result = read_events(events);
             if (!session || !monitor || result.injection_error.empty()) break;
             session = nullptr; // retry with the monitor within the original deadline
+            inputs.query.reset();
         }
         if (!result.injection_error.empty()) return reply("unsupported", result.injection_error);
         for (const auto& reason : {result.cut_error, result.configuration, result.unsupported})
@@ -1386,7 +1397,8 @@ front::Task plan_task(const front::Task& task, const jsont& entry,
 }
 
 Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original);
+                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original,
+                      ResidentChild* resident);
 
 void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
                 LocalResult& local, TaskProgress& progress) {
@@ -1564,6 +1576,7 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             throw std::runtime_error("could not verify the original design assumptions");
         return local.assumptions.emplace(frontend, std::move(report.assumptions)).first->second;
     };
+    ResidentChild resident(scratch);
     for (std::size_t i = 0; i < returned.size(); ++i) {
         auto& p = *returned[i].first;
         const auto& entry = *returned[i].second;
@@ -1575,7 +1588,8 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             const auto salt = dest / "plans" / index / "proof.salt";
             auto candidate = plan_task(task, entry, dest, salt);
             try {
-                p = compose_plan(std::move(candidate), scratch, deadline, progress, dest / ("compose-" + index), local, original);
+                p = compose_plan(std::move(candidate), scratch, deadline, progress, dest / ("compose-" + index),
+                                 local, original, outcome["contract_sv"].is_null() ? &resident : nullptr);
             } catch (const std::exception& error) {
                 p.detail = error.what();
             }
@@ -1687,6 +1701,27 @@ public:
     explicit WorkerPool(std::uint64_t limit) : limit_(std::max<std::uint64_t>(1, limit)) {}
 
     void add(Job job) { waiting_.push_back(std::move(job)); }
+
+    // A single independent plan can reuse the source design across goals.
+    // On fallback leave the entire job queued for the usual isolated worker.
+    void try_resident(ResidentChild& resident) {
+        if (waiting_.size() != 1 || !running_.empty()) return;
+        auto& job = waiting_.front();
+        if (job.operation != EngineRun::solve_primary || !job.inputs.assume.empty() || job.inputs.past ||
+            !job.inputs.inject.empty() || !resident_allowed(job.task) || !lazy_elaboration(job.task) ||
+            std::getenv("CRISP_DUMP_DIR")) return;
+        const auto began = Clock::now();
+        if (began >= job.deadline) return;
+        fs::create_directories(job.directory);
+        std::string events;
+        const auto result = resident.run(job.task, job.directory, job.deadline, events, job.operation, job.inputs.cuts);
+        if (result == ResidentChild::Outcome::fallback) return;
+        const bool expired = result == ResidentChild::Outcome::timed_out;
+        auto done = std::move(job.done);
+        waiting_.pop_front();
+        const std::chrono::duration<double> elapsed = Clock::now() - began;
+        done({0, expired}, expired ? TaskEvents{} : read_events(events), elapsed.count());
+    }
 
     // `poll' is called again and again; false ends all runs.
     void run(const std::function<bool()>& poll = [] { return true; }) {
@@ -1980,8 +2015,9 @@ public:
     }
 
     // The caller owns the final row and counts the goal once, after any fallback.
-    std::pair<Property, std::optional<std::size_t>> run_embedded(const OriginalAssumptions& original) {
-        auto result = compose(original);
+    std::pair<Property, std::optional<std::size_t>> run_embedded(const OriginalAssumptions& original,
+                                                                ResidentChild* resident) {
+        auto result = compose(original, resident);
         if (certifier_) {
             Summary candidate;
             certifier_->report(result.first.name, progress_, candidate);
@@ -1997,7 +2033,8 @@ public:
     }
 
 private:
-    std::pair<Property, std::optional<std::size_t>> compose(const OriginalAssumptions& original = {}) {
+    std::pair<Property, std::optional<std::size_t>> compose(const OriginalAssumptions& original = {},
+                                                           ResidentChild* resident = nullptr) {
         for (const auto& o : task_.obligations) {
             outcomes_.emplace_back();
             outcomes_.back().obligation = &o;
@@ -2008,6 +2045,8 @@ private:
             for (auto& outcome : outcomes_)
                 if (!outcome.listed) list_instances(outcome, [this] { begin_ready(); });
         begin_ready();
+        if (resident && task_.obligations.size() == 1 && !task_.obligations.front().for_each)
+            pool_.try_resident(*resident);
         pool_.run();
         if (original) {
             for (const auto& outcome : outcomes_) {
@@ -2605,7 +2644,8 @@ private:
 };
 
 Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original) {
+                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original,
+                      ResidentChild* resident) {
     if (Clock::now() >= deadline) throw std::runtime_error("task timeout");
     // Composer and its outcomes borrow the parsed task and its obligations.
     struct Plan {
@@ -2621,7 +2661,7 @@ Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadli
     if (!fs::create_directory(output)) throw std::runtime_error("compose output already exists");
     if (plan->task.frontend.value == front::Frontend::native && plan->task.rtl_mode.value == front::RtlMode::strict &&
         !check_rtl(plan->task, plan->work.path, deadline)) throw std::runtime_error("strict RTL check failed");
-    auto [goal, proof] = plan->composer.run_embedded(original);
+    auto [goal, proof] = plan->composer.run_embedded(original, resident);
     if (goal.status == "proved")
         local.vacuity[goal.name] = [plan, index = *proof](Property& line, Deadline end) {
             plan->composer.finish_embedded(line, index, end);
@@ -2728,7 +2768,14 @@ void run_shallow_bmc(Deadline deadline,
 void Reporter::send(std::size_t index, const char* status, const std::string& detail) const {
     std::ostringstream record;
     record << index << ' ' << status << ' ' << std::quoted(detail) << '\n';
-    const auto text = record.str();
+    write_events(record.str());
+}
+
+void Reporter::write_events(const std::string& text) const {
+    if (pending) {
+        pending->append(text);
+        return;
+    }
     std::size_t offset = 0;
     while (offset < text.size()) {
         const auto count = ::write(fd, text.data() + offset, text.size() - offset);

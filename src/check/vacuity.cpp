@@ -186,6 +186,12 @@ property_checker_resultt check(const cmdlinet& cmd, transition_systemt& model, e
     }();
     if (result.status != property_checker_resultt::statust::VERIFICATION_RESULT)
         throw std::runtime_error("EBMC did not return verification results");
+    // Socket search can bypass property_checker. Keep the same rule for
+    // finite traces and induction failures on an abstract frontend cone.
+    if (model.abstract_model)
+        for (const auto& p : result.properties)
+            if (p.has_cti_trace() || p.has_witness_trace() || (p.is_refuted() && !p.is_exists_path()))
+                throw expand_conet{};
     return result;
 }
 
@@ -332,7 +338,9 @@ void check_antecedents(const cmdlinet& cmd, const transition_systemt& system, co
     }
     const auto now = std::chrono::steady_clock::now();
     const auto shallow_deadline = std::min(now + std::chrono::seconds(30), now + (deadline - now) / 4);
-    try {
+    // A shallow match cannot establish reachability on an abstract model.
+    // The property checker can prove exclusion or request the missing drivers.
+    if (!system.abstract_model) try {
         run_shallow_bmc(shallow_deadline, [&](const Witness& hit) {
             find_shallow_matches(cmd, system, batch, antecedents.probes, pending, messages, hit);
         }, [&](std::size_t number) {
