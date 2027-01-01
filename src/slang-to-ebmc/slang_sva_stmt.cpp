@@ -669,6 +669,31 @@ exprt sva_lowerert::disable_condition(
   bool bound_input,
   bool settle) const
 {
+  // An automatic identity function of one top input is the input itself.
+  // Purity alone would still allow reads of state hidden in the body.
+  if(const auto *call = e.as_if<CallExpression>();
+     call && !call->isSystemCall() && !call->thisClass() &&
+     call->arguments().size() == 1 && ctx.design.pure_call(*call))
+  {
+    const auto &sub = *std::get<const SubroutineSymbol *>(call->subroutine);
+    const auto *arg = call->arguments()[0]->as_if<NamedValueExpression>();
+    const auto *stmt = sub.getBody().as_if<ExpressionStatement>();
+    const auto *assign =
+      stmt ? stmt->expr.as_if<AssignmentExpression>() : nullptr;
+    const auto *lhs =
+      assign ? assign->left().as_if<NamedValueExpression>() : nullptr;
+    const auto *rhs =
+      assign ? assign->right().as_if<NamedValueExpression>() : nullptr;
+    if(
+      arg && ctx.design.top_inputs.contains(&arg->symbol) &&
+      sub.defaultLifetime == VariableLifetime::Automatic &&
+      sub.getArguments().size() == 1 && lhs && rhs && !assign->op &&
+      assign->isBlocking() && !assign->timingControl &&
+      &lhs->symbol == sub.returnValVar &&
+      &rhs->symbol == sub.getArguments()[0] &&
+      arg->type->isMatching(*call->type))
+      return disable_condition(*arg, bound_input, settle);
+  }
   std::optional<disable_conet> cone;
   if(
     settle && history_drivers && !ctx.semantics.four_state &&

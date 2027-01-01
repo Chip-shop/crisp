@@ -791,8 +791,8 @@ EOF
     grep -Fq 'using --frontend ebmc' "gap-$mode"/*
     grep -Fq 'main.other  refuted' out
 done
-# The wildcard case and unsupported disable call trigger native replay.
-# The temporal assumption is unchanged, but the two parsers locate it differently.
+# A reset identity function leaves the temporal assumption unchanged.
+# A contract adding another assumption must still fail the ledger check.
 cat >retry.sv <<'EOF'
 module main(input logic clk, rst, x, input logic [1:0] sel);
     logic d;

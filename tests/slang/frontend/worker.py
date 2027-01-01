@@ -106,6 +106,8 @@ module main(input wire clk, x, d);
   bit saved = 1;
   always_ff @(posedge clk) saved <= 1;
   state_check: assert property (@(posedge clk) saved);
+  function automatic logic mask(input logic v); mask = v; endfunction
+  wrapped: assert property (@(posedge clk) disable iff (mask(d)) !d);
   only: assume property (@(posedge clk) x == src.y);
   good: assert property (@(posedge clk) x);
   bad: assert property (@(posedge clk) !x);
@@ -120,20 +122,20 @@ endmodule
 
     log = Path(tmp) / "refine.log"
     given = {"module": "main", "item": "given: assume property (@(posedge clk) d);"}
-    opened, refined, bad, cut, whole, pinned, free, state_cut, state, glob = run(
+    opened, refined, bad, cut, whole, pinned, free, state_cut, state, glob, wrapped = run(
         strict, design(["--lazy-elaboration"], str(source)),
         dict(goal("good"), log=str(log)), goal("bad"),
         goal("direct", "--cutpoint", "main.z"), goal("direct"),
         dict(goal("local_check"), inject=[given]), goal("local_check"),
         goal("state_check", "--cutpoint", "main.saved"), goal("state_check"),
-        goal("direct", "--cutpoint", "main.z*"))
+        goal("direct", "--cutpoint", "main.z*"), goal("wrapped"))
     assert opened["ok"]
     assert "Slang cone: 1 boundary signals" in log.read_text()
     for reply, name, expected in [(refined, "good", "PROVED"), (bad, "bad", "REFUTED"),
                                   (cut, "direct", "REFUTED"), (whole, "direct", "PROVED"),
                                   (pinned, "local_check", "PROVED"), (free, "local_check", "REFUTED"),
                                   (state_cut, "state_check", "REFUTED"), (state, "state_check", "PROVED"),
-                                  (glob, "direct", "REFUTED")]:
+                                  (glob, "direct", "REFUTED"), (wrapped, "wrapped", "PROVED")]:
         assert reply["ok"], reply
         [result] = [p for p in reply["properties"] if p["name"] == "main." + name]
         assert result["status"] == expected, reply
