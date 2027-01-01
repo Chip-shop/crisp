@@ -1248,7 +1248,7 @@ class CheckerServer {
             }
         }
         dispatch(base.get(), reuse);
-        const auto until = Clock::now() + std::chrono::milliseconds(100);
+        const auto until = Clock::now() + std::chrono::milliseconds(50);
         for (const auto peer : peers) wait_group(peer, until);
     }
 
@@ -1279,7 +1279,11 @@ class CheckerServer {
             char block[8192];
             while (ready(fd, POLLIN)) {
                 const auto n = ::recv(fd, block, sizeof(block), 0);
-                if (n <= 0) break;
+                if (n < 0) {
+                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                    break;
+                }
+                if (n == 0) break;
                 line.append(block, n);
                 const auto end = line.find('\n');
                 if (end == std::string::npos) continue;
@@ -1294,7 +1298,11 @@ class CheckerServer {
             }
             for (std::size_t sent = 0; sent < response.size() && ready(fd, POLLOUT);) {
                 const auto n = ::send(fd, response.data() + sent, response.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
-                if (n <= 0) break;
+                if (n < 0) {
+                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                    break;
+                }
+                if (n == 0) break;
                 sent += n;
             }
             ::shutdown(fd, SHUT_RDWR);
@@ -1371,7 +1379,7 @@ public:
     ~CheckerServer() {
         // EOF cancels an active worker. Bound shutdown even during elaboration.
         control.close_end(1);
-        wait_group(pid, Clock::now() + std::chrono::milliseconds(100));
+        wait_group(pid, Clock::now() + std::chrono::milliseconds(250));
         ::unlink(path.c_str());
     }
 };
