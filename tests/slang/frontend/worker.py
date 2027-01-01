@@ -167,3 +167,34 @@ endmodule
                                                     "--buechi", "--property", "top.p_unsound"]))
         assert opened["ok"] and result["ok"], (opened, result)
         assert result["properties"][0]["status"] == "REFUTED", result
+
+# A free input can block induction from an unreachable state. Its
+# constraint needs one deferred predicate and that predicate's driver.
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    source = Path(tmp) / "step.sv"
+    source.write_text("""
+module source(output wire y);
+  assign y = 1'b1;
+endmodule
+module main(input bit clk, data);
+  wire y; source s(y);
+  bit pending = 0, bad = 0;
+  always_ff @(posedge clk) begin
+    pending <= 0;
+    bad <= pending && data;
+  end
+  guard: assume property (@(posedge clk) !s.y || !data);
+  safe: assert property (@(posedge clk) !bad);
+endmodule
+""")
+    log = Path(tmp) / "step.log"
+    opened, step = run(strict, design(["--lazy-elaboration"], str(source)),
+                       dict(op="check", args=["--k-induction", "--bound", "1", "--coi-seed",
+                                              "--coi-lazy-assumptions", "--property", "main.safe"],
+                            log=str(log)))
+    assert opened["ok"] and step["ok"], (opened, step)
+    assert next(p for p in step["properties"] if p["name"] == "main.safe")["status"] == "PROVED"
+    text = log.read_text()
+    assert "SAT: inductive proof failed" in text
+    assert text.count("Slang cone:") == 3
+    assert "Slang cone: 1 boundary signals" in text and "Slang cone: 0 boundary signals" in text
