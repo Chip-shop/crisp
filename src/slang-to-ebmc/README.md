@@ -153,7 +153,8 @@ elaborate()                 parse, elaborate and analyze with slang; report diag
   audit_clock_domains()     one clock: one frame per clock cycle; several: event slots
   check_assertion_bindings()
   loweringt::run()
-    build_index()           fill design_indext, declare every symbol, find clocks and resets
+    index_design()          scan the design once for clocks, resets and calls
+    build_index()           declare the selected symbols
     lower_modules()         lower the items of each module
       statement_lowerert    processes, functions and tasks
       sva_lowerert          assertions, sequences and properties
@@ -167,7 +168,8 @@ elaborate()                 parse, elaborate and analyze with slang; report diag
 | `slang_frontend.h/.cpp`, `slang_options.h`, `main.cpp` | Registration, options, `ebmc-slang` |
 | `slang_driver.cpp` | `elaborate()`: slang options, clock mode, diagnostics, retry with the native front end |
 | `slang_context.h` | Types and state that all parts share |
-| `slang_index.h/.cpp` | `design_indext`: facts about the whole design |
+| `slang_index.h/.cpp` | Whole-design facts in `indexed_designt` and query-local declarations in `declaration_scratcht` |
+| `slang_cone.cpp` | Per-instance connectivity, property roots and demand-driven driver selection |
 | `slang_lowering.h` | `loweringt` (modules) and `statement_lowerert` (processes) |
 | `slang_module.cpp` | Ports, nets, parameters, instances, primitives, async-reset and latch declarations |
 | `slang_stmt.cpp`, `slang_subroutine.cpp` | Statements, loops, latches and initial blocks; functions and tasks |
@@ -191,7 +193,7 @@ A change to the lowering must keep these:
   about a clock, a reset or a sampling event must use `timing_gap()`.
 - **One frame per cycle requires one clock.** Every sampling event is proven to be the same edge
   of one top-level input, except for the asynchronous resets and clock gates above. Otherwise
-  the design uses event slots, or is rejected. `design_indext::canonical()` returns null for a
+  the design uses event slots, or is rejected. `indexed_designt::canonical()` returns null for a
   gated clock, so that a caller which does not know about gates fails.
 - **`disable iff` reads the values after the clock edge** (1800-2017 16.12), but the body those
   before it. In the binary cycle model, EBMC's `settle_disable_iff` (1f25b0c4) builds
@@ -215,8 +217,10 @@ A change to the lowering must keep these:
   and register controls can also be unsupported. Use `--buechi` for temporal
   checks with induction or IC3. Event slots additionally model changes between
   edges, including reset pulses outside the cycle timing assumptions.
-- **Declare, then lower.** `build_index()` declares all symbols and completes `design_indext`.
-  The lowering reads the index through a const reference.
+- **Declare, then lower.** A resident cone borrows the immutable `indexed_designt` from
+  `open_lazy()`. Each call to `lower()` owns its declarations and reset view. Diagnostic
+  callbacks can re-enter lowering. Run parallel solvers in separate processes because
+  EBMC shares a string table and reference counts across threads.
 - **Slang decides types and widths.** Conversions come from the elaborated tree.
 - **X is explicit.** Without `--four-state`, a read that can return X is marked with
   `set_free_x_read()` and gets a free value, and so does each X or Z bit of a parameter or enumerator.

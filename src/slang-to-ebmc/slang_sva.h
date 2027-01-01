@@ -34,7 +34,7 @@ struct sva_lowerert
   void guard_history(const Statement &);
   verilog_statementt
   diagnostic_assertion(SourceLocation, std::string name, exprt condition);
-  void index_assertion_locals(const InstanceSymbol &, design_indext &);
+  void index_assertion_locals(const InstanceSymbol &, indexed_designt &);
   void named_declaration(const Symbol &symbol);
   verilog_statementt
   assertion(const Statement &, const std::string &label, assertion_sitet site);

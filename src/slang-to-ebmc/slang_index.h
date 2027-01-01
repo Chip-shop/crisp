@@ -46,18 +46,13 @@ struct diagnostic_taskst
   bool enabled = false, warning = false, error = false;
 };
 
-// Facts collected by the initial scans and declaration walk. The AST belongs
-// to this compilation. Lowering reads the index through a const reference.
-struct design_indext
+// Facts from the initial scans. A resident design publishes this index only
+// after indexing every port and process. Cone queries borrow it read-only.
+struct indexed_designt
 {
   const clock_passt *clocks = nullptr;
   // Alias proof only. Explicit events need no common clock domain.
   const clock_passt *event_clocks = nullptr;
-  diagnostic_taskst diagnostics;
-  bool proxy = false;
-  bool check_qualifiers = false;
-  // Report a reachable $warning, $error or $fatal as an omitted check.
-  bool omit_reports = false;
   clock_gatest gates;
   // Whether the event is the edge of a gated clock
   bool gated(const TimingControl &) const;
@@ -93,16 +88,47 @@ struct design_indext
   std::set<const Symbol *> unavailable_defaults;
   std::set<const Symbol *> assertion_clocks;
   std::map<const ProceduralBlockSymbol *, const TimingControl *> timed_initials;
-  std::map<std::filesystem::path, std::string> input_paths;
-  std::map<irep_idt, irept> declaration_attributes;
   std::map<SourceLocation, const syntax::DelayedSequenceElementSyntax *> delays;
   std::map<const syntax::SyntaxNode *, irep_idt> block_ids;
   std::set<const syntax::SyntaxNode *> redeclarations;
-  std::map<const SubroutineSymbol *, bool> reaches_recursion;
   void index_live_calls(const InstanceSymbol &, const lowering_contextt &);
   std::map<const CallExpression *, ConstantValue> folded_calls;
   // A non-null guard is false at every runtime call of this function.
   std::map<const SubroutineSymbol *, const ConditionalStatement *> live_calls;
+  std::map<const Symbol *, const AssertionInstanceExpression *> local_examples;
+  // `#0 x = v;` statements of initial blocks that lower as the assignment.
+  std::set<const Statement *> zero_delay;
+
+  void index_zero_delay(const InstanceSymbol &, const Compilation &);
+  void index_top_inputs(const InstanceSymbol &);
+  void index_reset(const InstanceSymbol &, std::string expression);
+  void index_port(const InstanceSymbol &, const PortSymbol &, irep_idt);
+  void index_process(const irep_idt &module, const ProceduralBlockSymbol &);
+};
+
+// A full lowering or injection builds its own index. A cone uses the resident
+// index and leaves local empty, including for CLI cuts that disable the
+// first-frame reset contract for this request alone.
+struct declaration_scratcht
+{
+  explicit declaration_scratcht(
+    const indexed_designt *shared = nullptr,
+    bool cuts = false)
+    : design(shared ? *shared : local), resets(cuts ? local : design)
+  {
+  }
+  declaration_scratcht(const declaration_scratcht &) = delete;
+
+  indexed_designt local;
+  const indexed_designt &design, &resets;
+  diagnostic_taskst diagnostics;
+  bool proxy = false;
+  bool check_qualifiers = false;
+  // Report a reachable $warning, $error or $fatal as an omitted check.
+  bool omit_reports = false;
+  std::map<std::filesystem::path, std::string> input_paths;
+  std::map<irep_idt, irept> declaration_attributes;
+  std::map<const SubroutineSymbol *, bool> reaches_recursion;
   std::set<const SubroutineSymbol *> pure_functions;
   bool pure_call(const CallExpression &) const;
   std::set<const SubroutineSymbol *> value_returns;
@@ -123,15 +149,6 @@ struct design_indext
     std::pair<std::string, const syntax::EnumTypeSyntax *>,
     const EnumType *>
     enum_bases;
-  std::map<const Symbol *, const AssertionInstanceExpression *> local_examples;
-  // `#0 x = v;` statements of initial blocks that lower as the assignment.
-  std::set<const Statement *> zero_delay;
-
-  void index_zero_delay(const InstanceSymbol &, const Compilation &);
-  void index_top_inputs(const InstanceSymbol &);
-  void index_reset(const InstanceSymbol &, std::string expression);
-  void index_port(const InstanceSymbol &, const PortSymbol &, irep_idt);
-  void index_process(const irep_idt &module, const ProceduralBlockSymbol &);
   bool index_calls(const SubroutineSymbol &);
 };
 } // namespace slang_to_ebmc

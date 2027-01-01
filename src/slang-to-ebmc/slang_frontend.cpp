@@ -33,7 +33,7 @@ bool slang_requires_lowering(const cmdlinet &cmd)
          cmd.isset("ignore-diagnostic-tasks");
 }
 
-static std::string announced_reset;
+static thread_local std::string announced_reset;
 
 void slang_initial_reset(std::string expression)
 {

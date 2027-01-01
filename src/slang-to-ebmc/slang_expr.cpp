@@ -454,7 +454,7 @@ exprt expr_lowerert::enum_method(const CallExpression &call) const
     return types.literal(value.integer(), result, at);
   }
 
-  if(has_effect(call, false, &ctx.design))
+  if(has_effect(call, false, &ctx.scratch))
     ctx.gap(at, "effectful enum traversal");
   const auto &type = args.front()->type->getCanonicalType().as<EnumType>();
   exprt::operandst values;
@@ -804,7 +804,7 @@ bool expr_lowerert::reads_cold_frame(const sampled_callt &s) const
   }
   // Without an initial reset, child monitors retain their nondeterministic
   // cold value. With a reset, require the same proof as at the top.
-  if(samples.child && ctx.design.reset_levels.empty())
+  if(samples.child && ctx.scratch.resets.reset_levels.empty())
     return true;
   // No declaration default exists for a sampled monitor expression.
   // Keep the old guard for procedural history and direct signal reads.
@@ -1575,7 +1575,7 @@ exprt expr_lowerert::match(const Pattern &pattern, const exprt &value) const
 exprt expr_lowerert::power(const BinaryExpression &b, const typet &target) const
 {
   const auto at = b.sourceRange.start();
-  if(!b.type->isIntegral() || has_effect(b, false, &ctx.design))
+  if(!b.type->isIntegral() || has_effect(b, false, &ctx.scratch))
     ctx.gap(at, "nonintegral or effectful power");
   widen(at, "binary operator Power");
   const auto width = b.type->getBitWidth();
@@ -2601,7 +2601,7 @@ exprt expr_lowerert::four_valued_binary(
     four_state && (id == ID_and || id == ID_or || id == ID_verilog_implies ||
                    id == ID_verilog_iff))
   {
-    if(has_effect(b, false, &ctx.design, true))
+    if(has_effect(b, false, &ctx.scratch, true))
       ctx.gap(at, "effectful logical operand");
     return node(id, bit, {std::move(lhs), std::move(rhs)});
   }
@@ -2838,7 +2838,7 @@ exprt expr_lowerert::conditional(const ConditionalExpression &c, typet t) const
   auto &condition = *c.conditions.front().expr;
   // Preserve a selected X/Z arm as part of the driver expression.
   const bool enum_result = t.get(ID_C_verilog_type) == ID_verilog_enum;
-  if(ctx.semantics.four_state && has_effect(c, false, &ctx.design, true))
+  if(ctx.semantics.four_state && has_effect(c, false, &ctx.scratch, true))
     ctx.gap(at, "effectful conditional operand");
   if(const auto selected = ctx.semantics.four_state
                              ? std::nullopt
@@ -3029,7 +3029,7 @@ std::optional<exprt> expr_lowerert::reset_part(const Expression &select) const
     if(
       part != it->second.end() && part->second.owner == procedure.process &&
       part->second.select->type->isMatching(*select.type) &&
-      !has_effect(select, false, &ctx.design))
+      !has_effect(select, false, &ctx.scratch))
       return ctx.symbols.lookup_ref(part->second.backing).symbol_expr();
 
     // A combinational driver may own a separate element of the public
@@ -3037,7 +3037,7 @@ std::optional<exprt> expr_lowerert::reset_part(const Expression &select) const
     if(
       procedure.process->procedureKind == ProceduralBlockKind::AlwaysComb &&
       select.kind == ExpressionKind::ElementSelect && inside(select) == base &&
-      path.isFullyStatic() && !has_effect(select, false, &ctx.design))
+      path.isFullyStatic() && !has_effect(select, false, &ctx.scratch))
     {
       const auto [low, high] = path.lspBounds;
       for(const auto &[bounds, _] : it->second)

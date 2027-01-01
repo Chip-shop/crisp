@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <mutex>
 
 namespace slang_to_ebmc
 {
@@ -240,8 +241,13 @@ public:
   verilog_elaborationt lower(
     const typed_frontend_queryt &query,
     message_handlert &handler,
-    std::unique_ptr<typed_frontend_sessiont> *session) override
+    std::unique_ptr<typed_frontend_sessiont> *session) const override
   {
+    // The graph is read-only, but lowering also uses Slang's AST caches
+    // and CBMC's process-wide string interner. Permit diagnostic callbacks
+    // to re-enter this function. Parallel solvers need separate processes.
+    static std::recursive_mutex lowering_mutex;
+    const std::lock_guard guard{lowering_mutex};
     auto cone = graph.select(query);
     for(;;)
     {
@@ -884,7 +890,8 @@ static std::optional<verilog_elaborationt> elaborate(
         auto &index = graph.index;
         index.derived_resets = audit.resets;
         index.input_origins = audit.aliases;
-        loweringt lowering{driver, *compilation, handler, strict, index};
+        declaration_scratcht scratch{&index};
+        loweringt lowering{driver, *compilation, handler, strict, scratch};
         lowering.index_design(index, *tops.front(), lazy->reset);
         // EBMC can add an arbitrary reset expression after lowering. If it
         // is more than a top input, its dependencies may include hidden RTL.

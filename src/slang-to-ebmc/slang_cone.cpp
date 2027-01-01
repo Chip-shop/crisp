@@ -288,7 +288,7 @@ void slang_dependenciest::build(const InstanceSymbol &top)
 }
 
 std::optional<slang_conet>
-slang_dependenciest::select(const typed_frontend_queryt &query)
+slang_dependenciest::select(const typed_frontend_queryt &query) const
 {
   if(query.full || !supported || query.properties.empty())
     return {};

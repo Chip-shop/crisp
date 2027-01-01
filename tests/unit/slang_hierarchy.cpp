@@ -4608,6 +4608,28 @@ endmodule
     const auto &p = model.symbol_table.lookup_ref("Verilog::$root.main.warm");
     CHECK(p.type.get("#slang_unsupported").empty() == !cli);
   }
+  // Re-enter while the outer CLI cut has disabled its own history proof.
+  struct nested_handlert : null_message_handlert
+  {
+    std::function<void()> callback;
+    void print(unsigned, const std::string &text) override
+    {
+      if(text.find("slang frontend: unsupported") != std::string::npos)
+        callback();
+    }
+  } nested;
+  nested.set_verbosity(10);
+  bool retained = false;
+  nested.callback = [&]
+  {
+    auto inner = design->lower(query, messages, nullptr);
+    retained = inner.symbol_table.lookup_ref("Verilog::$root.main.warm")
+                 .type.get("#slang_unsupported").empty();
+  };
+  auto outer = query;
+  outer.cli_cuts = true;
+  REQUIRE(design->lower(outer, nested, nullptr).abstract_model);
+  CHECK(retained);
   query.cuts = {"spa*"};
   CHECK_FALSE(design->lower(query, messages, nullptr).abstract_model);
   query.cuts.clear();

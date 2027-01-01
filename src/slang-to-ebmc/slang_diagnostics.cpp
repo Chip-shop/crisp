@@ -47,7 +47,7 @@ verilog_statementt sva_lowerert::diagnostic_assertion(
   if(ctx.symbols.has_symbol(symbol.name))
     symbol = new_property(AssertionKind::Assert, {}, at);
   // RTL skips branches with a constant false guard.
-  if(ctx.design.check_qualifiers)
+  if(ctx.scratch.check_qualifiers)
     symbol.value = true_exprt{};
   return property_statement(
     std::move(symbol),
@@ -214,11 +214,11 @@ bool sva_lowerert::reporting_action(const Statement *stmt, bool fatal) const
 verilog_statementt statement_lowerert::diagnostic(const CallExpression &call)
 {
   const auto task = call.getSubroutineName();
-  const auto &policy = ctx.design.diagnostics;
+  const auto &policy = ctx.scratch.diagnostics;
   if(!policy.enabled && severity_task(task))
   {
     // A constant condition excludes the report.
-    if(!ctx.design.omit_reports && !procedure.unevaluated_branch)
+    if(!ctx.scratch.omit_reports && !procedure.unevaluated_branch)
       ctx.gap(call.sourceRange.start(), "procedural " + std::string(task));
     for(const auto *arg : call.arguments())
       check_diagnostic_argument(ctx, *arg, false);

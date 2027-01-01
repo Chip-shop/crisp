@@ -16,8 +16,8 @@ namespace slang_to_ebmc
 const DeclaredType &
 type_lowerert::alias_target(const TypeAliasType &alias) const
 {
-  const auto parameter = ctx.design.type_parameters.find(&alias);
-  return parameter == ctx.design.type_parameters.end() ? alias.targetType
+  const auto parameter = ctx.scratch.type_parameters.find(&alias);
+  return parameter == ctx.scratch.type_parameters.end() ? alias.targetType
                                                        : *parameter->second;
 }
 
@@ -479,7 +479,7 @@ std::optional<typet> type_lowerert::declaration_type(
     result.set(ID_verilog_scope_prefix, current.lexical_prefix);
     for(const auto *member : spec->members)
     {
-      const auto it = ctx.design.enumerators.find({current.prefix, member});
+      const auto it = ctx.scratch.enumerators.find({current.prefix, member});
       const auto first = result.enum_names().size();
       auto add_name = [&](std::string_view label)
       {
@@ -492,7 +492,7 @@ std::optional<typet> type_lowerert::declaration_type(
         add_name(member->name.valueText());
       else
       {
-        if(it == ctx.design.enumerators.end())
+        if(it == ctx.scratch.enumerators.end())
           ctx.gap(member->sourceRange().start(), "unresolved enum range");
         if(!ctx.semantics.four_state)
           ctx.recovery.widen(
@@ -512,7 +512,7 @@ std::optional<typet> type_lowerert::declaration_type(
         {
           // Any other initializer used to send the whole design to native.
           // An enumerator not declared for this scope keeps the plain gap.
-          if(it == ctx.design.enumerators.end())
+          if(it == ctx.scratch.enumerators.end())
             ctx.gap(member->sourceRange().start(), "enum initializer");
           if(!ctx.semantics.multi_clock && !ctx.semantics.four_state)
             ctx.recovery.widen(
@@ -724,8 +724,8 @@ std::optional<typet> type_lowerert::declaration_type(
 std::optional<typet>
 type_lowerert::evaluated_enum_base(const syntax::EnumTypeSyntax &spec) const
 {
-  const auto it = ctx.design.enum_bases.find({current.prefix, &spec});
-  if(it == ctx.design.enum_bases.end())
+  const auto it = ctx.scratch.enum_bases.find({current.prefix, &spec});
+  if(it == ctx.scratch.enum_bases.end())
     return {};
   const auto *integer =
     spec.baseType ? spec.baseType->as_if<syntax::IntegerTypeSyntax>() : nullptr;

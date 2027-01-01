@@ -169,7 +169,7 @@ static bool automatic_storage(const CallExpression &call, bool check_qualifiers)
   return safe;
 }
 
-void design_indext::index_live_calls(
+void indexed_designt::index_live_calls(
   const InstanceSymbol &top,
   const lowering_contextt &ctx)
 {
@@ -205,7 +205,7 @@ void design_indext::index_live_calls(
           auto value = call.eval(eval);
           if(
             value.isInteger() && eval.getAllDiagnostics().empty() &&
-            automatic_storage(call, check_qualifiers))
+            automatic_storage(call, ctx.scratch.check_qualifiers))
           {
             folded_calls.emplace(&call, std::move(value));
             return;
@@ -221,7 +221,7 @@ void design_indext::index_live_calls(
     }));
 }
 
-bool design_indext::pure_call(const CallExpression &call) const
+bool declaration_scratcht::pure_call(const CallExpression &call) const
 {
   if(call.isSystemCall())
   {
@@ -230,13 +230,13 @@ bool design_indext::pure_call(const CallExpression &call) const
            function == system_functiont::enum_method ||
            function == system_functiont::bit_vector;
   }
-  return folded_calls.contains(&call) ||
+  return design.folded_calls.contains(&call) ||
          (!call.thisClass() &&
           pure_functions.contains(
             std::get<const SubroutineSymbol *>(call.subroutine)));
 }
 
-bool design_indext::index_calls(const SubroutineSymbol &sub)
+bool declaration_scratcht::index_calls(const SubroutineSymbol &sub)
 {
   // An edge back to a subroutine still being visited closes a cycle.
   const auto [it, first] = reaches_recursion.emplace(&sub, true);
@@ -269,7 +269,7 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
   sub.getBody().visit(makeVisitor(
     [&](auto &visitor, const CallExpression &call)
     {
-      if(folded_calls.contains(&call))
+      if(design.folded_calls.contains(&call))
         return;
       if(!call.isSystemCall() && !call.thisClass())
         recursive |=
@@ -281,8 +281,8 @@ bool design_indext::index_calls(const SubroutineSymbol &sub)
     },
     [&](auto &visitor, const ConditionalStatement &branch)
     {
-      const auto it = live_calls.find(&sub);
-      if(it == live_calls.end() || it->second != &branch)
+      const auto it = design.live_calls.find(&sub);
+      if(it == design.live_calls.end() || it->second != &branch)
         visitor.visitDefault(branch);
     },
     [&](auto &visitor, const ForLoopStatement &loop)
@@ -398,7 +398,7 @@ check_reference_body(const lowering_contextt &ctx, const SubroutineSymbol &sub)
     },
     [&](auto &v, const CallExpression &call)
     {
-      if(!call.isSystemCall() || !ctx.design.pure_call(call))
+      if(!call.isSystemCall() || !ctx.scratch.pure_call(call))
         ctx.gap(
           call.sourceRange.start(), "nested call in reference subroutine");
       v.visitDefault(call);
@@ -415,7 +415,7 @@ check_reference_body(const lowering_contextt &ctx, const SubroutineSymbol &sub)
 // functions. Each instance has its own slang symbols and native prefix.
 void statement_lowerert::declare_subroutine(
   const SubroutineSymbol &sub,
-  design_indext &builder)
+  declaration_scratcht &builder)
 {
   const auto *syntax = sub.getSyntax();
   const auto *decl =
@@ -697,7 +697,7 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
       !syntax->attributes.empty() ||
       (syntax->left->kind != syntax::SyntaxKind::IdentifierName &&
        sub->getParentScope()->asSymbol().kind != SymbolKind::Package &&
-       !(interface_member(*sub) && ctx.design.pure_call(expr))))
+       !(interface_member(*sub) && ctx.scratch.pure_call(expr))))
       ctx.gap(at, "qualified or attributed subroutine call");
     if(as_statement && syntax->arguments)
       for(const auto *arg : syntax->arguments->parameters)
@@ -709,9 +709,9 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
   }
   // The native statement-call path has no return slot for an explicit
   // return expression. Assignment to the function name remains valid.
-  if(as_statement && ctx.design.value_returns.count(sub))
+  if(as_statement && ctx.scratch.value_returns.count(sub))
     ctx.gap(at, "discarded function return expression");
-  if(!procedure.subroutine && ctx.design.reaches_recursion.at(sub))
+  if(!procedure.subroutine && ctx.scratch.reaches_recursion.at(sub))
   {
     // Native expands calls in RTL. Admit recursion only when slang can
     // establish a finite result at this entry, retaining the original call.
@@ -769,7 +769,7 @@ expr_lowerert::call(const CallExpression &expr, bool as_statement) const
     }
     else
     {
-      if(references && has_effect(*args[i], false, &ctx.design))
+      if(references && has_effect(*args[i], false, &ctx.scratch))
         ctx.gap(at, "effectful argument in reference call");
       result.arguments().push_back(assignment_value(*args[i], formal.type()));
     }

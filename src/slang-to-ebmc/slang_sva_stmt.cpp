@@ -64,7 +64,7 @@ void recovery_statet::unsupported_property(
 }
 
 bool module_contextt::reset_domain(
-  const design_indext &design,
+  const indexed_designt &design,
   const Symbol *clock) const
 {
   const auto it = design.process_clocks.find(names.module);
@@ -297,7 +297,7 @@ sva_lowerert::reset_disables(const Expression &condition) const
     return left.empty() ? reset_disables(either->right()) : left;
   }
   std::set<irep_idt> ports;
-  if(ctx.design.reset_value(condition, *current.names.scope, ports) != true)
+  if(ctx.scratch.resets.reset_value(condition, *current.names.scope, ports) != true)
     ports.clear();
   return ports;
 }
@@ -386,7 +386,7 @@ namespace
 struct disable_conet
 {
   const sva_lowerert &sva;
-  const design_indext &design = sva.ctx.design;
+  const indexed_designt &design = sva.ctx.design;
   const analysis::AnalysisManager &am = *sva.history_drivers;
   using boundst = assertion_statet::slicet;
   std::map<const InstanceBodySymbol *, std::map<const Symbol *, const Symbol *>>
@@ -487,7 +487,7 @@ struct disable_conet
       const ValuePath path(a->left(), eval);
       writes |= path.rootSymbol() == &signal;
       return path.rootExpr->kind == ExpressionKind::NamedValue &&
-             static_part(path, design);
+             static_part(path, sva.ctx.scratch);
     };
     bool writes = false;
     return check(check, t->stmt, writes) && writes;
@@ -591,7 +591,7 @@ struct disable_conet
       return false;
     EvalContext eval{*w};
     const ValuePath path(a->left(), eval);
-    return path.rootSymbol() == &signal && static_part(path, design) &&
+    return path.rootSymbol() == &signal && static_part(path, sva.ctx.scratch) &&
            path.lspBounds == driver.getBounds() &&
            expression(a->right(), *w, bits);
   }
@@ -653,7 +653,7 @@ struct disable_conet
       const auto first = std::max(bits.first, lo);
       const auto last = std::min(bits.second, hi);
       if(
-        first != next || !static_part(driver->path, design) ||
+        first != next || !static_part(driver->path, sva.ctx.scratch) ||
         !source(signal, *body, *driver, {first - lo, last - lo}))
         return false;
       next = last + 1;
@@ -673,7 +673,7 @@ exprt sva_lowerert::disable_condition(
   // Purity alone would still allow reads of state hidden in the body.
   if(const auto *call = e.as_if<CallExpression>();
      call && !call->isSystemCall() && !call->thisClass() &&
-     call->arguments().size() == 1 && ctx.design.pure_call(*call))
+     call->arguments().size() == 1 && ctx.scratch.pure_call(*call))
   {
     const auto &sub = *std::get<const SubroutineSymbol *>(call->subroutine);
     const auto *arg = call->arguments()[0]->as_if<NamedValueExpression>();
@@ -1454,7 +1454,7 @@ exprt sva_lowerert::clocked_propertyt::predicate(
   const exprt &edge,
   bool control) const
 {
-  if(has_effect(e, false, &ctx.design, true))
+  if(has_effect(e, false, &ctx.scratch, true))
     ctx.gap(e.sourceRange.start(), "effectful assertion operand");
   auto &samples = sva.assertions.samples;
   samples.edge = &edge;
@@ -1998,7 +1998,7 @@ struct two_state_monitort : ASTVisitor<two_state_monitort, VisitFlags::AllGood>
     const auto function = c.isSystemCall()
                             ? system_function(c.getSubroutineName())
                             : system_functiont::unknown;
-    if(!c.isSystemCall() && monitor && ctx.design.pure_call(c))
+    if(!c.isSystemCall() && monitor && ctx.scratch.pure_call(c))
     {
       visitDefault(c);
       return;
@@ -2252,7 +2252,7 @@ void sva_lowerert::check_property_form(propertyt &p) const
     !p.checked() || !u || u->op != UnaryAssertionOperator::Always || u->range)
     ctx.gap(p.at, p.description());
   // The generated wrapper can also carry a same-tick implication.
-  const auto *design = &ctx.design;
+  const auto *design = &ctx.scratch;
   if(!state_predicate(u->expr, design))
   {
     auto *b = u->expr.as_if<BinaryAssertionExpr>();
@@ -2384,7 +2384,7 @@ void sva_lowerert::check_property_calls(propertyt &p)
     {
       if(!call.isSystemCall())
       {
-        if(p.gate && !ctx.design.pure_call(call))
+        if(p.gate && !ctx.scratch.pure_call(call))
           ctx.timing_gap(at, "impure call on a gated clock");
         return visitor.visitDefault(call);
       }
@@ -2645,7 +2645,7 @@ verilog_statementt sva_lowerert::assertion(
       // Skipping a check must never discard a hidden write.
       [&](auto &visitor, const CallExpression &call)
       {
-        if(!ctx.design.pure_call(call))
+        if(!ctx.scratch.pure_call(call))
           ctx.gap(at, "call in immediate assertion");
         visitor.visitDefault(call);
       },
@@ -2705,7 +2705,7 @@ verilog_statementt sva_lowerert::assertion(
     auto &signal = ctx.symbols.get_writeable_ref(port);
     signal.location.set("reset_masked_port", true);
     // Injection returns only property symbols from its private table.
-    if(ctx.design.proxy)
+    if(ctx.scratch.proxy)
       symbol.location.add("reset_masked_ports").get_sub().emplace_back(
         signal.display_name());
   }
