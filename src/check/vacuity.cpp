@@ -188,10 +188,7 @@ property_checker_resultt check(const cmdlinet& cmd, transition_systemt& model, e
         throw std::runtime_error("EBMC did not return verification results");
     // Socket search can bypass property_checker. Keep the same rule for
     // finite traces and induction failures on an abstract frontend cone.
-    if (model.abstract_model)
-        for (const auto& p : result.properties)
-            if (p.has_cti_trace() || p.has_witness_trace() || (p.is_refuted() && !p.is_exists_path()))
-                throw expand_conet{};
+    guard_abstract_results(model, result);
     return result;
 }
 

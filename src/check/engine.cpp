@@ -465,9 +465,10 @@ std::vector<std::string> assume_history(transition_systemt& system, ebmc_propert
     for (const auto& name : past) history.push_back(holds.at(name));
     const equal_exprt next{next_symbol_exprt{held}, conjunction(history)};
     auto& trans = system.trans_expr;
-    trans.init() = and_exprt{trans.init(), held};
+    const equal_exprt initial{held, true_exprt{}};
+    trans.init() = and_exprt{trans.init(), initial};
     trans.trans() = and_exprt{trans.trans(), next};
-    system.complete_monitors.push_back({held, next, held.identifier()});
+    system.complete_monitors.push_back({initial, next, held.identifier()});
     goal->normalized_expr = normalize_property(sva_always_exprt{implies_exprt{conjunction(current), holds.at(target)}});
     return {};
 }
