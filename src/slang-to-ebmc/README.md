@@ -221,6 +221,9 @@ A change to the lowering must keep these:
   `open_lazy()`. Each call to `lower()` owns its declarations and reset view. Diagnostic
   callbacks can re-enter lowering. Run parallel solvers in separate processes because
   EBMC shares a string table and reference counts across threads.
+- **Discovery includes every assumption.** An empty property list with `predicate_only`
+  selects every check and its sampling and disable controls. Procedural checks retain
+  their containing process. Reaching an opaque instance requires full Slang lowering.
 - **Slang decides types and widths.** Conversions come from the elaborated tree.
 - **X is explicit.** Without `--four-state`, a read that can return X is marked with
   `set_free_x_read()` and gets a free value, and so does each X or Z bit of a parameter or enumerator.

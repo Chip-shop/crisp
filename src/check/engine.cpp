@@ -1149,7 +1149,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     if (!slang_frontend_arg(task).empty()) language.typed_frontend = [&](const auto& args, auto& handler) {
         // An exact inventory needs the selected declarations and the full
         // assumption ledger. Preserve ordinary enumeration for patterns.
-        if (operation == EngineRun::discover && frontend && lazy_elaboration(task) && !task.properties.empty() &&
+        if (operation == EngineRun::discover && frontend && lazy_elaboration(task) &&
             std::none_of(task.properties.begin(), task.properties.end(), [](const auto& p) {
                 return p.value.find_first_of("*?") != std::string::npos;
             })) {

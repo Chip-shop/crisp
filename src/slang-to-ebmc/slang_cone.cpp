@@ -24,6 +24,23 @@ const InstanceSymbol *owner(const Symbol &s)
   const auto *body = s.getParentScope()->getContainingInstance();
   return body ? body->parentInstance : nullptr;
 }
+
+// Lowering uses Slang paths for instances and the symbol's base name for
+// the final component. Accept Slang's escaped spelling of the leaf too.
+auto find_path(const auto &symbols, const std::string &path)
+{
+  const auto exact = symbols.find(path);
+  if(exact != symbols.end())
+    return exact;
+  const auto start = path.rfind(".\\");
+  if(start == std::string::npos)
+    return exact;
+  const auto end = path.find(' ', start);
+  if(end != std::string::npos && end + 1 != path.size())
+    return exact; // the escape belongs to an enclosing instance
+  return symbols.find(
+    path.substr(0, start + 1) + path.substr(start + 2, end - start - 2));
+}
 } // namespace
 
 // Edges go from a signal to every item that can drive it and from an
@@ -31,6 +48,33 @@ const InstanceSymbol *owner(const Symbol &s)
 // guards, array indices, partial assignments and co-writes.
 void slang_dependenciest::build(const InstanceSymbol &top)
 {
+  std::vector<std::pair<const Symbol *, const Symbol *>> guards;
+  // An alias or inout binding can drive either end. Keep the containing
+  // instance opaque and count each endpoint as a possible write, including
+  // for the input-port coercion check below. Only local net names and
+  // constant slices have a known endpoint in this scope.
+  const auto endpoint = [&](const Symbol &item,
+                            const Expression &ref,
+                            const InstanceSymbol *scope)
+  {
+    const Expression *base = &ref;
+    if(const auto *bit = ref.as_if<ElementSelectExpression>())
+      base = &bit->value();
+    else if(const auto *part = ref.as_if<RangeSelectExpression>())
+      base = &part->value();
+    const auto *name = base->as_if<NamedValueExpression>();
+    EvalContext eval{item};
+    if(
+      !scope || !name || name->symbol.kind != SymbolKind::Net ||
+      !signal(name->symbol) || owner(name->symbol) != scope ||
+      (base != &ref && !ValuePath(ref, eval).isFullyStatic()))
+    {
+      supported = false;
+      return;
+    }
+    opaque.insert(&name->symbol);
+    dependencies[&name->symbol].push_back(&item);
+  };
   const auto writes = [&](const Symbol &item, const Expression &lhs)
   {
     EvalContext eval{item};
@@ -40,12 +84,19 @@ void slang_dependenciest::build(const InstanceSymbol &top)
       [&](const ValuePath &path)
       {
         const auto *target = path.rootSymbol();
+        if(target && target->kind == SymbolKind::ModportPort)
+          supported = false; // the underlying write may cross an interface
         if(target && signal(*target))
         {
+          const auto *scope = owner(*target);
           if(
             item.kind == SymbolKind::Subroutine ||
-            (item.kind != SymbolKind::Port && owner(*target) != owner(item)))
+            (item.kind != SymbolKind::Port && scope != owner(item) &&
+             (!scope || !scope->isInterface())))
             supported = false;
+          // A predicate alone can require the extra wire of a UDP cast.
+          if(item.kind == SymbolKind::PrimitiveInstance)
+            opaque.insert(target);
           dependencies[target].push_back(&item);
         }
       },
@@ -56,6 +107,8 @@ void slang_dependenciest::build(const InstanceSymbol &top)
     bool control = false;
     const auto reference = [&](const Symbol &s)
     {
+      if(s.kind == SymbolKind::ClockVar || s.kind == SymbolKind::ModportPort)
+        opaque.insert(&item);
       if(signal(s) || s.kind == SymbolKind::Subroutine)
       {
         dependencies[&item].push_back(&s);
@@ -94,6 +147,9 @@ void slang_dependenciest::build(const InstanceSymbol &top)
       },
       [&](auto &v, const CallExpression &call)
       {
+        const auto name = call.getSubroutineName();
+        if(call.isSystemCall() && (name == "$readmemh" || name == "$readmemb"))
+          external_data = true;
         if(call.hasOutputArgs())
         {
           // Slang binds the memory as an assignment. The normal assignment
@@ -101,7 +157,6 @@ void slang_dependenciest::build(const InstanceSymbol &top)
           const auto args = call.arguments();
           const auto *out =
             args.size() > 1 ? args[1]->as_if<AssignmentExpression>() : nullptr;
-          const auto name = call.getSubroutineName();
           if(
             !call.isSystemCall() ||
             (name != "$readmemh" && name != "$readmemb") || !out ||
@@ -116,10 +171,10 @@ void slang_dependenciest::build(const InstanceSymbol &top)
       },
       [&](auto &v, const DisableIffAssertionExpr &a)
       {
-        if(
-          index.steady_inputs.contains(reset_test(a.condition, true)) ||
-          index.steady_inputs.contains(reset_test(a.condition, false)))
-          guarded.insert(&item);
+        for(bool high : {false, true})
+          if(const auto *s = reset_test(a.condition, high);
+             s && index.steady_inputs.contains(s))
+            guards.emplace_back(&item, s);
         const auto outer = control;
         control = true;
         a.condition.visit(v);
@@ -128,6 +183,8 @@ void slang_dependenciest::build(const InstanceSymbol &top)
       },
       [&](auto &v, const SignalEventControl &event)
       {
+        if(clocking_reference(event))
+          opaque.insert(&item);
         const auto outer = control;
         control = true;
         v.visitDefault(event);
@@ -135,6 +192,7 @@ void slang_dependenciest::build(const InstanceSymbol &top)
       },
       [&](auto &v, const ImmediateAssertionStatement &a)
       {
+        procedural_checks.push_back(&item);
         // A diagnostic assertion need not pull an unrelated instance into
         // a named concurrent goal. Still index the whole enclosing process.
         const auto *action =
@@ -168,15 +226,21 @@ void slang_dependenciest::build(const InstanceSymbol &top)
   const auto ports = [&](const InstanceSymbol &instance)
   {
     instances.push_back(&instance);
+    if(instance.isInterface())
+      opaque.insert(&instance);
     const auto path = id2string(verilog_root_module_identifier()) + "." +
                       instance.getHierarchicalPath();
     for(const auto *p : instance.body.getPortList())
     {
+      if(p->kind == SymbolKind::InterfacePort)
+      {
+        opaque.insert(&instance);
+        continue;
+      }
       const auto *port = p->as_if<PortSymbol>();
       if(
         !port || !port->internalSymbol || port->getInternalExpr() ||
-        (port->direction != ArgumentDirection::In &&
-         port->direction != ArgumentDirection::Out))
+        port->direction == ArgumentDirection::Ref)
       {
         supported = false;
         break;
@@ -184,6 +248,8 @@ void slang_dependenciest::build(const InstanceSymbol &top)
       index.index_port(instance, *port, path + "." + std::string(port->name));
       if(port->direction == ArgumentDirection::In)
         inputs.push_back(port);
+      else if(port->direction == ArgumentDirection::InOut)
+        opaque.insert(&instance);
       if(instance.isTopLevel())
         continue;
       const auto *binding = instance.getPortConnection(*port);
@@ -192,7 +258,10 @@ void slang_dependenciest::build(const InstanceSymbol &top)
         dependencies[port->internalSymbol].push_back(port);
       else if(actual)
       {
-        writes(*port, *actual);
+        if(port->direction == ArgumentDirection::InOut)
+          endpoint(*port, *actual, owner(instance));
+        else
+          writes(*port, *actual);
         dependencies[port].push_back(port->internalSymbol);
       }
       if(actual)
@@ -211,7 +280,7 @@ void slang_dependenciest::build(const InstanceSymbol &top)
         return;
       if(const auto *instance = s.as_if<InstanceSymbol>())
       {
-        if(!instance->isModule())
+        if(!instance->isModule() && !instance->isInterface())
         {
           supported = false;
           return;
@@ -243,7 +312,8 @@ void slang_dependenciest::build(const InstanceSymbol &top)
             return;
           }
           const auto name = prefix + std::string(block->blockSymbol->name);
-          properties.emplace(name, p);
+          if(!properties.emplace(name, p).second)
+            supported = false;
           if(
             a->assertionKind == AssertionKind::Assume ||
             a->assertionKind == AssertionKind::Restrict)
@@ -255,7 +325,8 @@ void slang_dependenciest::build(const InstanceSymbol &top)
         index_item(s, a->getAssignment());
       else if(signal(s))
       {
-        signals.emplace(prefix + std::string(s.name), &s);
+        if(!signals.emplace(prefix + std::string(s.name), &s).second)
+          supported = false;
         if(const auto *init = s.as<ValueSymbol>().getInitializer())
           index_item(s, *init);
       }
@@ -264,11 +335,48 @@ void slang_dependenciest::build(const InstanceSymbol &top)
         if(index.live_calls.contains(sub))
           index_item(s, sub->getBody());
       }
+      else if(const auto *gate = s.as_if<PrimitiveInstanceSymbol>())
+      {
+        // Slang binds directional outputs as assignment expressions.
+        // Switches instead bind their first two terminals as lvalues.
+        opaque.insert(gate);
+        const auto pins = gate->getPortConnections();
+        for(std::size_t i = 0; i < pins.size(); ++i)
+        {
+          if(gate->primitiveType.primitiveKind == PrimitiveSymbol::BiDiSwitch &&
+             i < 2)
+            writes(s, *pins[i]);
+          index_item(s, *pins[i]);
+        }
+      }
+      else if(const auto *block = s.as_if<ClockingBlockSymbol>())
+      {
+        opaque.insert(owner(s));
+        if(block->isGlobal)
+          supported = false;
+        for(const auto &member : block->members())
+        {
+          const auto *var = member.as_if<ClockVarSymbol>();
+          if(!var || var->direction != ArgumentDirection::In ||
+             !var->getInitializer() || has_effect(*var->getInitializer(), false))
+            supported = false;
+        }
+      }
+      else if(const auto *alias = s.as_if<NetAliasSymbol>())
+      {
+        const auto *host = owner(s);
+        const auto refs = alias->getNetReferences();
+        if(!host || host->isTopLevel() || refs.size() < 2)
+          supported = false;
+        else
+        {
+          opaque.insert(host);
+          for(const auto *ref : refs)
+            endpoint(s, *ref, host);
+        }
+      }
       else if(
-        s.kind == SymbolKind::CheckerInstance ||
-        s.kind == SymbolKind::PrimitiveInstance ||
-        s.kind == SymbolKind::NetAlias || s.kind == SymbolKind::DefParam ||
-        s.kind == SymbolKind::ClockingBlock)
+        s.kind == SymbolKind::CheckerInstance || s.kind == SymbolKind::DefParam)
         supported = false;
     }
   };
@@ -283,6 +391,22 @@ void slang_dependenciest::build(const InstanceSymbol &top)
       it != dependencies.end() &&
       std::ranges::any_of(it->second, [p](auto *d) { return d != p; }))
       supported = false;
+  // An assumption that shares only the sampling clock cannot constrain
+  // the disable input. Match direct port aliases across monitor instances.
+  const auto origin = [&](const Symbol *s)
+  {
+    const auto it = index.input_origins.find(s);
+    return it == index.input_origins.end() ? s : it->second;
+  };
+  std::unordered_set<const Symbol *> mentioned;
+  for(const auto *a : assumptions)
+    if(auto it = dependencies.find(a); it != dependencies.end())
+      for(const auto *s : it->second)
+        if(signal(*s))
+          mentioned.insert(origin(s));
+  for(const auto &[property, guard] : guards)
+    if(mentioned.contains(origin(guard)))
+      guarded.insert(property);
   // No query needs the write set of the full design after index_port.
   index.driven.clear();
 }
@@ -290,8 +414,10 @@ void slang_dependenciest::build(const InstanceSymbol &top)
 std::optional<slang_conet>
 slang_dependenciest::select(const typed_frontend_queryt &query) const
 {
-  if(query.full || !supported || query.properties.empty())
+  const bool inventory = query.predicate_only && query.properties.empty();
+  if(query.full || !supported || (query.properties.empty() && !inventory))
     return {};
+  const bool defer = query.defer_assumptions && !inventory;
   slang_conet cone{index, instances.size() == 1};
   std::vector<const Symbol *> work, boundary;
   std::unordered_set<const Symbol *> cuts;
@@ -300,8 +426,8 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
   {
     if(pattern.find_first_of("*?") != std::string::npos)
       return {};
-    const auto it =
-      signals.find(pattern.starts_with(prefix) ? pattern : prefix + pattern);
+    const auto it = find_path(
+      signals, pattern.starts_with(prefix) ? pattern : prefix + pattern);
     if(it == signals.end() || index.reset_levels.contains(it->second))
       return {}; // Preserve every reset-mask diagnostic from the full design.
     cuts.insert(it->second);
@@ -309,7 +435,8 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
   }
   for(const auto &id : query.required)
   {
-    const auto it = signals.find(id2string(strip_verilog_root_prefix(id)));
+    const auto it =
+      find_path(signals, id2string(strip_verilog_root_prefix(id)));
     if(it == signals.end())
       return {};
     work.push_back(it->second);
@@ -326,7 +453,7 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
         injected.insert(path + label);
         for(const auto &name : reads)
         {
-          auto it = signals.find(path + name);
+          auto it = find_path(signals, path + name);
           if(it == signals.end())
             return {};
           work.push_back(it->second);
@@ -338,17 +465,31 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
     if(auto it = map.find(item); it != map.end())
       dest.insert(dest.end(), it->second.begin(), it->second.end());
   };
+  std::vector<const Symbol *> roots;
+  if(inventory)
+  {
+    // Immediate checks may share a process with procedural assignments.
+    // Keep the whole process including its data and control dependencies.
+    work.insert(work.end(), procedural_checks.begin(), procedural_checks.end());
+    for(const auto &[name, p] : properties)
+      roots.push_back(p);
+  }
   for(const auto &name : query.properties)
   {
-    const auto it = properties.find(name);
+    const auto it = find_path(properties, name);
     if(it == properties.end())
     {
       if(!injected.contains(name))
         return {};
       continue;
     }
-    const auto *p = it->second;
-    if(query.predicate_only || (query.defer_assumptions && guarded.contains(p)))
+    roots.push_back(it->second);
+  }
+  const bool try_guard =
+    query.required.empty() && (defer || !query.cuts.empty());
+  for(const auto *p : roots)
+  {
+    if(query.predicate_only || (try_guard && guarded.contains(p)))
     {
       // An input guard can discharge the check independently of data.
       // Close the clock and disable cones before testing containment.
@@ -370,13 +511,15 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
     }
   };
   close();
-  if(query.defer_assumptions)
+  if(defer)
     for(auto *s : boundary)
       if(signal(*s))
         cone.boundary.insert(s);
   for(const auto *a : assumptions)
   {
-    if(query.defer_assumptions)
+    if(cone.live.contains(a))
+      continue; // Inventory includes every assumption as a predicate root.
+    if(defer)
     {
       const auto outside = [&](auto *s)
       {
@@ -397,9 +540,8 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
   }
   // A disable condition can depend on post-edge register values. A cut
   // inside it is sensitive to whether settling precedes or follows cutting.
-  for(const auto &name : query.properties)
-    if(const auto it = properties.find(name); it != properties.end())
-      add(work, controls, it->second);
+  for(const auto *p : roots)
+    add(work, controls, p);
   if(!cuts.empty() && !work.empty())
   {
     std::unordered_set<const Symbol *> seen;
@@ -446,17 +588,25 @@ slang_dependenciest::select(const typed_frontend_queryt &query) const
     }
   }
 
+  // Opaque instances still participate in port connectivity, hierarchy,
+  // and property discovery. Reaching one requires the exact Slang model.
   std::unordered_set<const InstanceSymbol *> ancestors;
   const auto include = [&](const Symbol *item)
   {
+    if(opaque.contains(item))
+      return false;
     for(auto *i = owner(*item); i && ancestors.insert(i).second; i = owner(*i))
+    {
+      if(opaque.contains(i))
+        return false;
       if(i->isTopLevel())
         break;
+    }
+    return true;
   };
-  for(const auto *item : cone.live)
-    include(item);
-  for(const auto *item : cone.boundary)
-    include(item);
+  if(!std::ranges::all_of(cone.live, include) ||
+     !std::ranges::all_of(cone.boundary, include))
+    return {};
   cone.live.insert(ancestors.begin(), ancestors.end());
   return cone;
 }
@@ -469,6 +619,7 @@ bool slang_conet::includes(const Symbol &item, bool declaration) const
   case SymbolKind::Net:
     return live.contains(&item) || (declaration && boundary.contains(&item));
   case SymbolKind::Instance:
+  case SymbolKind::PrimitiveInstance:
   case SymbolKind::Property:
   case SymbolKind::Sequence:
   case SymbolKind::Subroutine:
