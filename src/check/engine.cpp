@@ -256,6 +256,11 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, Eng
         const std::string cone = switch_value ? switch_value : "";
         const bool seed = task.mode.value == Mode::pdr || task.mode.value == Mode::kind;
         if (cone != "off") args.push_back(seed && cone != "plain" ? "--coi-seed" : "--coi");
+        if (seed && cone != "off" && !task.certify.value && !front::model_task(task)) {
+            const auto* setting = std::getenv("CRISP_COI_LAZY_ASSUMPTIONS");
+            if (setting && (std::string_view(setting) == "contained" || std::string_view(setting) == "empty"))
+                args.insert(args.end(), {"--coi-lazy-assumptions", "--coi-lazy-assumptions-seed", setting});
+        }
     }
     if (operation == EngineRun::search) {
         args.push_back("--finite-prefix");
@@ -270,6 +275,7 @@ cmdlinet command_line(const front::Task& task, std::string* shown = nullptr, Eng
     cmdlinet cmd;
     if (cmd.parse(argv.size(), argv.data(),
                   "I:D:(systemverilog)(top):(bdd)(new-ic3)(bound):(k-induction)(aig)(yices)(minisat)(undriven):(finite-prefix)"
+                  "(coi-lazy-assumptions)(coi-lazy-assumptions-seed):"
                   "(allow-constant-oob-read)(coi)(coi-seed)(frontend):(checked-property):(show-properties)"
                   "(slang-clock-mode):(slang-multi-clock)(four-state)(trace)(clock-aliases)"
                   "(clock-gate-contract):(clock-gate-start-reset)") ||
@@ -375,6 +381,7 @@ public:
 struct UndrivenError {};
 
 void assume(Property& p) {
+    p.pinned_assumption = true;
     p.original_expr = sva_assume_exprt{p.original_expr};
     p.assumed();
 }
@@ -458,9 +465,10 @@ std::vector<std::string> assume_history(transition_systemt& system, ebmc_propert
     for (const auto& name : past) history.push_back(holds.at(name));
     const equal_exprt next{next_symbol_exprt{held}, conjunction(history)};
     auto& trans = system.trans_expr;
-    trans.init() = and_exprt{trans.init(), held};
+    const equal_exprt initial{held, true_exprt{}};
+    trans.init() = and_exprt{trans.init(), initial};
     trans.trans() = and_exprt{trans.trans(), next};
-    system.complete_monitors.push_back({held, next, held.identifier()});
+    system.complete_monitors.push_back({initial, next, held.identifier()});
     goal->normalized_expr = normalize_property(sva_always_exprt{implies_exprt{conjunction(current), holds.at(target)}});
     return {};
 }
@@ -551,6 +559,15 @@ static std::optional<trans_tracet> reconstruct_counterexample(
     return std::nullopt;
 }
 
+bool lazy_elaboration(const front::Task& task) {
+    const auto* enabled = std::getenv("CRISP_LAZY_ELAB");
+    return enabled && std::string_view(enabled) == "1" && task.top && !slang_frontend_arg(task).empty() &&
+           (task.mode.value == Mode::pdr || task.mode.value == Mode::kind) &&
+           !task.certify.value && !task.four_state.value && !task.clock_gate_contract && !needs_clock_aliases(task) &&
+           task.multi_clock.value != front::MultiClock::on && task.undriven.value == Undriven::seq &&
+           task.undriven_overrides.empty();
+}
+
 struct Resident {
     std::unique_ptr<resident_sessiont> session;
     ResidentMode mode;
@@ -571,6 +588,8 @@ resident_check_requestt resident_request(const front::Task& task, const cmdlinet
     request.buechi = mode == Mode::kind || mode == Mode::pdr;
     request.coi = cmd.isset("coi");
     request.coi_seed = cmd.isset("coi-seed");
+    request.lazy_assumptions = cmd.isset("coi-lazy-assumptions");
+    request.lazy_assumptions_seed = cmd.value_opt("coi-lazy-assumptions-seed");
     request.finite_prefix = cmd.isset("finite-prefix");
     for (const auto& pattern : task.properties) request.properties.push_back(pattern.value);
     return request;
@@ -1095,7 +1114,8 @@ void certify(const cmdlinet& cmd, const front::Task& task, transition_systemt& s
 }
 
 void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, EngineRun operation, Deadline deadline,
-           const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident) {
+           const std::set<std::string>& skip, const ObligationInputs& obligation, Resident* resident,
+           typed_frontend_queryt* query = nullptr) {
     std::string shown;
     const bool search = operation == EngineRun::search;
     auto cmd = command_line(task, &shown, operation);
@@ -1109,7 +1129,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         throw std::logic_error("cutpoints outside an obligation or local check");
     for (const auto& cut : obligation.cuts)
         shown += " --cutpoint " + (cut.find(' ') == std::string::npos ? cut : "'" + cut + "'");
-    reporter.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
+    // Record that the job started even if a later attempt times out. Only
+    // model-dependent events need to wait for refinement.
+    Reporter{reporter.fd}.send(0, "ebmc", std::string("EBMC ") + EBMC_VERSION + ": " + shown);
     const bool model_input = front::model_task(task);
     if (!resident) { // a resident session registered them when it opened
         register_language(new_verilog_language);
@@ -1123,7 +1145,21 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     messages.set_verbosity(messaget::M_WARNING);
     Verilog language(cmd, messages);
     bool used_slang = false;
+    auto* frontend = find_typed_frontend(slang_frontend_arg(task));
     if (!slang_frontend_arg(task).empty()) language.typed_frontend = [&](const auto& args, auto& handler) {
+        // An exact inventory needs the selected declarations and the full
+        // assumption ledger. Preserve ordinary enumeration for patterns.
+        if (operation == EngineRun::discover && frontend && lazy_elaboration(task) &&
+            std::none_of(task.properties.begin(), task.properties.end(), [](const auto& p) {
+                return p.value.find_first_of("*?") != std::string::npos;
+            })) {
+            typed_frontend_queryt selection;
+            selection.predicate_only = true;
+            for (const auto& p : task.properties) selection.properties.push_back(p.value);
+            auto design = frontend->open_lazy(args, handler);
+            used_slang = true;
+            return std::optional{design->lower(selection, handler, nullptr)};
+        }
         auto result = slang_elaborate(args, handler);
         used_slang = result.has_value();
         return result;
@@ -1140,12 +1176,15 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
     // worker must solve the copy it cuts below, never session.check().
     const bool prepared = resident && resident->mode == ResidentMode::live;
     auto request = resident ? resident_request(task, cmd) : resident_check_requestt{};
+    if (query) {
+        request.lowering = query;
+        used_slang = true;
+    }
     if (!prepared) request.properties.clear(); // select after cuts, like a standalone check
     for (const auto& [module, item] : obligation.inject)
         request.inject.push_back({module, item});
     std::optional<verilog_elaborationt> elaboration;
     std::unique_ptr<typed_frontend_sessiont> snapshot;
-    auto* frontend = find_typed_frontend(slang_frontend_arg(task));
     if (!resident && !request.inject.empty()) {
         language.elaboration = &elaboration;
         if (frontend) language.typed_frontend = [&](const auto& args, auto& handler) {
@@ -1167,6 +1206,7 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
         : model_input ? ebmc_languagest{cmd, messages}.transition_system()
         : language.transition_system(report_undriven, undriven_overrides);
     if (!system) throw std::runtime_error("EBMC produced no transition system");
+    if (query) query->defer_assumptions = system->deferred_assumptions;
     // Inline-only requests must also honor their assumptions with residents off.
     if (!resident && !request.inject.empty()) {
         try {
@@ -1269,9 +1309,9 @@ void solve(const front::Task& task, const fs::path& scratch, Reporter reporter, 
             out << p.name << ": " << (p.is_disabled() ? std::string("DISABLED") : p.status_as_string()) << "\n  "
                 << format(p.normalized_expr) << '\n';
         system->output(out);
-        const bool forked = resident && !prepared;
+        const bool forked = resident && !prepared && obligation.query.has_value();
         const auto pid = forked ? getppid() : getpid();
-        const auto index = forked ? obligation.query : runs++;
+        const auto index = forked ? *obligation.query : query ? 0u : runs++;
         std::ofstream(fs::path(dir) / (std::to_string(pid) + "-" + std::to_string(index) + ".txt")) << out.str();
     }
     // Certification and the vacuity check lower temporal assumptions through
@@ -1465,8 +1505,9 @@ std::shared_ptr<Resident> open_resident(const front::Task& task, ResidentMode mo
     options.undriven = cmd.value_opt("undriven");
     options.systemverilog = true;
     options.allow_constant_oob_read = cmd.isset("allow-constant-oob-read");
+    options.lazy_elaboration = mode == ResidentMode::fork_base && lazy_elaboration(task);
     // The undriven nets of a local check are not reported; they only stop an undriven error task.
-    options.undriven_reporter = [&](const auto& undriven) {
+    if (!options.lazy_elaboration) options.undriven_reporter = [&](const auto& undriven) {
         if (!undriven.empty() && task.undriven.value == Undriven::error) throw UndrivenError{};
     };
     options.undriven_overrides = overrides(task);
@@ -1488,7 +1529,38 @@ bool run_engine(const front::Task& task, const std::filesystem::path& scratch, R
         else if (operation == EngineRun::lower)
             for (const auto& landing : lower_for_veval(task, scratch, reporter))
                 reporter.send(0, "landing", encode(landing));
-        else solve(task, scratch, reporter, operation, deadline, skip, obligation, resident);
+        // A veval landing with no resident is already on its per-check path.
+        // Opening another session there would report a failed open twice.
+        else if ((operation == EngineRun::search || !task.obligations.empty()) &&
+                 (operation == EngineRun::search || operation == EngineRun::solve_primary ||
+                  operation == EngineRun::trigger || operation == EngineRun::vacuity || operation == EngineRun::control) &&
+                 (!resident || resident->mode == ResidentMode::fork_base) && lazy_elaboration(task) &&
+                 task.properties.size() == 1 && task.properties.front().value.find_first_of("*?") == std::string::npos) {
+            // Forked search and composition use the same query semantics.
+            auto cold = resident ? nullptr : open_resident(task, ResidentMode::fork_base);
+            typed_frontend_queryt query;
+            query.properties.push_back(task.properties.front().value);
+            query.properties.insert(query.properties.end(), obligation.assume.begin(), obligation.assume.end());
+            if (obligation.past)
+                query.properties.insert(query.properties.end(), obligation.past->begin(), obligation.past->end());
+            query.cuts = obligation.cuts;
+            query.predicate_only = operation == EngineRun::trigger || operation == EngineRun::vacuity;
+            // Composition compares a complete ledger of the original assumptions.
+            query.defer_assumptions = operation == EngineRun::search &&
+                command_line(task, nullptr, operation).isset("coi-lazy-assumptions");
+            for (;;) {
+                std::string events;
+                try {
+                    solve(task, scratch, {reporter.fd, &events}, operation, deadline, skip, obligation,
+                          resident ? resident : cold.get(), &query);
+                    reporter.write_events(events);
+                    break;
+                } catch (const expand_conet& more) {
+                    null_message_handlert quiet;
+                    query.refine(more, quiet);
+                }
+            }
+        } else solve(task, scratch, reporter, operation, deadline, skip, obligation, resident);
         return true;
     } catch (const UndrivenError&) {
         return false;

@@ -37,6 +37,7 @@
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -202,10 +203,29 @@ bool resident_allowed(const front::Task& local) {
            (mode == front::Mode::bmc || mode == front::Mode::kind || mode == front::Mode::pdr);
 }
 
-[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter) {
-    std::shared_ptr<Resident> session;
+// Both the one-shot checker and a warm worker derive the engine options
+// from the original task. In particular, pdr must not change a later kind job.
+front::Task search_task(const front::Task& task, const std::string& goal, std::uint64_t depth) {
+    auto local = task;
+    local.veval.value = local.haggis.value = local.smart.value = front::ToolUse::off;
+    local.certify.value = false;
+    local.properties = {{goal, task.haggis.source}};
+    if (depth) {
+        local.mode.value = front::Mode::kind;
+        if (local.level.value == front::Level::bit) local.level = {front::Level::automatic, {}};
+        local.depth = front::Setting<std::uint64_t>{depth, {}};
+    } else {
+        local.mode.value = front::Mode::pdr;
+        if (local.level.value == front::Level::word) local.level = {front::Level::automatic, {}};
+        local.depth.reset();
+    }
+    return local;
+}
+
+[[noreturn]] void serve_resident(const front::Task& task, int requests, Reporter reporter, Resident* base) {
+    std::shared_ptr<Resident> owned;
     try {
-        session = open_resident(task, ResidentMode::live);
+        if (!base) owned = open_resident(task, task.obligations.empty() ? ResidentMode::live : ResidentMode::fork_base);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "resident session: %s\n", error.what());
     } catch (...) {
@@ -219,24 +239,34 @@ bool resident_allowed(const front::Task& local) {
         std::uint64_t depth;
         Clock::duration::rep until;
         std::string dir, property;
-        if (!(request >> operation >> mode >> depth >> until >> std::quoted(dir) >> std::quoted(property))) break;
+        std::size_t count;
+        if (!(request >> operation >> mode >> depth >> until >> std::quoted(dir) >> std::quoted(property) >> count))
+            break;
+        ObligationInputs inputs;
+        std::string cut;
+        while (inputs.cuts.size() < count && request >> std::quoted(cut)) inputs.cuts.push_back(cut);
+        if (inputs.cuts.size() != count || !(request >> std::ws).eof() ||
+            (base != nullptr) != (static_cast<EngineRun>(operation) == EngineRun::search) ||
+            (count && !base && task.obligations.empty())) break;
         const Deadline deadline{Clock::duration{until}};
         bool answered = false;
         try {
-            if (session) {
+            if (base || owned) {
                 // A per-check worker's solver directory. It stays until the task's scratch
                 // is removed: a live solver of the session outlives the request.
                 auto tmp = fs::absolute(fs::path(dir) / "tmp.XXXXXX").string();
                 if (!::mkdtemp(tmp.data())) throw os_error("create solver directory");
                 enter_solver_tmp(tmp);
                 redirect_diagnostics(dir);
-                auto local = task;
-                local.mode.value = static_cast<front::Mode>(mode);
-                if (depth) local.depth = front::Setting<std::uint64_t>{depth, {}};
-                else local.depth.reset();
-                local.properties = {{property, task.properties.front().source}};
-                answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, {},
-                                      session.get());
+                auto local = base ? search_task(task, property, depth) : task;
+                if (!base) {
+                    local.mode.value = static_cast<front::Mode>(mode);
+                    if (depth) local.depth = front::Setting<std::uint64_t>{depth, {}};
+                    else local.depth.reset();
+                    local.properties = {{property, task.properties.front().source}};
+                }
+                answered = run_engine(local, dir, reporter, static_cast<EngineRun>(operation), deadline, {}, inputs,
+                                      base ? base : owned.get());
             }
         } catch (const std::exception& error) {
             std::fprintf(stderr, "resident session: %s\n", error.what());
@@ -252,24 +282,36 @@ bool resident_allowed(const front::Task& local) {
 class ResidentChild {
 public:
     enum class Outcome { answered, timed_out, fallback };
-    ResidentChild() = default;
+    explicit ResidentChild(fs::path scratch = {}) : scratch_(std::move(scratch)) {}
     ResidentChild(const ResidentChild&) = delete;
     ResidentChild& operator=(const ResidentChild&) = delete;
     ~ResidentChild() { close(); }
 
+    // Called before accept, so the long-lived child never holds a client socket.
+    void prepare_search(const front::Task& task, Resident* base) {
+        if (pid_ <= 0) start(task, scratch_, base);
+    }
+
     Outcome run(const front::Task& task, const fs::path& dir, Deadline deadline, std::string& events,
-                EngineRun operation) {
-        auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
-                                      (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
-        for (const auto& file : task.files) key += "\n" + file.value.string();
-        if (pid_ > 0 && key != key_) close();
-        if (pid_ <= 0) start(task, dir);
-        key_ = key;
+                EngineRun operation, const std::vector<std::string>& cuts = {}, int client = -1, int control = -1) try {
+        if (operation == EngineRun::search) {
+            if (pid_ <= 0) return Outcome::fallback;
+        } else {
+            auto key = task.top->value + (task.reset ? " " + task.reset->value.signal +
+                                          (task.reset->value.polarity == front::Polarity::low ? " low" : " high") : "");
+            for (const auto& file : task.files) key += "\n" + file.value.string();
+            if (pid_ > 0 && key != key_) close();
+            if (pid_ <= 0) start(task, dir, nullptr);
+            key_ = key;
+        }
         std::ostringstream line;
         line << static_cast<int>(operation) << ' ' << static_cast<int>(task.mode.value) << ' '
              << (task.depth ? task.depth->value : 0) << ' ' << deadline.time_since_epoch().count() << ' '
              << std::quoted(dir.string()) << ' '
-             << std::quoted(task.properties.front().value) << '\n';
+             << std::quoted(task.properties.front().value) << ' ' << cuts.size();
+        for (const auto& cut : cuts) line << ' ' << std::quoted(cut);
+        if (line.str().find('\n') != std::string::npos) return Outcome::fallback;
+        line << '\n';
         const auto text = line.str();
         // The child may still be opening the session. Backpressure must not block the deadline wait.
         if (::send(requests_, text.data(), text.size(), MSG_NOSIGNAL | MSG_DONTWAIT) !=
@@ -300,9 +342,18 @@ public:
             }
             siginfo_t info{};
             exited = ::waitid(P_PID, pid_, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == pid_;
-            pollfd ready{pipe_->fd[0], POLLIN, 0};
-            if (!exited) ::poll(&ready, 1, 50);
+            pollfd ready[] = {{pipe_->fd[0], POLLIN, 0}, {client, 0, 0}, {control, POLLIN, 0}};
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            const auto timeout = static_cast<int>(std::clamp<long long>(left, 1, 50));
+            if (!exited && ::poll(ready, 3, timeout) > 0 && (ready[1].revents || ready[2].revents)) {
+                close();
+                return Outcome::timed_out;
+            }
         }
+    } catch (...) {
+        // A partial reply must never be consumed by the next request.
+        close();
+        throw;
     }
 
     void close() {
@@ -317,8 +368,8 @@ public:
     }
 
 private:
-    void start(const front::Task& task, const fs::path& dir) {
-        tmp_.emplace(dir, "resident.XXXXXX");
+    void start(const front::Task& task, const fs::path& dir, Resident* base) {
+        tmp_.emplace(scratch_.empty() ? dir : scratch_, "resident.XXXXXX");
         pipe_.emplace();
         int pair[2];
         if (::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0) throw os_error("create resident request socket");
@@ -337,16 +388,18 @@ private:
             ::close(pair[0]);
             pipe_->close_end(0);
             try {
-                enter_worker(task, dir, tmp_->path);
+                // Search inherits its supervisor's limits and diagnostics.
+                if (!base) enter_worker(task, dir, tmp_->path);
             } catch (...) {
                 ::_exit(2);
             }
-            serve_resident(task, pair[1], {pipe_->fd[1]});
+            serve_resident(task, pair[1], {pipe_->fd[1]}, base);
         }
         ::close(pair[1]);
         pipe_->close_end(1);
     }
 
+    fs::path scratch_;
     std::string key_, buffer_;
     pid_t pid_ = -1;
     int requests_ = -1;
@@ -417,7 +470,7 @@ struct Property {
 };
 
 using DesignAssumptions = std::vector<std::tuple<std::string, std::string, std::string>>; // name, location, expression hash
-using OriginalAssumptions = std::function<const DesignAssumptions&(front::Frontend)>;
+using OriginalAssumptions = std::function<const DesignAssumptions&(front::Frontend, Deadline)>;
 
 struct TaskEvents {
     std::vector<Property> properties;
@@ -791,7 +844,50 @@ struct HaggisHint {
     fs::path local_cex_vcd;
 };
 
+// A task replays plans over one set of unchanged source files. All its
+// reports, including the updates after controls, identify that same input.
+class InputDigests {
+    using Stamp = std::tuple<dev_t, ino_t, off_t, time_t, long>;
+    std::map<fs::path, std::pair<Stamp, std::string>> inputs;
+
+    static Stamp stamp(const fs::path& path) {
+        struct stat info{};
+        if (::stat(path.c_str(), &info) != 0) throw os_error("stat composition input");
+#ifdef __APPLE__
+        const auto changed = info.st_ctimespec;
+#else
+        const auto changed = info.st_ctim;
+#endif
+        return {info.st_dev, info.st_ino, info.st_size, changed.tv_sec, changed.tv_nsec};
+    }
+
+public:
+    void check(const front::Task& task) {
+        for (const auto& file : task.files) {
+            const auto& path = file.value;
+            const auto current = stamp(path);
+            const auto found = inputs.find(path);
+            if (found == inputs.end()) {
+                std::ifstream in(path, std::ios::binary);
+                std::ostringstream text;
+                text << in.rdbuf();
+                const auto contents = text.str();
+                if (!in || contents.size() != static_cast<std::size_t>(std::get<2>(current)))
+                    throw std::runtime_error("cannot read composition input: " + path.string());
+                if (current == stamp(path)) {
+                    inputs.emplace(path, std::make_pair(current, sha256(contents)));
+                    continue;
+                }
+            } else if (current == found->second.first) continue;
+            throw std::runtime_error("input changed during composition: " + path.string());
+        }
+    }
+
+    const std::string& get(const fs::path& path) const { return inputs.at(path).second; }
+};
+
 struct LocalResult {
+    InputDigests inputs;
     std::vector<Property> lines;   // one per selected assertion, in source order
     std::set<std::string> decided; // conclusive local verdicts
     std::map<std::string, LocalVacuity> vacuity;
@@ -968,8 +1064,12 @@ fs::path checker_socket(const fs::path& scratch) {
     return path.native().size() < sizeof(sockaddr_un::sun_path) ? path : path.lexically_relative(fs::current_path());
 }
 
-// One query per connection. Keep the server single-threaded so it can
-// fork a private copy of the elaborated design for each check.
+std::uint64_t checker_jobs(const front::Task& task) {
+    return task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
+}
+
+// One query per connection. Each supervisor keeps an untouched copy of
+// the opened design from which it can replace a killed or failed worker.
 class CheckerServer {
     const front::Task& task;
     const fs::path scratch, path;
@@ -987,7 +1087,7 @@ class CheckerServer {
         return out.str();
     }
 
-    std::string check(const std::string& line, Resident* base, int client) {
+    std::string check(const std::string& line, Resident* base, int client, ResidentChild* warm) {
         jsont q;
         null_message_handlert messages;
         std::istringstream input(line);
@@ -1010,22 +1110,12 @@ class CheckerServer {
             return field.value;
         };
         const auto deadline = std::min(limit, Clock::now() + std::chrono::seconds(positive(q["timeout_seconds"])));
-        auto local = task;
-        local.veval.value = local.haggis.value = local.smart.value = front::ToolUse::off;
-        local.certify.value = false;
         const auto goal = text(q["goal"]);
         if (goal.find_first_of("*?") != std::string::npos) return reply("unsupported", "expected an exact goal");
-        local.properties = {{goal, task.haggis.source}};
         const auto mode = text(q["mode"]);
-        if (mode == "kind") {
-            local.mode.value = front::Mode::kind;
-            if (local.level.value == front::Level::bit) local.level = {front::Level::automatic, {}};
-            local.depth = front::Setting<std::uint64_t>{positive(q["depth"]), {}};
-        } else if (mode == "pdr" && q["depth"].is_null()) {
-            local.mode.value = front::Mode::pdr;
-            if (local.level.value == front::Level::word) local.level = {front::Level::automatic, {}};
-            local.depth.reset();
-        } else return reply("unsupported", "invalid mode or depth");
+        if (mode != "kind" && !(mode == "pdr" && q["depth"].is_null()))
+            return reply("unsupported", "invalid mode or depth");
+        auto local = search_task(task, goal, mode == "kind" ? positive(q["depth"]) : 0);
         ObligationInputs inputs;
         if (!q["cuts"].is_array()) return reply("unsupported", "expected cuts array");
         for (const auto& cut : to_json_array(q["cuts"])) inputs.cuts.push_back(text(cut));
@@ -1064,6 +1154,19 @@ class CheckerServer {
                 inputs.inject.clear();
             }
             std::string events;
+            // Monitors and injections keep their private worker. On failure
+            // retry the original request once, within the same deadline.
+            if (warm && session && !monitor && inputs.inject.empty()) {
+                const auto status = warm->run(local, dir, deadline, events, EngineRun::search,
+                                              inputs.cuts, client, control.fd[0]);
+                if (status == ResidentChild::Outcome::answered) {
+                    result = read_events(events);
+                    break;
+                }
+                if (status == ResidentChild::Outcome::timed_out || Clock::now() >= deadline)
+                    return reply("unknown", "checker timeout");
+                events.clear();
+            }
             Worker worker(local, dir, deadline, EngineRun::search, {}, inputs, session);
             pollfd cancel[] = {{control.fd[0], POLLIN, 0}, {client, 0, 0}};
             for (;;) {
@@ -1077,6 +1180,7 @@ class CheckerServer {
             result = read_events(events);
             if (!session || !monitor || result.injection_error.empty()) break;
             session = nullptr; // retry with the monitor within the original deadline
+            inputs.query.reset();
         }
         if (!result.injection_error.empty()) return reply("unsupported", result.injection_error);
         for (const auto& reason : {result.cut_error, result.configuration, result.unsupported})
@@ -1119,11 +1223,52 @@ class CheckerServer {
                 // The standalone worker will report any elaboration failure.
             }
         }
-        const char mark = '1';
-        const auto ignored = ::write(opened.fd[1], &mark, 1);
-        (void)ignored;
-        opened.close_end(1);
-        while (ready(listener, POLLIN)) {
+        const bool reuse = base && lazy_elaboration(local) && !std::getenv("CRISP_DUMP_DIR");
+        std::vector<pid_t> peers;
+        // Multiple processes can observe the same readiness notification.
+        // A lost accept race must return to poll to keep shutdown interruptible.
+        if (reuse && ::fcntl(listener, F_SETFL, O_NONBLOCK) == 0) {
+            for (std::uint64_t i = 1; i < checker_jobs(task); ++i) {
+                pid_t peer;
+                try {
+                    peer = fork_group();
+                } catch (const std::system_error&) {
+                    break; // serve with the workers already available
+                }
+                if (peer == 0) {
+                    opened.close_end(1);
+                    try {
+                        dispatch(base.get(), true);
+                    } catch (...) {
+                        ::_exit(2);
+                    }
+                    ::_exit(0);
+                }
+                peers.push_back(peer);
+            }
+        }
+        dispatch(base.get(), reuse);
+        const auto until = Clock::now() + std::chrono::milliseconds(50);
+        for (const auto peer : peers) wait_group(peer, until);
+    }
+
+    void dispatch(Resident* base, bool reuse) {
+        ResidentChild worker(scratch);
+        for (;;) {
+            if (reuse) {
+                try {
+                    worker.prepare_search(task, base);
+                } catch (const std::system_error&) {
+                    reuse = false; // the original per-check path is still available
+                }
+            }
+            if (opened.fd[1] >= 0) {
+                const char mark = '1';
+                const auto ignored = ::write(opened.fd[1], &mark, 1);
+                (void)ignored;
+                opened.close_end(1);
+            }
+            if (!ready(listener, POLLIN)) return;
             const int fd = ::accept(listener, nullptr, nullptr);
             if (fd < 0) continue;
             if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
@@ -1134,12 +1279,16 @@ class CheckerServer {
             char block[8192];
             while (ready(fd, POLLIN)) {
                 const auto n = ::recv(fd, block, sizeof(block), 0);
-                if (n <= 0) break;
+                if (n < 0) {
+                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                    break;
+                }
+                if (n == 0) break;
                 line.append(block, n);
                 const auto end = line.find('\n');
                 if (end == std::string::npos) continue;
                 try {
-                    response = check(line.substr(0, end), base.get(), fd);
+                    response = check(line.substr(0, end), base, fd, reuse ? &worker : nullptr);
                 } catch (const std::invalid_argument& e) {
                     response = reply("unsupported", e.what());
                 } catch (const std::exception& e) {
@@ -1149,7 +1298,11 @@ class CheckerServer {
             }
             for (std::size_t sent = 0; sent < response.size() && ready(fd, POLLOUT);) {
                 const auto n = ::send(fd, response.data() + sent, response.size() - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
-                if (n <= 0) break;
+                if (n < 0) {
+                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+                    break;
+                }
+                if (n == 0) break;
                 sent += n;
             }
             ::shutdown(fd, SHUT_RDWR);
@@ -1226,7 +1379,7 @@ public:
     ~CheckerServer() {
         // EOF cancels an active worker. Bound shutdown even during elaboration.
         control.close_end(1);
-        wait_group(pid, Clock::now() + std::chrono::milliseconds(100));
+        wait_group(pid, Clock::now() + std::chrono::milliseconds(250));
         ::unlink(path.c_str());
     }
 };
@@ -1290,7 +1443,7 @@ json_objectt haggis_request(const front::Task& task, const fs::path& scratch, st
                         {"defines", defines},
                         {"clock", task.clock && !task.clock->value.empty() ? json_stringt{task.clock->value} : jsont{}},
                         {"reset", reset}, {"relaxed", jsont::json_boolean(task.rtl_mode.value == front::RtlMode::relaxed)}};
-    const auto jobs = task.thread.value ? std::min<std::uint64_t>(task.thread.value, 4) : 2;
+    const auto jobs = checker_jobs(task);
     json_objectt problem{{"design", design}, {"properties", std::move(properties)}};
     json_objectt search{{"timeout_seconds", json_numbert{std::to_string(budget)}},
                         {"jobs", json_numbert{std::to_string(jobs)}}, {"max_depth", json_numbert{"4"}},
@@ -1386,7 +1539,8 @@ front::Task plan_task(const front::Task& task, const jsont& entry,
 }
 
 Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original);
+                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original,
+                      ResidentChild* resident);
 
 void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadline,
                 LocalResult& local, TaskProgress& progress) {
@@ -1550,20 +1704,25 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
     // A checked property can send the whole design to native EBMC even
     // though discovery listed it with Slang. Compare locations and expressions
     // from the same frontend, always using the original files without a contract.
-    const OriginalAssumptions original = [&](front::Frontend frontend) -> const DesignAssumptions& {
+    const OriginalAssumptions original = [&](front::Frontend frontend, Deadline until) -> const DesignAssumptions& {
         if (auto it = local.assumptions.find(frontend); it != local.assumptions.end()) return it->second;
         auto design = task;
         design.frontend.value = frontend;
         design.properties.clear();
         Scratch baseline(scratch, "assumptions.XXXXXX");
         std::string events;
-        const auto wait = run_worker(design, baseline.path, deadline, events, EngineRun::discover);
+        const auto wait = run_worker(design, baseline.path, until, events, EngineRun::discover);
         auto report = read_events(events);
         if (wait.timed_out) throw std::runtime_error("task timeout");
         if (wait.status != 0 || !report.announced || report.assumption_frontend != frontend)
             throw std::runtime_error("could not verify the original design assumptions");
         return local.assumptions.emplace(frontend, std::move(report.assumptions)).first->second;
     };
+    ResidentChild resident(scratch);
+    const auto batch = std::max<std::uint64_t>(2, checker_jobs(task));
+    auto plans = std::count_if(returned.begin(), returned.end(), [](const auto& item) {
+        return (*item.second)["outcome"]["kind"].value == "plan";
+    });
     for (std::size_t i = 0; i < returned.size(); ++i) {
         auto& p = *returned[i].first;
         const auto& entry = *returned[i].second;
@@ -1575,7 +1734,13 @@ void run_haggis(const front::Task& task, const fs::path& scratch, Deadline deadl
             const auto salt = dest / "plans" / index / "proof.salt";
             auto candidate = plan_task(task, entry, dest, salt);
             try {
-                p = compose_plan(std::move(candidate), scratch, deadline, progress, dest / ("compose-" + index), local, original);
+                // A slow replay must leave time for later plans. Share the
+                // remaining budget across up to one batch of search jobs.
+                const auto now = Clock::now();
+                const auto share = std::min<std::uint64_t>(plans--, batch);
+                const auto end = now + (deadline - now) / static_cast<Clock::rep>(share);
+                p = compose_plan(std::move(candidate), scratch, end, progress, dest / ("compose-" + index),
+                                 local, original, outcome["contract_sv"].is_null() ? &resident : nullptr);
             } catch (const std::exception& error) {
                 p.detail = error.what();
             }
@@ -1687,6 +1852,27 @@ public:
     explicit WorkerPool(std::uint64_t limit) : limit_(std::max<std::uint64_t>(1, limit)) {}
 
     void add(Job job) { waiting_.push_back(std::move(job)); }
+
+    // A single independent plan can reuse the source design across goals.
+    // On fallback leave the entire job queued for the usual isolated worker.
+    void try_resident(ResidentChild& resident) {
+        if (waiting_.size() != 1 || !running_.empty()) return;
+        auto& job = waiting_.front();
+        if (job.operation != EngineRun::solve_primary || !job.inputs.assume.empty() || job.inputs.past ||
+            !job.inputs.inject.empty() || !resident_allowed(job.task) || !lazy_elaboration(job.task) ||
+            std::getenv("CRISP_DUMP_DIR")) return;
+        const auto began = Clock::now();
+        if (began >= job.deadline) return;
+        fs::create_directories(job.directory);
+        std::string events;
+        const auto result = resident.run(job.task, job.directory, job.deadline, events, job.operation, job.inputs.cuts);
+        if (result == ResidentChild::Outcome::fallback) return;
+        const bool expired = result == ResidentChild::Outcome::timed_out;
+        auto done = std::move(job.done);
+        waiting_.pop_front();
+        const std::chrono::duration<double> elapsed = Clock::now() - began;
+        done({0, expired}, expired ? TaskEvents{} : read_events(events), elapsed.count());
+    }
 
     // `poll' is called again and again; false ends all runs.
     void run(const std::function<bool()>& poll = [] { return true; }) {
@@ -1961,9 +2147,9 @@ std::string seconds_text(double seconds) {
 class Composer {
 public:
     Composer(const front::Task& task, const fs::path& scratch, Clock::time_point deadline, std::string timeout,
-             TaskProgress& progress, fs::path output)
-        : task_(task), scratch_(scratch), output_(std::move(output)), deadline_(deadline), timeout_(std::move(timeout)),
-          progress_(progress), pool_(task.thread.value) {}
+             TaskProgress& progress, fs::path output, InputDigests& inputs)
+        : task_(task), inputs_(inputs), scratch_(scratch), output_(std::move(output)), deadline_(deadline),
+          timeout_(std::move(timeout)), progress_(progress), pool_(task.thread.value) {}
 
     void run(Summary& summary, Clock::time_point start) {
         const auto [goal, proof] = compose();
@@ -1980,8 +2166,9 @@ public:
     }
 
     // The caller owns the final row and counts the goal once, after any fallback.
-    std::pair<Property, std::optional<std::size_t>> run_embedded(const OriginalAssumptions& original) {
-        auto result = compose(original);
+    std::pair<Property, std::optional<std::size_t>> run_embedded(const OriginalAssumptions& original,
+                                                                ResidentChild* resident) {
+        auto result = compose(original, resident);
         if (certifier_) {
             Summary candidate;
             certifier_->report(result.first.name, progress_, candidate);
@@ -1997,7 +2184,9 @@ public:
     }
 
 private:
-    std::pair<Property, std::optional<std::size_t>> compose(const OriginalAssumptions& original = {}) {
+    std::pair<Property, std::optional<std::size_t>> compose(const OriginalAssumptions& original = {},
+                                                           ResidentChild* resident = nullptr) {
+        inputs_.check(task_);
         for (const auto& o : task_.obligations) {
             outcomes_.emplace_back();
             outcomes_.back().obligation = &o;
@@ -2008,6 +2197,8 @@ private:
             for (auto& outcome : outcomes_)
                 if (!outcome.listed) list_instances(outcome, [this] { begin_ready(); });
         begin_ready();
+        if (resident && task_.obligations.size() == 1 && !task_.obligations.front().for_each)
+            pool_.try_resident(*resident);
         pool_.run();
         if (original) {
             for (const auto& outcome : outcomes_) {
@@ -2015,7 +2206,7 @@ private:
                     throw std::runtime_error("error in obligation " + outcome.obligation->name.value + ": " + outcome.detail);
                 for (const auto& run : outcome.runs) {
                     if (!run.assumption_frontend) throw std::runtime_error(run.detail);
-                    if (run.assumptions != original(*run.assumption_frontend))
+                    if (run.assumptions != original(*run.assumption_frontend, deadline_))
                         throw std::runtime_error("contract changed the design assumptions");
                 }
             }
@@ -2049,6 +2240,7 @@ private:
     }
 
     const front::Task& task_;
+    InputDigests& inputs_;
     fs::path scratch_, output_;
     std::optional<Certifier> certifier_;
     Clock::time_point deadline_;
@@ -2242,6 +2434,9 @@ private:
         } else if (done) {
             result.status = checked.properties.front().status;
             result.detail = checked.properties.front().detail;
+            // A sliced check can return an unsupported property directly.
+            // Relay the frontend diagnostic just as for a failed worker.
+            if (result.status == "error") ebmc_failed(dir / "diagnostics.log", label);
         } else if (wait.timed_out) {
             result.detail = timeout_;
         } else {
@@ -2476,6 +2671,7 @@ private:
     }
 
     void write_report(const fs::path& path, const Property& goal, std::optional<std::size_t> proof) const {
+        inputs_.check(task_);
         fs::create_directories(path.parent_path());
         std::ofstream out(path);
         out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -2596,16 +2792,14 @@ private:
         out << "| ⑨ controls | Reported, not gating: see Controls. |\n";
         out << "\n### Inputs\n\n| File | SHA-256 |\n|---|---|\n";
         for (const auto& file : task_.files) {
-            std::ifstream in(file.value, std::ios::binary);
-            std::ostringstream text;
-            text << in.rdbuf();
-            out << "| `" << file.value.string() << "` | " << sha256(text.str()) << " |\n";
+            out << "| `" << file.value.string() << "` | " << inputs_.get(file.value) << " |\n";
         }
     }
 };
 
 Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadline, TaskProgress& progress,
-                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original) {
+                      const fs::path& output, LocalResult& local, const OriginalAssumptions& original,
+                      ResidentChild* resident) {
     if (Clock::now() >= deadline) throw std::runtime_error("task timeout");
     // Composer and its outcomes borrow the parsed task and its obligations.
     struct Plan {
@@ -2613,15 +2807,16 @@ Property compose_plan(front::Task task, const fs::path& scratch, Deadline deadli
         Scratch work;
         Composer composer;
 
-        Plan(front::Task candidate, const fs::path& scratch, Deadline end, TaskProgress& progress, const fs::path& output)
+        Plan(front::Task candidate, const fs::path& scratch, Deadline end, TaskProgress& progress, const fs::path& output,
+             InputDigests& inputs)
             : task(std::move(candidate)), work(scratch, "compose.XXXXXX"),
-              composer(task, work.path, end, "task timeout", progress, output) {}
+              composer(task, work.path, end, "task timeout", progress, output, inputs) {}
     };
-    auto plan = std::make_shared<Plan>(std::move(task), scratch, deadline, progress, output);
+    auto plan = std::make_shared<Plan>(std::move(task), scratch, deadline, progress, output, local.inputs);
     if (!fs::create_directory(output)) throw std::runtime_error("compose output already exists");
     if (plan->task.frontend.value == front::Frontend::native && plan->task.rtl_mode.value == front::RtlMode::strict &&
         !check_rtl(plan->task, plan->work.path, deadline)) throw std::runtime_error("strict RTL check failed");
-    auto [goal, proof] = plan->composer.run_embedded(original);
+    auto [goal, proof] = plan->composer.run_embedded(original, resident);
     if (goal.status == "proved")
         local.vacuity[goal.name] = [plan, index = *proof](Property& line, Deadline end) {
             plan->composer.finish_embedded(line, index, end);
@@ -2728,7 +2923,14 @@ void run_shallow_bmc(Deadline deadline,
 void Reporter::send(std::size_t index, const char* status, const std::string& detail) const {
     std::ostringstream record;
     record << index << ' ' << status << ' ' << std::quoted(detail) << '\n';
-    const auto text = record.str();
+    write_events(record.str());
+}
+
+void Reporter::write_events(const std::string& text) const {
+    if (pending) {
+        pending->append(text);
+        return;
+    }
     std::size_t offset = 0;
     while (offset < text.size()) {
         const auto count = ::write(fd, text.data() + offset, text.size() - offset);
@@ -2794,7 +2996,8 @@ void run(front::Task task, Summary& summary, bool multiple_tasks) {
     const auto timeout = "timeout after " + std::to_string(seconds) + " s";
     // mode compose (spec 47): the obligations, up to thread engine runs at a time, then the composed verdict.
     if (task.mode.value == front::Mode::compose) {
-        Composer(task, scratch.path, deadline, timeout, progress, output).run(summary, start);
+        InputDigests inputs;
+        Composer(task, scratch.path, deadline, timeout, progress, output, inputs).run(summary, start);
         return;
     }
     const auto none_checked = [&](bool timed_out) {

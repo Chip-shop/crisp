@@ -633,7 +633,7 @@ bool is_property(const AssertionExpr &a)
 } // namespace
 
 const SimpleAssertionExpr *
-state_predicate(const AssertionExpr &body, const design_indext *design)
+state_predicate(const AssertionExpr &body, const declaration_scratcht *design)
 {
   auto *s = body.as_if<SimpleAssertionExpr>();
   if(!s || s->repetition)

@@ -462,6 +462,16 @@ void check_proxy(const InstanceSymbol &proxy, const slang_scopet &scope)
 }
 } // namespace
 
+std::pair<std::string, std::set<std::string>>
+slang_to_ebmc::injected_reads(const std::string &text)
+{
+  itemt item{text};
+  item.names.merge(item.reads);
+  for(const auto &local : item.locals)
+    item.names.erase(local);
+  return {std::move(item.label), std::move(item.names)};
+}
+
 // Capture the declared types before storage lowering erases the distinction
 // between logic and bit. No source files or compiler objects survive open.
 void loweringt::snapshot(const InstanceSymbol &instance)
@@ -471,7 +481,7 @@ void loweringt::snapshot(const InstanceSymbol &instance)
   s.disabled = ctx.compilation.getDefaultDisable(instance.body) != nullptr;
   const auto it = ctx.design.process_clocks.find(current.names.module);
   const auto domain = it == ctx.design.process_clocks.end()
-                        ? design_indext::clock_domaint{}
+                        ? indexed_designt::clock_domaint{}
                         : it->second;
   s.mixed = domain.mixed || ctx.design.gates.clocks.contains(domain.signal) ||
             (domain.signal && current.clock && domain.signal != current.clock);
@@ -506,11 +516,11 @@ void loweringt::snapshot(const InstanceSymbol &instance)
         !type.isSimpleBitVector() || !ctx.identifiers.count(&member) ||
         ctx.design.gates.clocks.contains(&member))
         continue;
-      if(auto level = ctx.design.reset_levels.find(&member);
-         level != ctx.design.reset_levels.end())
+      if(auto level = ctx.scratch.resets.reset_levels.find(&member);
+         level != ctx.scratch.resets.reset_levels.end())
       {
         s.reset_levels.emplace(member.name, level->second);
-        s.reset_ports.emplace(member.name, ctx.design.reset_ports.at(&member));
+        s.reset_ports.emplace(member.name, ctx.scratch.resets.reset_ports.at(&member));
       }
       auto decl = type.toString() + " " + std::string(member.name);
       if(auto *param = member.as_if<ParameterSymbol>())
@@ -537,7 +547,7 @@ void loweringt::snapshot(const InstanceSymbol &instance)
 
 std::vector<verilog_assert_assume_cover_module_itemt> loweringt::inject(
   const InstanceSymbol &proxy,
-  design_indext &builder,
+  declaration_scratcht &builder,
   const irep_idt &instance,
   const irep_idt &module,
   bool flat,
@@ -546,7 +556,7 @@ std::vector<verilog_assert_assume_cover_module_itemt> loweringt::inject(
 {
   // Populate the same written delay bounds used by assertion_expr. The
   // proxy has no RTL processes, ports or named assertion declarations.
-  index_blocks(builder);
+  index_blocks(builder.local);
   builder.proxy = true;
   select_module(proxy);
   current.names.module = module;
@@ -600,8 +610,9 @@ try
     refuse("property injection requires SystemVerilog");
   if(!session)
     refuse("design required whole-design native fallback");
-  const auto &[strict, scopes] = dynamic_cast<const slang_sessiont &>(*session);
-  const bool flat = order.instances.size() == 1;
+  const auto &[strict, scopes, hierarchical] =
+    dynamic_cast<const slang_sessiont &>(*session);
+  const bool flat = !hierarchical && order.instances.size() == 1;
   symbol_tablet table = design.symbol_table;
   verilog_injectiont result;
   std::vector<bool> found(items.size());
@@ -714,7 +725,8 @@ try
     const boundt bound{source + text + "endmodule\n", strict, handler};
     std::vector<irep_idt> ids;
     check_proxy(*bound.top, scope);
-    design_indext index;
+    declaration_scratcht builder;
+    auto &index = builder.local;
     // The proxy has no ports. Restore only a clock proved common to the
     // whole hierarchy when the original design was open.
     if(!flat && scope.shared_clock)
@@ -736,8 +748,8 @@ try
       }
     }
     auto checked =
-      loweringt{bound.driver, *bound.compilation, handler, strict, index}
-        .inject(*bound.top, index, instance, module, flat, table, ids);
+      loweringt{bound.driver, *bound.compilation, handler, strict, builder}
+        .inject(*bound.top, builder, instance, module, flat, table, ids);
     if(scope.default_disable)
       for(auto &item : checked)
         if(item.condition().id() != ID_sva_disable_iff)

@@ -186,6 +186,9 @@ property_checker_resultt check(const cmdlinet& cmd, transition_systemt& model, e
     }();
     if (result.status != property_checker_resultt::statust::VERIFICATION_RESULT)
         throw std::runtime_error("EBMC did not return verification results");
+    // Socket search can bypass property_checker. Keep the same rule for
+    // finite traces and induction failures on an abstract frontend cone.
+    guard_abstract_results(model, result);
     return result;
 }
 
@@ -330,19 +333,30 @@ void check_antecedents(const cmdlinet& cmd, const transition_systemt& system, co
         }, messages);
         return;
     }
-    const auto now = std::chrono::steady_clock::now();
-    const auto shallow_deadline = std::min(now + std::chrono::seconds(30), now + (deadline - now) / 4);
-    try {
-        run_shallow_bmc(shallow_deadline, [&](const Witness& hit) {
-            find_shallow_matches(cmd, system, batch, antecedents.probes, pending, messages, hit);
-        }, [&](std::size_t number) {
-            const auto& id = antecedents.ids.at(number);
-            publish(id, "triggered");
-            pending.erase(id);
-        });
-    } catch (...) {
-        std::fprintf(stderr, "shallow BMC: %s\n", failure_reason().c_str());
-    }
+    // On a slice try exclusion first. A failed induction step is not a
+    // trigger, but a bounded match can request a concrete reachability check.
+    const auto shallow = [&] {
+        const auto now = std::chrono::steady_clock::now();
+        const auto until = std::min(now + std::chrono::seconds(30), now + (deadline - now) / 4);
+        bool replay = false;
+        try {
+            run_shallow_bmc(until, [&](const Witness& hit) {
+                find_shallow_matches(cmd, system, batch, antecedents.probes, pending, messages, hit);
+            }, [&](std::size_t number) {
+                if (system.abstract_model) {
+                    replay = true;
+                    return;
+                }
+                const auto& id = antecedents.ids.at(number);
+                publish(id, "triggered");
+                pending.erase(id);
+            });
+        } catch (...) {
+            std::fprintf(stderr, "shallow BMC: %s\n", failure_reason().c_str());
+        }
+        if (replay) throw expand_conet{};
+    };
+    if (!system.abstract_model) shallow();
     if (pending.empty() || std::chrono::steady_clock::now() >= deadline) return;
     auto model = fresh_model(system);
     auto queries = assumptions_of(batch);
@@ -365,6 +379,9 @@ void check_antecedents(const cmdlinet& cmd, const transition_systemt& system, co
             throw std::runtime_error("unexpected EBMC antecedent result");
         if (refuted(p)) publish(id, "triggered");
         else if (p.is_proved()) publish(id, "never triggered");
+        else continue;
+        pending.erase(id);
     }
+    if (system.abstract_model && !pending.empty()) shallow();
 }
 } // namespace crisp::check

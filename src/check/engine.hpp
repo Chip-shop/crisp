@@ -18,6 +18,9 @@ namespace crisp::check {
 // their names survive a timeout or a failure in the engine.
 struct Reporter {
     int fd;
+    // Publish only the final attempt when an abstract query is refined.
+    std::string* pending = nullptr;
+    void write_events(const std::string&) const;
     void send(std::size_t index, const char* status, const std::string& detail = {}) const;
 };
 
@@ -66,7 +69,7 @@ struct ObligationInputs {
     std::optional<std::vector<std::string>> past{};
     std::string for_each{};          // EngineRun::instances: the instance PATTERN, relative to the top
     std::vector<std::pair<std::string, std::string>> inject{}; // checker module items
-    unsigned query = 0; // index in the forked checker's base
+    std::optional<unsigned> query = std::nullopt; // index in the forked checker's base
     Certification certification{};   // EngineRun::certify
 };
 
@@ -79,6 +82,7 @@ inline bool needs_clock_aliases(const front::Task& task) {
 
 // Spec 52 keeps a live solver for veval. The socket forks an unprepared
 // model and applies each request's cuts and reset to its private copy.
+bool lazy_elaboration(const front::Task&);
 struct Resident;
 enum class ResidentMode { live, fork_base };
 std::shared_ptr<Resident> open_resident(const front::Task&, ResidentMode);

@@ -16,7 +16,7 @@
 
 namespace slang_to_ebmc
 {
-void loweringt::index_blocks(design_indext &builder)
+void loweringt::index_blocks(indexed_designt &builder)
 {
   // Native syntax IDs count per input file, including its includes.
   // Unselected definitions still contribute IDs before type checking.
@@ -187,7 +187,7 @@ statement_lowerert::local_variable(const VariableSymbol &var, bool loop)
     !(var.lifetime == VariableLifetime::Automatic &&
       (ctx.semantics.four_state ||
        (var.getType().isArray() &&
-        ctx.design.pure_functions.contains(procedure.subroutine)) ||
+        ctx.scratch.pure_functions.contains(procedure.subroutine)) ||
        procedure.subroutine->getParentScope()->asSymbol().kind ==
          SymbolKind::Package)))
   {
@@ -389,7 +389,7 @@ static bool enter_loop(const ForLoopStatement &loop, EvalContext &eval)
 static const ValueSymbol *filled_target(
   const ForLoopStatement &loop,
   EvalContext &eval,
-  const design_indext &design)
+  const declaration_scratcht &design)
 {
   const Statement *stmt = &loop.body;
   while(const auto *block = stmt->as_if<BlockStatement>())
@@ -469,7 +469,7 @@ verilog_statementt statement_lowerert::for_loop(const ForLoopStatement &loop)
   {
     EvalContext eval(*procedure.subroutine);
     if(enter_loop(loop, eval))
-      if(const auto *target = filled_target(loop, eval, ctx.design))
+      if(const auto *target = filled_target(loop, eval, ctx.scratch))
         procedure.unwritten_locals.erase(target);
   }
   result.add_source_location() = location(ctx.sources, at);
@@ -649,7 +649,7 @@ struct statement_lowerert::branchingt
   using Q = UniquePriorityCheck;
   bool checking(Q check) const
   {
-    return check != Q::None && ctx.design.check_qualifiers;
+    return check != Q::None && ctx.scratch.check_qualifiers;
   }
   verilog_declt capture(exprt &value, SourceLocation where);
   void capture_once(exprt &value);
@@ -735,7 +735,7 @@ bool statement_lowerert::branchingt::predicates(exprt::operandst &matches)
     for(;;)
     {
       for(const auto &test : source->conditions)
-        if(has_effect(*test.expr, false, &ctx.design))
+        if(has_effect(*test.expr, false, &ctx.scratch))
           ctx.gap(at, "effectful qualified if condition");
       auto &test = arm->operands().front();
       capture_once(test);
@@ -794,7 +794,7 @@ void statement_lowerert::branchingt::qualifier(Q check, const char *kind)
   }
   if(
     procedure.subroutine &&
-    !ctx.design.pure_functions.contains(procedure.subroutine))
+    !ctx.scratch.pure_functions.contains(procedure.subroutine))
     ctx.gap(at, "qualifier assertion in an impure subroutine");
 
   exprt::operandst matches;
@@ -850,7 +850,7 @@ statement_lowerert::branchingt::lower(const ConditionalStatement &cond)
   if(
     constant == 0 && !cond.ifFalse && procedure.process &&
     procedure.process->procedureKind == ProceduralBlockKind::Initial &&
-    !has_effect(test, false) && !ctx.design.check_qualifiers)
+    !has_effect(test, false) && !ctx.scratch.check_qualifiers)
   {
     qualifier(cond.check, "if");
     return verilog_statementt{ID_skip};
@@ -1100,7 +1100,7 @@ statement_lowerert::statement(const Statement &s, bool interface_scope)
         if(
           display_task(task) || task == "$info" || task == "$warning" ||
           task == "$error" ||
-          (task == "$fatal" && !ctx.design.diagnostics.enabled) ||
+          (task == "$fatal" && !ctx.scratch.diagnostics.enabled) ||
           formats_string(*invocation))
           return diagnostic(*invocation);
         if(task == "$value$plusargs")
@@ -1682,7 +1682,7 @@ bool zero_delay_checkt::undisturbed(
 // control in the design is a plain edge of a top-level input port that no
 // gate, continuous assign or port actual drives inside the design. A
 // primitive terminal or an unconnected child output rejects what it names.
-void design_indext::index_zero_delay(
+void indexed_designt::index_zero_delay(
   const InstanceSymbol &top,
   const Compilation &compilation)
 {
@@ -2158,7 +2158,7 @@ void statement_lowerert::latch_targets(
         EvalContext eval(p);
         guarded = !enter_loop(loop, eval);
         if(!guarded)
-          if(const auto *target = filled_target(loop, eval, ctx.design))
+          if(const auto *target = filled_target(loop, eval, ctx.scratch))
             complete.insert(target);
       }
       loop.body.visit(v);

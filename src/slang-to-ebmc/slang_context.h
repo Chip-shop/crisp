@@ -67,7 +67,7 @@ module_assertion(const ProceduralBlockSymbol &);
 // A Boolean over the current state, without calls. A caller with a complete
 // function index may also allow proven pure calls.
 const SimpleAssertionExpr *
-state_predicate(const AssertionExpr &, const design_indext *design = nullptr);
+state_predicate(const AssertionExpr &, const declaration_scratcht *design = nullptr);
 bool declared_disable(const AssertionExpr &);
 bool parameterized_assertion(const syntax::SyntaxNode &);
 // Dominance order: none < cost < unsafe. Any unsafe hazard overrides a
@@ -220,7 +220,7 @@ inline bool aggregate(const typet &type)
 bool has_effect(
   const Expression &,
   bool match,
-  const design_indext *design = nullptr,
+  const declaration_scratcht *design = nullptr,
   bool allow_samples = false);
 
 // --------------------------------------------------------------------------
@@ -267,8 +267,9 @@ struct lowering_contextt
 {
   const SourceManager &sources;
   const Compilation &compilation;
-  const design_indext &design;
+  const declaration_scratcht &scratch;
   recovery_statet recovery;
+  const indexed_designt &design = scratch.design;
   verilog_semanticst semantics{};
   const irep_idt root = verilog_module_symbol(verilog_root_module_name());
   std::map<const Symbol *, irep_idt> identifiers{};
@@ -338,7 +339,7 @@ struct module_contextt
     SourceLocation at) const;
   const SignalEventControl &
   posedge(const lowering_contextt &ctx, const TimingControl &timing) const;
-  bool reset_domain(const design_indext &design, const Symbol *clock) const;
+  bool reset_domain(const indexed_designt &design, const Symbol *clock) const;
 };
 
 // Where an assertion statement occurs

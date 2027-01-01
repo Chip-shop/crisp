@@ -302,7 +302,7 @@ void check_assertion_bindings(
 bool has_effect(
   const Expression &expr,
   bool match,
-  const design_indext *design,
+  const declaration_scratcht *design,
   bool allow_samples)
 {
   bool effect = false;
@@ -336,7 +336,7 @@ bool has_effect(
 
 void sva_lowerert::index_assertion_locals(
   const InstanceSymbol &top,
-  design_indext &builder)
+  indexed_designt &builder)
 {
   const auto actions = [&](std::span<const Expression *const> items)
   {

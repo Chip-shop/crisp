@@ -1,5 +1,6 @@
 #include <util/bitvector_types.h>
 #include <util/cmdline.h>
+#include <util/format_expr.h>
 #include <util/message.h>
 #include <util/tempfile.h>
 
@@ -11,12 +12,14 @@
 #include <slang-to-ebmc/slang_frontend.h>
 #include <testing-utils/use_catch.h>
 #include <verilog/verilog_expr.h>
+#include <verilog/verilog_frontend_attrs.h>
 #include <verilog/verilog_language.h>
 #include <verilog/verilog_types.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -3598,6 +3601,10 @@ TEST_CASE(
     const symbolt *prop = table->symbol_table.lookup("Verilog::$root.main.p");
     REQUIRE(prop != nullptr);
     CHECK(prop->type.get_string("#slang_unsupported") == "property Assert");
+    auto lazy = find_typed_frontend("slang")->open_lazy(cmdline, messages);
+    typed_frontend_queryt query;
+    query.properties = {"main.p"};
+    CHECK_FALSE(lazy->lower(query, messages, nullptr).abstract_model);
   }
 
   // Procedural $past remains rejected even under a shared clock.
@@ -4363,4 +4370,474 @@ TEST_CASE("Slang registers as a typed front end", "[ebmc][frontend]")
     resident_sessiont::open(options, messages, "slang-relaxed");
   REQUIRE(std::holds_alternative<resident_errort>(opened));
   CHECK(std::get<resident_errort>(opened).message == frontend_selector_error());
+}
+
+TEST_CASE("Abstract boundaries have no drive or storage policy", "[ebmc][resident]")
+{
+  temporary_filet fixture{"boundary", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+`unconnected_drive pull1
+module leaf(input wire a, output tri1 y);
+  assign y = a;
+endmodule
+`nounconnected_drive
+module main(input wire clk);
+  tri0 lo; tri1 hi; trireg charge; supply0 gnd; supply1 vdd;
+  wand both; wor either; triand all_bits; trior any_bit;
+  (* anyconst *) wire fixed;
+  (* anyseq *) logic fresh;
+  logic signed [3:0] data = -1;
+  bit [1:0] words[2];
+  leaf u();
+  p: assert property (@(posedge clk)
+    lo || hi || charge || gnd || vdd || both || either || all_bits ||
+    any_bit || fixed || fresh || data[1] || words[0][0] || u.y || u.a);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmd;
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  auto design = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  typed_frontend_queryt query;
+  query.properties = {"main.p"};
+  query.predicate_only = true;
+  verilog_ebmc_languaget language{cmd, messages};
+  language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+  { return design->lower(query, handler, nullptr); };
+  auto model = language.transition_system();
+  REQUIRE(model.has_value());
+  REQUIRE(model->abstract_symbols.size() == 15);
+  for(const auto &id : model->abstract_symbols)
+  {
+    CAPTURE(id);
+    const auto &s = model->symbol_table.lookup_ref(id);
+    CHECK_FALSE(s.is_state_var);
+    CHECK_FALSE(s.is_lvalue);
+    CHECK(formal_choice(s.type).empty());
+    CHECK((net_kind(s.type).empty() || net_kind(s.type) == ID_wire));
+    model->trans_expr.visit_pre([&](const exprt &e) {
+      CHECK(e.get(ID_identifier) != id);
+    });
+  }
+  CHECK(model->symbol_table.lookup_ref("Verilog::$root.main.data").type.id() == ID_signedbv);
+  CHECK(model->symbol_table.lookup_ref("Verilog::$root.main.words").type.id() == ID_array);
+}
+
+TEST_CASE("Slang lowers only demanded instance drivers", "[ebmc][resident]")
+{
+  temporary_filet fixture{"demand", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+module leaf(input wire clk, d, output logic q);
+  logic extra;
+  always_ff @(posedge clk) begin q <= d; extra <= !d; end
+endmodule
+module monitor(input wire clk, q);
+  valid: assert property (@(posedge clk) q || !q);
+endmodule
+bind leaf monitor m(.clk(clk), .q(q));
+module main(input wire clk, d);
+  wire x, y;
+  leaf src(clk, d, x);
+  leaf \lane[0] (clk, x, y);
+  for(genvar i=0;i<2;i++) begin: g
+    wire z;
+    leaf child(clk, d, z);
+  end
+  only: assume property (@(posedge clk) src.q);
+  out: assert property (@(posedge clk) \lane[0] .q == y);
+  property relation;
+    @(posedge clk) src.q == x;
+  endproperty
+  named: assert property (relation);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmd;
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  auto open = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  std::ofstream(path) << "module replaced; endmodule\n";
+  const irep_idt src = "Verilog::$root.main.src.q";
+  const irep_idt lane = R"(Verilog::$root.main.\lane[0] .q)";
+  typed_frontend_queryt query;
+  query.properties = {"main.out"};
+  query.cuts = {R"(\lane[0] .d)"};
+  query.defer_assumptions = true;
+  auto first = open->lower(query, messages, nullptr);
+  REQUIRE(first.abstract_model);
+  CHECK(first.deferred_assumptions);
+  CHECK_FALSE(first.symbol_table.has_symbol(src));
+  CHECK_FALSE(first.symbol_table.has_symbol("Verilog::$root.main.only"));
+  CHECK(first.symbol_table.has_symbol(lane));
+
+  query.defer_assumptions = false;
+  verilog_ebmc_languaget language{cmd, messages};
+  language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+  {
+    auto result = open->lower(query, handler, nullptr);
+    REQUIRE(result.abstract_model);
+    CHECK(result.abstract_symbols.count(src) == query.required.empty());
+    return result;
+  };
+  auto boxed = language.transition_system();
+  REQUIRE(boxed.has_value());
+  CHECK(boxed->symbol_table.has_symbol("Verilog::$root.main.only"));
+  CHECK_FALSE(boxed->symbol_table.lookup_ref(src).is_state_var);
+  CHECK(boxed->symbol_table.lookup_ref(lane).is_state_var);
+  CHECK(boxed->verilog_bound_input_ports.count(
+    R"(Verilog::$root.main.\lane[0] .d)"));
+
+  query.required.insert(src);
+  auto refined = language.transition_system();
+  REQUIRE(refined.has_value());
+  CHECK(refined->symbol_table.lookup_ref(src).is_state_var);
+  CHECK_FALSE(boxed->symbol_table.lookup_ref(src).is_state_var);
+
+  query = {};
+  query.properties = {"main.g[1].child.m.valid"};
+  query.defer_assumptions = true;
+  auto bound = open->lower(query, messages, nullptr);
+  REQUIRE(bound.abstract_model);
+  CHECK(bound.symbol_table.has_symbol("Verilog::$root.main.g[1].child.q"));
+  CHECK_FALSE(
+    bound.symbol_table.has_symbol("Verilog::$root.main.g[0].child.q"));
+  query.full = true;
+  auto complete = open->lower(query, messages, nullptr);
+  CHECK_FALSE(complete.abstract_model);
+  CHECK(complete.symbol_table.has_symbol(src));
+  CHECK(complete.symbol_table.has_symbol("Verilog::$root.main.g[0].child.q"));
+  query = {};
+  query.properties = {"main.named"};
+  query.cuts = {"src.q"};
+  auto grouped = open->lower(query, messages, nullptr);
+  REQUIRE(grouped.abstract_model);
+  CHECK(grouped.symbol_table.has_symbol("Verilog::$root.main.relation"));
+  CHECK(grouped.symbol_table.lookup_ref("Verilog::$root.main.src.extra")
+          .is_lvalue);
+
+  query = {};
+  query.properties = {"main.src.injected"};
+  query.inject = {{"leaf", R"(
+    bit prior;
+    always_ff @(posedge clk) prior <= q;
+    injected: assert property (@(posedge clk) prior == q);
+  )"}};
+  std::unique_ptr<typed_frontend_sessiont> session;
+  std::optional<verilog_elaborationt> model;
+  language.elaboration = &model;
+  language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+  { return open->lower(query, handler, &session); };
+  REQUIRE(language.transition_system());
+  REQUIRE(model->abstract_model);
+  const auto injected = find_typed_frontend("slang")->inject(
+    *model,
+    verilog_instance_ordert(*model),
+    query.inject,
+    session.get(),
+    messages);
+  CHECK(injected.properties.size() == 4);
+  CHECK_FALSE(injected.monitor.symbols.empty());
+
+  // Only unselected assertions establish the clock of this host.
+  query.properties = {"main.injected"};
+  query.defer_assumptions = true;
+  query.inject = {{"main", R"(
+    bit prior;
+    always_ff @(posedge clk) prior <= d;
+    injected: assert property (@(posedge clk) prior == d);
+  )"}};
+  REQUIRE(language.transition_system());
+  REQUIRE_FALSE(model->abstract_model);
+  const auto top = find_typed_frontend("slang")->inject(
+    *model,
+    verilog_instance_ordert(*model),
+    query.inject,
+    session.get(),
+    messages);
+  CHECK(top.properties.size() == 1);
+  CHECK_FALSE(top.monitor.symbols.empty());
+}
+
+TEST_CASE(
+  "Slang retains reset decisions across cone queries",
+  "[ebmc][resident]")
+{
+  temporary_filet fixture{"history", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+module main(input logic clk, rst, d);
+  logic q1, q2, spare;
+  always_ff @(posedge clk) begin q1 <= d; q2 <= q1; end
+  always_ff @(posedge clk) spare <= !d;
+  warm: assert property (@(posedge clk) disable iff (rst) $past(q1) == q2);
+  guard: assume property (@(posedge clk) rst);
+  data: assume property (@(posedge clk) q1 == q2);
+  remote: assume property (@(posedge clk) spare);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmd;
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):(reset):"));
+  null_message_handlert messages;
+  slang_initial_reset("main.rst");
+  auto design = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  slang_initial_reset("");
+  typed_frontend_queryt query;
+  query.properties = {"main.warm"};
+  query.defer_assumptions = true;
+  const irep_idt q1 = "Verilog::$root.main.q1";
+  auto first = design->lower(query, messages, nullptr);
+  REQUIRE(first.abstract_model);
+  CHECK(first.abstract_symbols.count(q1));
+  CHECK(first.deferred_assumptions);
+  CHECK(first.symbol_table.has_symbol("Verilog::$root.main.guard"));
+  CHECK(first.symbol_table.has_symbol("Verilog::$root.main.data"));
+  CHECK_FALSE(first.symbol_table.has_symbol("Verilog::$root.main.spare"));
+  query.defer_assumptions = false;
+  query.cuts = {"spare"};
+  CHECK(design->lower(query, messages, nullptr).abstract_symbols.count(q1));
+  query.required.insert(q1);
+  CHECK_FALSE(
+    design->lower(query, messages, nullptr).abstract_symbols.count(q1));
+  query.predicate_only = true;
+  for(bool cli : {false, true, false})
+  {
+    query.cli_cuts = cli;
+    auto model = design->lower(query, messages, nullptr);
+    CHECK(model.abstract_model);
+    CHECK_FALSE(model.abstract_symbols.count(q1));
+    const auto &p = model.symbol_table.lookup_ref("Verilog::$root.main.warm");
+    CHECK(p.type.get("#slang_unsupported").empty() == !cli);
+  }
+  // Re-enter while the outer CLI cut has disabled its own history proof.
+  struct nested_handlert : null_message_handlert
+  {
+    std::function<void()> callback;
+    void print(unsigned, const std::string &text) override
+    {
+      if(text.find("slang frontend: unsupported") != std::string::npos)
+        callback();
+    }
+  } nested;
+  nested.set_verbosity(10);
+  bool retained = false;
+  nested.callback = [&]
+  {
+    auto inner = design->lower(query, messages, nullptr);
+    retained = inner.symbol_table.lookup_ref("Verilog::$root.main.warm")
+                 .type.get("#slang_unsupported").empty();
+  };
+  auto outer = query;
+  outer.cli_cuts = true;
+  REQUIRE(design->lower(outer, nested, nullptr).abstract_model);
+  CHECK(retained);
+  query.cuts = {"spa*"};
+  CHECK_FALSE(design->lower(query, messages, nullptr).abstract_model);
+  query.cuts.clear();
+  cmd.set("reset", "main.q1 && main.q2");
+  auto custom = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  CHECK_FALSE(custom->lower(query, messages, nullptr).abstract_model);
+}
+
+TEST_CASE(
+  "Slang distinguishes address reads from input writes",
+  "[ebmc][resident]")
+{
+  temporary_filet fixture{"address", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+module memory(input wire clk, addr);
+  logic words[0:1];
+  initial $readmemh("unused.hex", words);
+  always @(posedge clk) words[addr] <= 1'b1;
+  always_comb assert (!addr) else $warning("high address");
+endmodule
+module main(input wire clk, addr);
+  memory m(clk, addr);
+  valid: assert property (@(posedge clk) addr || !addr);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmd;
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  auto design = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  typed_frontend_queryt query;
+  query.properties = {"main.valid"};
+  auto model = design->lower(query, messages, nullptr);
+  CHECK(model.abstract_model);
+  CHECK_FALSE(model.symbol_table.has_symbol("Verilog::$root.main.m.words"));
+}
+
+TEST_CASE(
+  "Slang inventories predicates and keeps unconstrained guard data",
+  "[ebmc][resident]")
+{
+  temporary_filet fixture{"inventory", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+module main(input wire clk, rst, d);
+  logic source, spare, assertion_mask, assumption_mask;
+  always_ff @(posedge clk) assertion_mask <= source;
+  always_ff @(posedge clk) assumption_mask <= d;
+  always_ff @(posedge clk) source <= d;
+  always_ff @(posedge clk) spare <= !d;
+  wire \data[0] ;
+  assign \data[0] = source;
+  \check[0] : assert property (@(posedge clk) disable iff (rst) \data[0] );
+  seen: cover property (@(posedge clk) disable iff (rst || assertion_mask) spare);
+  env: assume property (@(posedge clk) disable iff (assumption_mask) d == spare);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmd;
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):(show-properties)"));
+  cmd.set("show-properties");
+  null_message_handlert messages;
+  auto design = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  const auto &snapshot = *design;
+  const irep_idt source = "Verilog::$root.main.source";
+  typed_frontend_queryt query;
+  query.defer_assumptions = true;
+  query.predicate_only = true;
+  auto all = snapshot.lower(query, messages, nullptr);
+  REQUIRE(all.abstract_model);
+  CHECK_FALSE(all.deferred_assumptions);
+  for(const auto *name : {"check[0]", "seen", "env"})
+    CHECK(all.symbol_table.has_symbol(std::string("Verilog::$root.main.") + name));
+  CHECK_FALSE(all.symbol_table.has_symbol(source));
+  CHECK(all.abstract_symbols.count("Verilog::$root.main.assertion_mask"));
+  CHECK_FALSE(all.abstract_symbols.count("Verilog::$root.main.assumption_mask"));
+  CHECK(all.abstract_symbols.count("Verilog::$root.main.spare"));
+
+  register_language(new_verilog_language);
+  format_hooks();
+  const auto ledger = [&](bool full)
+  {
+    auto request = query;
+    request.full = full;
+    verilog_ebmc_languaget language{cmd, messages};
+    language.typed_frontend = [&](const cmdlinet &, message_handlert &handler)
+    { return snapshot.lower(request, handler, nullptr); };
+    auto model = language.transition_system();
+    REQUIRE(model.has_value());
+    auto properties =
+      ebmc_propertiest::from_command_line(cmd, *model, messages);
+    REQUIRE(properties.properties.size() == 3);
+    std::ostringstream result;
+    for(const auto &p : properties.properties)
+    {
+      result << p.name << ' ' << p.location.as_string();
+      if(p.is_assumption())
+        result << ' ' << format(p.original_expr);
+      result << '\n';
+    }
+    return result.str();
+  };
+  const auto inventory = ledger(false);
+  CHECK(inventory == ledger(true));
+
+  query.properties = {"main.seen"};
+  auto probe = snapshot.lower(query, messages, nullptr);
+  CHECK(probe.symbol_table.has_symbol(source));
+  CHECK_FALSE(probe.abstract_symbols.count("Verilog::$root.main.assertion_mask"));
+
+  query.predicate_only = false;
+  query.properties = {R"(main.\check[0] )"};
+  auto model = snapshot.lower(query, messages, nullptr);
+  REQUIRE(model.abstract_model);
+  CHECK(model.symbol_table.has_symbol(source));
+  CHECK_FALSE(model.abstract_symbols.count(source));
+  query.cuts = {R"(\data[0] )"};
+  auto cut = snapshot.lower(query, messages, nullptr);
+  REQUIRE(cut.abstract_model);
+  CHECK(cut.abstract_symbols.count(source));
+}
+
+TEST_CASE(
+  "Slang isolates unreachable primitive, alias, inout and interface scopes",
+  "[ebmc][resident]")
+{
+  temporary_filet fixture{"opaque", ".sv"};
+  const auto path = fixture();
+  std::ofstream(path) << R"(
+interface channel; wire value; endinterface
+module tap(channel bus, input wire d, output wire y);
+  assign y = d;
+endmodule
+module pin(inout wire pad, input wire d);
+  assign pad = d;
+endmodule
+module shorted(input wire d, output wire z);
+  wire a, b;
+  alias a = b;
+  assign b = d;
+  assign z = a;
+endmodule
+module observer(input wire clk, d, output wire x);
+  clocking cb @(posedge clk); endclocking
+  assign x = d;
+endmodule
+module main(input wire clk, d);
+  wire x, y, z, pad, g;
+  wire [1:0] pins;
+  channel bus();
+  tap t(bus, d, y);
+  pin p(pad, d);
+  pin bit_pad(pins[1], d);
+  shorted s(d, z);
+  observer o(clk, d, x);
+  and a(g, d, d);
+  independent: assert property (@(posedge clk) d);
+  gate_read: assert property (@(posedge clk) g);
+  pad_read: assert property (@(posedge clk) pad);
+  bit_read: assert property (@(posedge clk) pins[1]);
+  alias_read: assert property (@(posedge clk) z);
+  internal_read: assert property (@(posedge clk) s.b);
+  interface_read: assert property (@(posedge clk) y);
+  clocked_read: assert property (@(posedge clk) x);
+endmodule
+)";
+  const char *argv[] = {"ebmc", "--frontend", "slang", path.c_str()};
+  cmdlinet cmd;
+  REQUIRE_FALSE(cmd.parse(4, argv, "(frontend):"));
+  null_message_handlert messages;
+  auto design = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  typed_frontend_queryt query;
+  query.properties = {"main.independent"};
+  auto local = design->lower(query, messages, nullptr);
+  REQUIRE(local.abstract_model);
+  CHECK_FALSE(local.symbol_table.has_symbol("Verilog::$root.main.p"));
+  CHECK_FALSE(local.symbol_table.has_symbol("Verilog::$root.main.g"));
+  CHECK_FALSE(local.symbol_table.has_symbol("Verilog::$root.main.s"));
+  for(const auto *name :
+      {"gate_read", "pad_read", "bit_read", "alias_read", "internal_read",
+       "interface_read", "clocked_read"})
+  {
+    CAPTURE(name);
+    query.properties = {std::string("main.") + name};
+    CHECK_FALSE(design->lower(query, messages, nullptr).abstract_model);
+  }
+  query.predicate_only = true;
+  for(const auto *name : {"gate_read", "pad_read", "bit_read", "internal_read"})
+  {
+    CAPTURE(name);
+    query.properties = {std::string("main.") + name};
+    CHECK_FALSE(design->lower(query, messages, nullptr).abstract_model);
+  }
+
+  std::ofstream(path) << R"(
+module main(input wire clk, d);
+  wire a, b;
+  alias a = b;
+  independent: assert property (@(posedge clk) d);
+endmodule
+)";
+  auto top = find_typed_frontend("slang")->open_lazy(cmd, messages);
+  query = {};
+  query.properties = {"main.independent"};
+  CHECK_FALSE(top->lower(query, messages, nullptr).abstract_model);
 }

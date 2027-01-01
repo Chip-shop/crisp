@@ -4,6 +4,7 @@
 #include "slang_sva.h"
 
 #include <functional>
+#include <unordered_set>
 
 namespace slang_to_ebmc
 {
@@ -25,14 +26,53 @@ struct slang_scopet
 };
 using slang_scopest = std::map<irep_idt, slang_scopet>;
 
+/// Objects in this graph are elaborated occurrences. Equal syntax does not
+/// imply equal port bindings, parameter values, or even equal generate arms.
+struct slang_conet
+{
+  const indexed_designt &index;
+  bool flat;
+  std::unordered_set<const Symbol *> live, boundary;
+  bool deferred = false;
+
+  bool includes(const Symbol &, bool declaration) const;
+};
+
+struct slang_dependenciest
+{
+  indexed_designt index;
+  std::unordered_map<const Symbol *, std::vector<const Symbol *>> dependencies;
+  std::unordered_map<std::string, const Symbol *> signals, properties;
+  std::vector<const InstanceSymbol *> instances;
+  std::vector<const Symbol *> assumptions, procedural_checks;
+  std::unordered_map<const Symbol *, std::vector<const Symbol *>> controls, sampling;
+  std::unordered_set<const Symbol *> guarded;
+  std::unordered_set<const Symbol *> opaque;
+  bool supported = true, external_data = false;
+
+  void build(const InstanceSymbol &);
+  std::optional<slang_conet> select(const typed_frontend_queryt &, bool listing) const;
+};
+
+std::pair<std::string, std::set<std::string>>
+injected_reads(const std::string &);
+
+struct slang_requestt
+{
+  const slang_conet *cone;
+  const std::string &reset;
+  bool cli_cuts;
+};
+
 /// What inject() needs of an open design
 struct slang_sessiont final : typed_frontend_sessiont
 {
   bool strict;
   slang_scopest scopes;
+  bool hierarchical;
 
-  slang_sessiont(bool strict, slang_scopest scopes)
-    : strict(strict), scopes(std::move(scopes))
+  slang_sessiont(bool strict, slang_scopest scopes, bool hierarchical = false)
+    : strict(strict), scopes(std::move(scopes)), hierarchical(hierarchical)
   {
   }
 };
@@ -53,7 +93,7 @@ struct statement_lowerert
   void process(const ProceduralBlockSymbol &p);
   void
   latch(const ProceduralBlockSymbol &, const std::map<irep_idt, irep_idt> &);
-  void declare_subroutine(const SubroutineSymbol &sub, design_indext &);
+  void declare_subroutine(const SubroutineSymbol &sub, declaration_scratcht &);
   typet written_type(
     const syntax::DataTypeSyntax *,
     const ValueSymbol &) const;
@@ -96,6 +136,8 @@ class loweringt
   slang_scopest *scopes = nullptr;
   std::map<const Symbol *, bool> shared_origins;
   analysis::AnalysisManager *analysis_manager = nullptr;
+  const slang_conet *cone = nullptr;
+  std::set<irep_idt> *abstract_symbols = nullptr;
 
   module_contextt current;
   procedure_statet procedure;
@@ -110,7 +152,7 @@ class loweringt
 
   struct declaration_passt
   {
-    design_indext &builder;
+    declaration_scratcht &builder;
     module_typet type;
     std::vector<const InstanceSymbol *> children;
     // The clocked processes, each with the prefix of its scope
@@ -119,13 +161,13 @@ class loweringt
 
   using modulet = std::pair<const InstanceSymbol *, module_typet>;
 
-  void index_blocks(design_indext &);
-  void mark_any(const ValueSymbol &, symbolt &, design_indext &);
-  void declare_enum(const EnumType &, design_indext &);
-  void declare_type_parameter(const TypeParameterSymbol &, design_indext &);
+  void index_blocks(indexed_designt &);
+  void mark_any(const ValueSymbol &, symbolt &, declaration_scratcht &);
+  void declare_enum(const EnumType &, declaration_scratcht &);
+  void declare_type_parameter(const TypeParameterSymbol &, declaration_scratcht &);
   void declare_typedef(const TypeAliasType &);
-  void declare_package(const PackageSymbol &, design_indext &);
-  void declare_unit_types(const InstanceSymbol &top, design_indext &);
+  void declare_package(const PackageSymbol &, declaration_scratcht &);
+  void declare_unit_types(const InstanceSymbol &top, declaration_scratcht &);
   bool plain_nonansi_output(std::string_view name) const;
   void set_net_type(const NetSymbol &, const PortSymbol *, symbolt &);
   void declare_port(
@@ -141,14 +183,14 @@ class loweringt
   std::map<const ValueSymbol *, irep_idt> latch_storage;
   void declare_latch(const ProceduralBlockSymbol &);
   struct reset_collectort;
-  void declare_reset(const ProceduralBlockSymbol &, design_indext &);
+  void declare_reset(const ProceduralBlockSymbol &, declaration_scratcht &);
   void add_reset_target(
     const symbolt &,
     lowering_contextt::bit_boundst,
     lowering_contextt::reset_targett,
     lowering_contextt::reset_elementst &);
   void
-  declare_clocked_parts(const ProceduralBlockSymbol &, const design_indext &);
+  declare_clocked_parts(const ProceduralBlockSymbol &, const declaration_scratcht &);
   void parameter_item(const ParameterSymbol &parameter);
   void parameter_kind(std::string_view name, bool local);
   void declaration(
@@ -182,7 +224,7 @@ class loweringt
   void declare_modules(
     const InstanceSymbol &instance,
     std::vector<modulet> &modules,
-    design_indext &);
+    declaration_scratcht &);
   void instance_parameters(
     const syntax::HierarchyInstantiationSyntax &syntax,
     const InstanceSymbol &instance,
@@ -192,7 +234,7 @@ class loweringt
   primitive_item(const PrimitiveInstanceSymbol &gate, instance_groupst &groups);
   void lower_module(const InstanceSymbol &instance, module_typet mt);
   std::vector<modulet> build_index(
-    design_indext &,
+    declaration_scratcht &,
     const InstanceSymbol &top,
     const std::vector<std::string> &files);
   symbol_tablet
@@ -205,8 +247,10 @@ public:
     const Compilation &c,
     message_handlert &m,
     bool strict,
-    const design_indext &);
+    const declaration_scratcht &);
   loweringt(const loweringt &) = delete;
+
+  void index_design(indexed_designt &, const InstanceSymbol &, std::string reset);
 
   static symbol_tablet run(
     const driver::Driver &driver,
@@ -221,10 +265,11 @@ public:
     verilog_elaborationt &,
     slang_scopest *,
     const clock_auditt &,
-    const std::function<bool()> &native_retry);
+    const std::function<bool()> &native_retry,
+    const slang_requestt * = nullptr);
   std::vector<verilog_assert_assume_cover_module_itemt> inject(
     const InstanceSymbol &,
-    design_indext &,
+    declaration_scratcht &,
     const irep_idt &,
     const irep_idt &,
     bool,

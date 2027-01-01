@@ -7,14 +7,14 @@
 
 namespace slang_to_ebmc
 {
-bool design_indext::gated(const TimingControl &timing) const
+bool indexed_designt::gated(const TimingControl &timing) const
 {
   const auto *block = clocking_reference(timing);
   return gates.clocks.contains(
     process_edge(block ? block->getEvent() : timing));
 }
 
-const Symbol *design_indext::canonical(const Symbol *signal) const
+const Symbol *indexed_designt::canonical(const Symbol *signal) const
 {
   if(gates.clocks.contains(signal))
     return nullptr;
@@ -22,7 +22,7 @@ const Symbol *design_indext::canonical(const Symbol *signal) const
 }
 
 // A modport clock and a local input can refer to the same top-level port.
-bool design_indext::same_clock(const Symbol *a, const Symbol *b) const
+bool indexed_designt::same_clock(const Symbol *a, const Symbol *b) const
 {
   if(a == b)
     return a != nullptr;
@@ -34,7 +34,7 @@ bool design_indext::same_clock(const Symbol *a, const Symbol *b) const
 // Record undriven top-level integral input ports (without default values).
 // A four-state top-level input is free in both front ends, whereas a port
 // driven inside the design (relaxed port coercion) or defaulted is not.
-void design_indext::index_top_inputs(const InstanceSymbol &top)
+void indexed_designt::index_top_inputs(const InstanceSymbol &top)
 {
   for(const auto *p : top.body.getPortList())
   {
@@ -124,7 +124,7 @@ void design_indext::index_top_inputs(const InstanceSymbol &top)
 
 // --reset takes any expression. Only top.name, !top.name and ~top.name
 // identify one input and its level in the first frame.
-void design_indext::index_reset(const InstanceSymbol &top, std::string text)
+void indexed_designt::index_reset(const InstanceSymbol &top, std::string text)
 {
   std::erase_if(text, [](unsigned char c) { return std::isspace(c) != 0; });
   const bool low = text.starts_with('!') || text.starts_with('~');
@@ -143,7 +143,7 @@ void design_indext::index_reset(const InstanceSymbol &top, std::string text)
 }
 
 // Inspect even short-circuited operands before evaluating the expression.
-std::optional<bool> design_indext::reset_value(
+std::optional<bool> indexed_designt::reset_value(
   const Expression &expr,
   const Scope &scope,
   std::set<irep_idt> &ports) const
@@ -185,7 +185,7 @@ std::optional<bool> design_indext::reset_value(
   return value.isTrue();
 }
 
-void design_indext::index_port(
+void indexed_designt::index_port(
   const InstanceSymbol &instance,
   const PortSymbol &port,
   irep_idt id)
@@ -267,7 +267,7 @@ const ClockingBlockSymbol *clocking_reference(const TimingControl &timing)
   return ref ? ref->as_if<ClockingBlockSymbol>() : nullptr;
 }
 
-void design_indext::index_process(
+void indexed_designt::index_process(
   const irep_idt &module,
   const ProceduralBlockSymbol &p)
 {
